@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using StrataRec.CommandLine.Commands;
 using StrataRec.Artifacts.Model;
 using StrataRec.Core.Values;
@@ -28,6 +29,36 @@ public sealed class ExperimentRegressionTests
         { "experiment_id": "{{id}}", "pipeline_id": "home_feed", "owner": "t", "description": "d", "expires_at": "2099-01-01",
           "arms": { "control": {}, "t": { "nodes": { "fusion": { "config": { "multipliers": { "{{id}}": "1.1" } } } } } } }
         """), layer);
+
+    /// <summary>A host builds patches in code, where an int64 beyond 2^53 has no RFC 8785 form.</summary>
+    [Theory]
+    [InlineData(9007199254740993L, true)]
+    [InlineData(9007199254740992L, false)]
+    public void AConflictOverAValueRfc8785CannotHold_IsReported_NotThrown(long other, bool same)
+    {
+        var host = HomeFeedTestHost.Load();
+        var request = With(host.Request, new[] { Wide("exp_a", "layer_a", 9007199254740993L), Wide("exp_b", "layer_b", other) });
+
+        var compilation = PlanCompiler.Compile(request, host.Environment);
+
+        var conflict = Assert.Single(compilation.Diagnostics, d => d.Code == "PATCH_CONFLICT");
+        Assert.EndsWith("/params/wide", conflict.Pointer, StringComparison.Ordinal);
+        Assert.Equal(same, conflict.Message.Contains("the same change", StringComparison.Ordinal));
+    }
+
+    private static ExperimentPlacement Wide(string id, string layer, long value) => new(new ExperimentArtifact
+    {
+        ExperimentId = id, PipelineId = "home_feed", Owner = "t", Description = "d", ExpiresAt = "2099-01-01",
+        Arms = new Dictionary<string, JsonObject>
+        {
+            ["control"] = new(),
+            ["t"] = new()
+            {
+                ["param_schema"] = new JsonObject { ["wide"] = new JsonObject { ["type"] = "int64" } },
+                ["params"] = new JsonObject { ["wide"] = value },
+            },
+        },
+    }, layer);
 
     [Fact]
     public void CombinationSpaceOverTheLimitIsAnErrorNotAWarning()

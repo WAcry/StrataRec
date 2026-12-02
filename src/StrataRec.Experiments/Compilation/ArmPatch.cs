@@ -314,6 +314,6 @@ internal static class ArmAnalyzer
         }
     }
 
-    public static bool JsonEquals(JsonNode? a, JsonNode? b) =>
-        string.Equals(JsonCanonicalizer.CanonicalizeToString(a), JsonCanonicalizer.CanonicalizeToString(b), StringComparison.Ordinal);
+    // Not by RFC 8785 form: a host builds patches in code, and an int64 beyond 2^53 there has none, so comparing throws.
+    public static bool JsonEquals(JsonNode? a, JsonNode? b) => JsonNode.DeepEquals(a, b);
 }

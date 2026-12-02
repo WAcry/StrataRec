@@ -283,6 +283,7 @@ public sealed class HomeFeedEndToEndTests
     [InlineData("""{ "params": { "quality_weight": 0.5 } }""", "/params/quality_weight", "exp_quality_weight/strong", false)]
     [InlineData("""{ "params": { "quality_weight": 0.80 } }""", "/params/quality_weight", "exp_quality_weight/strong", true)]
     [InlineData("""{ "nodes": { "diversity_cap": null } }""", "/nodes/diversity_cap", "exp_mmr_diversity/mmr", true)]
+    [InlineData("""{ "nodes": { "diversity_cap": { "when": null } } }""", "/nodes/diversity_cap/when", "exp_mmr_diversity/mmr", false)]
     public void ConflictingExperimentsInDifferentLayersAreRejected_EvenWhenTheyMakeTheSameChange(string patch, string path, string other, bool same)
     {
         var host = HomeFeedTestHost.LoadModified(root =>
@@ -305,7 +306,8 @@ public sealed class HomeFeedEndToEndTests
         Assert.EndsWith(path, conflict.Pointer, StringComparison.Ordinal);
         Assert.Contains(other, conflict.Message);
         Assert.Contains("exp_conflict/k", conflict.Message);
-        Assert.Equal(same, conflict.Message.Contains("same change", StringComparison.Ordinal));
+        Assert.Equal(same, conflict.Message.Contains("the same change", StringComparison.Ordinal));
+        Assert.Equal(same, conflict.Message.Contains("already made by the other", StringComparison.Ordinal));
     }
 
     [Fact]
