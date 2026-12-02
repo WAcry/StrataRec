@@ -278,19 +278,23 @@ public sealed class HomeFeedEndToEndTests
         Assert.Contains("surface", result.Error);
     }
 
-    [Fact]
-    public void ConflictingExperimentsInDifferentLayersAreRejected()
+    /// <summary>exp_quality_weight/strong sets quality_weight to 0.8; exp_mmr_diversity/mmr deletes diversity_cap.</summary>
+    [Theory]
+    [InlineData("""{ "params": { "quality_weight": 0.5 } }""", "/params/quality_weight", "exp_quality_weight/strong", false)]
+    [InlineData("""{ "params": { "quality_weight": 0.80 } }""", "/params/quality_weight", "exp_quality_weight/strong", true)]
+    [InlineData("""{ "nodes": { "diversity_cap": null } }""", "/nodes/diversity_cap", "exp_mmr_diversity/mmr", true)]
+    public void ConflictingExperimentsInDifferentLayersAreRejected_EvenWhenTheyMakeTheSameChange(string patch, string path, string other, bool same)
     {
         var host = HomeFeedTestHost.LoadModified(root =>
         {
-            File.WriteAllText(Path.Combine(root, "experiments", "exp_conflict.jsonc"), """
+            File.WriteAllText(Path.Combine(root, "experiments", "exp_conflict.jsonc"), $$"""
                 { "experiment_id": "exp_conflict", "pipeline_id": "home_feed", "owner": "t", "description": "d", "expires_at": "2099-01-01",
-                  "arms": { "control": {}, "k": { "params": { "quality_weight": 0.5 } } } }
+                  "arms": { "control": {}, "k": {{patch}} } }
                 """);
             var release = Path.Combine(root, "releases", "home_feed.local.jsonc");
             File.WriteAllText(release, File.ReadAllText(release).Replace(
                 "\"exp_quality_weight\":",
-                "\"exp_conflict\": { \"layer\": \"rerank\" },\n    \"exp_quality_weight\":",
+                "\"exp_conflict\": { \"layer\": \"conflict\" },\n    \"exp_quality_weight\":",
                 StringComparison.Ordinal));
         });
 
@@ -298,9 +302,10 @@ public sealed class HomeFeedEndToEndTests
 
         Assert.False(compilation.Succeeded);
         var conflict = Assert.Single(compilation.Diagnostics, d => d.Code == "PATCH_CONFLICT");
-        Assert.EndsWith("/params/quality_weight", conflict.Pointer, StringComparison.Ordinal);
-        Assert.Contains("exp_quality_weight/strong", conflict.Message);
+        Assert.EndsWith(path, conflict.Pointer, StringComparison.Ordinal);
+        Assert.Contains(other, conflict.Message);
         Assert.Contains("exp_conflict/k", conflict.Message);
+        Assert.Equal(same, conflict.Message.Contains("same change", StringComparison.Ordinal));
     }
 
     [Fact]

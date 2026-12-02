@@ -308,7 +308,8 @@ internal sealed partial class UnifiedCompilation
 
                     _diagnostics.Error("PATCH_CONFLICT", a.Artifact, a.PointerPrefix + conflict.First.Path,
                         $"Arms '{a.Id}' and '{b.Id}' (layers '{_layers[a.LayerIndex]}' and '{_layers[b.LayerIndex]}') can be assigned to the same request and both change '{conflict.First.Path}'"
-                        + (conflict.First.Path.Equals(conflict.Second.Path) ? "." : $" / '{conflict.Second.Path}'."),
+                        + (conflict.First.Path.Equals(conflict.Second.Path) ? "." : $" / '{conflict.Second.Path}'.")
+                        + (SameChange(conflict) ? " They make the same change, which still conflicts: on a request in both, each one's change is already made by the other, so neither experiment measures it there." : string.Empty),
                         "put the experiments in the same layer so their arms exclude each other, combine them into one experiment, "
                         + $"or let one take the other's traffic where both are assigned: {YieldHint(a, b)}");
                 }
@@ -318,6 +319,10 @@ internal sealed partial class UnifiedCompilation
             }
         }
     }
+
+    private static bool SameChange(FootprintConflict conflict) =>
+        conflict.First.Path.Equals(conflict.Second.Path) && conflict.First.Kind == conflict.Second.Kind
+        && ArmAnalyzer.JsonEquals(conflict.First.Value, conflict.Second.Value);
 
     private SortedSet<string> YieldResolves(int a, int b)
     {
