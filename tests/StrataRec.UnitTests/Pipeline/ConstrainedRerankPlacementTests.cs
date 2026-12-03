@@ -121,7 +121,8 @@ public sealed class ConstrainedRerankPlacementTests
     private static int[] Place(int[][] groups, (int, int, int, bool)[] rules, (int Row, long Rank)[] pins, int ranks)
     {
         var n = groups[0].Length;
-        var memory = new RequestMemory();
+        var pool = new StalePool();
+        var memory = new RequestMemory(pool);
         try
         {
             var placement = new ConstrainedRerankFactory.Placement(n, rules, memory);
@@ -140,12 +141,34 @@ public sealed class ConstrainedRerankPlacementTests
             var count = placement.Place(ranks);
             var placed = placement.Placed[..count];
             placement.Return(memory);
+            Assert.Equal(0, pool.Outstanding);
             return placed;
         }
         finally
         {
             memory.Release();
         }
+    }
+
+    /// <summary>Rents what an earlier request of a longer list may have left in a buffer (a rank, a row, a count), and
+    /// counts each back.</summary>
+    private sealed class StalePool : IBufferPool
+    {
+        public int Outstanding { get; private set; }
+
+        public T[] Rent<T>(int minimumLength)
+        {
+            var array = new T[Math.Max(1, minimumLength)];
+            if (array is int[] ints)
+            {
+                ints.AsSpan().Fill(1_000_000);
+            }
+
+            Outstanding++;
+            return array;
+        }
+
+        public void Return<T>(T[] array, bool clearArray) => Outstanding--;
     }
 
     /// <summary>The rules as written: rank by rank, every window that holds the rank counted from scratch.</summary>

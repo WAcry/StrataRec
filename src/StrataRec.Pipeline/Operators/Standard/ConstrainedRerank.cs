@@ -453,13 +453,7 @@ public sealed class ConstrainedRerankFactory : IOperatorFactory
                 var first = Find(0);
                 if (first == _n)
                 {
-                    if (nextPin < _pins)
-                    {
-                        Put(_pin[nextPin++].Row, ref count);
-                        continue;
-                    }
-
-                    return count;
+                    return count; // no pin is left: clamped from the tail, a pin's rank is never past the rows and pins before it
                 }
 
                 var chosen = rank <= ranks ? Choose(rank, nextPin) : first;
