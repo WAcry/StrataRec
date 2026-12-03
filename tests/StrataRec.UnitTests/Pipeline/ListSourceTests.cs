@@ -30,6 +30,26 @@ public sealed class ListSourceTests
     }
 
     [Fact]
+    public async Task EveryValuesList_IsWritten_AndAnInt32RankColumnHoldsThePositions()
+    {
+        var plan = Compile(("given", """
+            { "op": "ListSource@1", "order": 200, "config": { "ids": "ctx.request.candidate_ids", "max_items": 10, "rank_col": "given.small",
+              "values": { "given.count": "ctx.request.candidate_counts", "given.score": "ctx.request.candidate_scores" } } }
+            """));
+
+        var result = await Run(plan, new RequestInputs()
+            .Set("candidate_ids", [30L, 10])
+            .Set("candidate_scores", [0.3, 0.1])
+            .Set("candidate_counts", [3L, 1]));
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Equal(NodeOutcomeKind.Succeeded, result.Outcomes.Single(o => o.NodeId == "given").Kind);
+        Assert.Equal([1L, 2], result.Items.Select(item => item.Columns["small"].AsInt64()));
+        Assert.Equal([3L, 1], result.Items.Select(item => item.Columns["count"].AsInt64()));
+        Assert.Equal([0.3f, 0.1f], result.Items.Select(item => (float)item.Columns["score"].AsFloat64()));
+    }
+
+    [Fact]
     public async Task IdsTheTableHas_AndRepeatedIds_AreSkipped_AndKeepTheirPositions()
     {
         var plan = Compile(("recall", Recall), ("given", Given));
@@ -131,7 +151,7 @@ public sealed class ListSourceTests
     }
 
     [Fact]
-    public async Task StringKeys_ComeFromAListOfStrings()
+    public async Task StringKeys_ComeFromAListOfStrings_WithTheSameSkipsAndCut()
     {
         var root = Directory.CreateTempSubdirectory("stratarec-list-source-").FullName;
         Write(root, "catalog/c.jsonc", """{ "catalog_id": "c" }""");
@@ -140,14 +160,17 @@ public sealed class ListSourceTests
             { "pipeline_id": "p", "entity_key_type": "string",
               "request_schema": { "names": { "type": "list<string>" } },
               "param_schema": { "k": { "type": "int64" } }, "params": { "k": 10 },
-              "nodes": { "given": { "op": "ListSource@1", "order": 100, "config": { "ids": "ctx.request.names", "max_items": 5 } } },
+              "nodes": {
+                "first": { "op": "ListSource@1", "order": 100, "config": { "ids": "[\"c\"]", "max_items": 1 } },
+                "given": { "op": "ListSource@1", "order": 200, "config": { "ids": "ctx.request.names", "max_items": 2 } } },
               "output": { "limit_param": "k", "columns": {} } }
             """);
 
-        var result = await Run(CompileAt(root).Plan!, new RequestInputs().Set("names", ["b", "a", "b"]));
+        var result = await Run(CompileAt(root).Plan!, new RequestInputs().Set("names", ["b", "c", "a", "b", "d"]));
 
         Assert.True(result.Succeeded, result.Error);
-        Assert.Equal(["b", "a"], result.Items.Select(item => item.Id.StringValue));
+        Assert.Equal(["c", "b", "a"], result.Items.Select(item => item.Id.StringValue));
+        Assert.Equal(NodeOutcomeKind.Degraded, result.Outcomes.Single(o => o.NodeId == "given").Kind);
     }
 
     [Theory]
@@ -221,7 +244,7 @@ public sealed class ListSourceTests
     {
         var all = string.Join(" ", nodes.Select(n => n.Node));
         var columns = new List<string>();
-        foreach (var (output, column) in new[] { ("rank", "given.rank"), ("score", "given.score") })
+        foreach (var (output, column) in new[] { ("rank", "given.rank"), ("score", "given.score"), ("small", "given.small"), ("count", "given.count") })
         {
             if (all.Contains($"\"{column}\"", StringComparison.Ordinal))
             {

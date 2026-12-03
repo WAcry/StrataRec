@@ -246,36 +246,12 @@ public sealed class ListSourceFactory : IOperatorFactory
         private static int Collect(in ScalarValue list, CandidateTableView table, int limit, EntityKeyIndex seen, int[] positions, string[]? stringIds)
         {
             var over = 0;
-            if (stringIds is not null)
+            var longs = stringIds is null ? list.AsInt64List() : default;
+            var strings = stringIds is null ? default : list.AsStringList();
+            for (var i = 0; i < list.ListLength; i++)
             {
-                var strings = list.AsStringList();
-                for (var i = 0; i < strings.Length; i++)
-                {
-                    var id = strings[i];
-                    if (table.ContainsKey(EntityKey.FromString(id)) || seen.TryGetValue(id, out _))
-                    {
-                        continue;
-                    }
-
-                    if (seen.Count == limit)
-                    {
-                        over++;
-                        continue;
-                    }
-
-                    stringIds[seen.Count] = id;
-                    positions[seen.Count] = i;
-                    seen.TryAdd(id, seen.Count);
-                }
-
-                return over;
-            }
-
-            var longs = list.AsInt64List();
-            for (var i = 0; i < longs.Length; i++)
-            {
-                var id = longs[i];
-                if (table.ContainsKey(EntityKey.FromInt64(id)) || seen.TryGetValue(id, out _))
+                var id = stringIds is null ? EntityKey.FromInt64(longs[i]) : EntityKey.FromString(strings[i]);
+                if (table.ContainsKey(id) || seen.TryGetValue(id, out _))
                 {
                     continue;
                 }
@@ -284,6 +260,11 @@ public sealed class ListSourceFactory : IOperatorFactory
                 {
                     over++;
                     continue;
+                }
+
+                if (stringIds is not null)
+                {
+                    stringIds[seen.Count] = strings[i];
                 }
 
                 positions[seen.Count] = i;

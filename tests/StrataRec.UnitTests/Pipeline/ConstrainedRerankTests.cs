@@ -55,6 +55,34 @@ public sealed class ConstrainedRerankTests
     }
 
     [Fact]
+    public async Task ARuleWithOnlyWhere_LimitsTheRowsItHoldsFor_AsOneGroup_RequestAfterRequest()
+    {
+        var plan = Compile("""
+            { "op": "ConstrainedRerank@1", "order": 200, "config": { "ranks": 10, "rules": {
+                "ads": { "where": "col.item.is_ad", "window": 3, "max": 1 } } } }
+            """);
+
+        var first = await Ids(plan);
+        var second = await Ids(plan); // on buffers the first request gave back
+
+        Assert.Equal([1L, 2, 3, 4, 6, 5, 7], first);
+        Assert.Equal([1L, 2, 3, 4, 6, 5, 7], second);
+    }
+
+    [Fact]
+    public async Task OneRank_IsRuledAlone()
+    {
+        var plan = Compile("""
+            { "op": "ConstrainedRerank@1", "order": 200, "config": { "ranks": 1, "rules": {
+                "first": { "where": "col.entity_id == 1", "not_before": 2 } } } }
+            """);
+
+        var ids = await Ids(plan);
+
+        Assert.Equal([2L, 1, 3, 4, 5, 6, 7], ids);
+    }
+
+    [Fact]
     public async Task APinnedRow_TakesItsRank_AndRanksAfterTheRuledOnesKeepTheIncomingOrder()
     {
         var plan = Compile("""
@@ -74,6 +102,7 @@ public sealed class ConstrainedRerankTests
     [InlineData("""{ "ranks": 5, "rules": { "x": { "where": "true" } } }""", "/rules/x", "RERANK_RULE")]
     [InlineData("""{ "ranks": 5, "rules": { "x": { "where": "true", "window": 3 } } }""", "/rules/x", "RERANK_RULE")]
     [InlineData("""{ "ranks": 5, "rules": { "x": { "where": "true", "window": 3, "max": 3 } } }""", "/rules/x/max", "RERANK_RULE")]
+    [InlineData("""{ "ranks": 5, "rules": { "x": { "where": "true", "window": 3, "max": 0 } } }""", "/rules/x/max", "RERANK_RULE")]
     [InlineData("""{ "ranks": 5, "rules": { "x": { "where": "true", "not_before": 1 } } }""", "/rules/x/not_before", "RERANK_RULE")]
     [InlineData("""{ "ranks": 5, "rules": { "x": { "group_col": "item.score", "window": 3, "max": 1 } } }""", "/rules/x/group_col", "COLUMN_TYPE_MISMATCH")]
     [InlineData("""{ "ranks": 5, "rules": { "x": { "group_col": "item.auhtor", "window": 3, "max": 1 } } }""", "/rules/x/group_col", "COLUMN_UNKNOWN")]
