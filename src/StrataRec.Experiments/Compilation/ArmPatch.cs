@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using StrataRec.Artifacts.Json;
 using StrataRec.Artifacts.Model;
+using StrataRec.Pipeline.Planning;
 
 namespace StrataRec.Experiments.Compilation;
 
@@ -140,7 +141,15 @@ internal static class ArmAnalyzer
                     continue;
                 }
 
-                if (!IsValidId(tokens[1]) && tokens[0] is "columns" or "request_columns" or "param_schema")
+                if (tokens[0] is "columns" or "request_columns" && !PlanSchema.IsColumnName(tokens[1]))
+                {
+                    diagnostics.Error("COLUMN_NAME", arm.Artifact, pointer, $"'{tokens[1]}' cannot name a column: {PlanSchema.ColumnNameRule}.",
+                        PlanSchema.ColumnNameHint);
+                    arm.Valid = false;
+                    continue;
+                }
+
+                if (!IsValidId(tokens[1]) && tokens[0] is "param_schema")
                 {
                     diagnostics.Error("BAD_ID", arm.Artifact, pointer, $"'{tokens[1]}' is not a valid name.",
                         "names start with a letter or '_' and contain letters, digits, '_', '.' or '-'");

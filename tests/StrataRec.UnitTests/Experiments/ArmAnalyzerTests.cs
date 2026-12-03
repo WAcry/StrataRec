@@ -190,6 +190,16 @@ public sealed class ArmAnalyzerTests
         Assert.False(arm.Relates("/nodes/safety_filter/order"));
     }
 
+    [Theory]
+    [InlineData("columns", "score.a-b")]
+    [InlineData("request_columns", "req_1x.2")]
+    public void DeclaredColumns_HaveNamesExpressionsCanRead(string section, string name)
+    {
+        var (_, diagnostics) = Analyze($$"""{ "{{section}}": { "{{name}}": { "type": "float64?" } } }""");
+
+        Assert.Equal("COLUMN_NAME", Assert.Single(diagnostics.Items).Code);
+    }
+
     [Fact]
     public void InvalidNodeIdsAreRejected()
     {

@@ -521,19 +521,9 @@ public sealed class ConstrainedRerankFactory : IOperatorFactory
                 return false;
             }
 
-            // Past the group's last pin in reach, windows only lose rows.
-            var lastRank = _pin[ahead].Rank;
-            for (var p = ahead + 1; p < _pins && _pin[p].Rank < rank + window; p++)
-            {
-                if (_groupOf[(r * _n) + _pin[p].Row] == group)
-                {
-                    lastRank = _pin[p].Rank;
-                }
-            }
-
             var inWindow = before + 1;
             var pin = nextPin;
-            for (var shift = 1; rank + shift <= lastRank; shift++)
+            for (var shift = 1; shift < window; shift++)
             {
                 var leaving = rank - window + shift; // the window now starts at leaving + 1
                 if (leaving >= 1 && _groupOf[(r * _n) + Placed[leaving - 1]] == group)
@@ -547,7 +537,12 @@ public sealed class ConstrainedRerankFactory : IOperatorFactory
                     pin++;
                 }
 
-                if (pin < _pins && _pin[pin].Rank == entering && _groupOf[(r * _n) + _pin[pin].Row] == group)
+                if (pin >= _pins || _pin[pin].Rank >= rank + window)
+                {
+                    return false; // no pin left in reach: the later windows only lose rows
+                }
+
+                if (_pin[pin].Rank == entering && _groupOf[(r * _n) + _pin[pin].Row] == group)
                 {
                     inWindow++;
                 }

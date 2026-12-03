@@ -270,7 +270,7 @@ public sealed class MultiSourceRecallFactory : IOperatorFactory
             if (columns.Rank is null && columns.Score is null)
             {
                 context.Error(at, "RECALL_SOURCE_COLUMNS", $"Source '{name}' names no column.",
-                    "give \"rank\", \"score\" or both, e.g. { \"rank\": \"recall." + name + "_rank\" }");
+                    "give \"rank\", \"score\" or both, e.g. { \"rank\": \"recall.bm25_rank\" }");
                 ok = false;
                 continue;
             }
