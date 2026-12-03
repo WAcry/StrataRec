@@ -42,14 +42,17 @@ public sealed class ArmAddedSourceTests
         }
     }
 
-    [Fact]
-    public void ASourceListedInSourceOrder_MustHaveAQuotaWhereTheListingArmIs()
+    [Theory]
+    [InlineData("""{ "source_order": ["aaa", "two_tower", "popular"] }""")]
+    [InlineData("""{ "source_columns": { "aaa": { "rank": "recall.aaa_rank" } } }""")]
+    [InlineData("""{ "queries": { "aaa": { "seed": "ctx.request.seed" } } }""")]
+    public void ASourceTheConfigurationNames_MustHaveAQuotaWhereTheNamingArmIs(string config)
     {
         var host = Host();
         var request = With(host.Request,
         [
             Treatment("a", """{ "params": { "recall_quotas": { "aaa": 10 } } }"""),
-            Treatment("b", """{ "nodes": { "recall": { "config": { "source_order": ["aaa", "two_tower", "popular"] } } } }"""),
+            Treatment("b", $$"""{ "nodes": { "recall": { "config": {{config}} } } }"""),
         ]);
         Assert.Contains(PlanCompiler.CompileMerged(request, ["b/t"], host.Environment).Diagnostics, d => d.IsError && d.Code == "RECALL_UNKNOWN_SOURCE");
         Assert.True(PlanCompiler.CompileMerged(request, ["a/t", "b/t"], host.Environment).Succeeded);

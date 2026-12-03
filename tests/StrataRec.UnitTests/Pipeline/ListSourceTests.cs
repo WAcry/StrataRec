@@ -106,17 +106,18 @@ public sealed class ListSourceTests
         Assert.Equal([1L, 2, 5, 6], result.Items.Select(item => item.Id.Int64Value));
         var outcome = result.Outcomes.Single(o => o.NodeId == "given");
         Assert.Equal(NodeOutcomeKind.Degraded, outcome.Kind);
-        Assert.Contains("4 new ids", outcome.Detail, StringComparison.Ordinal);
+        Assert.Contains("more than 2 new ids", outcome.Detail, StringComparison.Ordinal);
     }
 
     [Theory]
-    [InlineData(new[] { 0.1 }, "has 1 elements and the ids 2")]
-    [InlineData(new[] { 0.1, 0.2, 0.3 }, "has 3 elements and the ids 2")]
-    public async Task ValuesOfAnotherLength_FailTheNode_AndAppendNothing(double[] scores, string message)
+    [InlineData(new[] { 5L, 6 }, new[] { 0.1 }, "has 1 elements and the ids 2")]
+    [InlineData(new[] { 5L, 6 }, new[] { 0.1, 0.2, 0.3 }, "has 3 elements and the ids 2")]
+    [InlineData(new long[0], new[] { 0.1 }, "has 1 elements and the ids 0")]
+    public async Task ValuesOfAnotherLength_FailTheNode_AndAppendNothing(long[] ids, double[] scores, string message)
     {
         var plan = Compile(("recall", Recall), ("given", Given.Replace("\"order\": 200,", "\"order\": 200, \"on_failure\": \"skip\",", StringComparison.Ordinal)));
 
-        var result = await Run(plan, new RequestInputs().Set("candidate_ids", [5L, 6]).Set("candidate_scores", scores));
+        var result = await Run(plan, new RequestInputs().Set("candidate_ids", ids).Set("candidate_scores", scores));
 
         Assert.True(result.Succeeded, result.Error);
         Assert.Equal([1L, 2], result.Items.Select(item => item.Id.Int64Value));
@@ -178,6 +179,9 @@ public sealed class ListSourceTests
     [InlineData("""{ "ids": "ctx.request.surface", "max_items": 5 }""", "/ids", "COLUMN_TYPE_MISMATCH")]
     [InlineData("""{ "ids": "[col.entity_id]", "max_items": 5 }""", "/ids", null)]
     [InlineData("""{ "ids": "[1]", "max_items": 0 }""", "/max_items", "LIST_SOURCE_MAX_ITEMS")]
+    [InlineData("""{ "ids": "[1]", "max_items": 2147483647 }""", "/max_items", "LIST_SOURCE_MAX_ITEMS")]
+    [InlineData("""{ "ids": "[1]", "max_items": 5, "rank_col": "" }""", "/rank_col", "COLUMN_NAME")]
+    [InlineData("""{ "ids": "[1]", "max_items": 5, "values": { "given.": "[1]" } }""", "/values/given.", "COLUMN_NAME")]
     [InlineData("""{ "ids": "[1]", "max_items": 5, "rank_col": "declared.rank" }""", "/rank_col", "COLUMN_TYPE_MISMATCH")]
     [InlineData("""{ "ids": "[1]", "max_items": 5, "values": { "declared.rank": "[1]" } }""", "/values/declared.rank", "COLUMN_TYPE_MISMATCH")]
     [InlineData("""{ "ids": "[1]", "max_items": 5, "values": { "given.flag": "ctx.request.surface" } }""", "/values/given.flag", "COLUMN_TYPE_MISMATCH")]

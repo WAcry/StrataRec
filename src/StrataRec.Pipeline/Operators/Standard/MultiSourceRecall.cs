@@ -52,7 +52,10 @@ public sealed class RecallSourceColumns
     /// <summary>The row's 1-based position in the source's answer: <c>int64?</c> or <c>int32?</c>.</summary>
     public string? Rank { get; init; }
 
-    /// <summary>The score the source gave the row: <c>float64?</c> or <c>float32?</c>.</summary>
+    /// <summary>
+    /// The score the source gave the row: <c>float64?</c> or <c>float32?</c>. A score that was not finite is 0, as the
+    /// service response stores it.
+    /// </summary>
     public string? Score { get; init; }
 }
 
@@ -208,6 +211,12 @@ public sealed class MultiSourceRecallFactory : IOperatorFactory
                 continue;
             }
 
+            if (!context.TryParam(quotas[name].Name, at, out _))
+            {
+                ok = false;
+                continue;
+            }
+
             var names = new List<string>(values.Keys);
             names.Sort(StringComparer.Ordinal); // the order the source and a recording see, whatever the JSON's
             var types = new ColumnType[names.Count];
@@ -258,6 +267,19 @@ public sealed class MultiSourceRecallFactory : IOperatorFactory
         foreach (var (name, columns) in config.SourceColumns)
         {
             var at = "/source_columns/" + JsonPointer.Escape(name);
+            if (columns.Rank is null && columns.Score is null)
+            {
+                context.Error(at, "RECALL_SOURCE_COLUMNS", $"Source '{name}' names no column.",
+                    "give \"rank\", \"score\" or both, e.g. { \"rank\": \"recall." + name + "_rank\" }");
+                ok = false;
+                continue;
+            }
+
+            // Declared before the source is looked up: a misspelled source is then its only error, not also every read
+            // of its columns.
+            var rank = columns.Rank is null ? null : TryWriteSourceColumn(context, columns.Rank, at + "/rank", ColumnType.Int64, "position");
+            var score = columns.Score is null ? null : TryWriteSourceColumn(context, columns.Score, at + "/score", ColumnType.Float64, "score");
+            ok &= (columns.Rank is null || rank is not null) && (columns.Score is null || score is not null);
             var index = Array.FindIndex(sources, source => source is not null && source.Name == name);
             if (index < 0)
             {
@@ -271,26 +293,10 @@ public sealed class MultiSourceRecallFactory : IOperatorFactory
                 continue;
             }
 
-            if (columns.Rank is null && columns.Score is null)
+            if (!context.TryParam(quotas[name].Name, at, out _))
             {
-                context.Error(at, "RECALL_SOURCE_COLUMNS", $"Source '{name}' names no column.",
-                    "give \"rank\", \"score\" or both, e.g. { \"rank\": \"recall." + name + "_rank\" }");
                 ok = false;
                 continue;
-            }
-
-            OutputColumn? rank = null;
-            OutputColumn? score = null;
-            if (columns.Rank is not null)
-            {
-                rank = TryWriteSourceColumn(context, columns.Rank, at + "/rank", ColumnType.Int64, "position");
-                ok &= rank is not null;
-            }
-
-            if (columns.Score is not null)
-            {
-                score = TryWriteSourceColumn(context, columns.Score, at + "/score", ColumnType.Float64, "score");
-                ok &= score is not null;
             }
 
             sources[index] = sources[index] with { Rank = rank, Score = score };
@@ -575,8 +581,6 @@ public sealed class MultiSourceRecallFactory : IOperatorFactory
             var ranks = memory.RentScratch<long>(capacity);
             var scores = memory.RentScratch<double>(capacity);
             var primaries = memory.RentScratch<int>(capacity);
-            Span<int> answered = stackalloc int[sources.Length]; // at most 64: checked at compile time
-            var perSource = PerSource(memory, capacity, answered);
             string[]? ids = null;
             try
             {
@@ -625,11 +629,6 @@ public sealed class MultiSourceRecallFactory : IOperatorFactory
                             ranks[at] = Math.Min(ranks[at], r + 1);
                             scores[at] = Math.Max(scores[at], sinkScores[r]);
                         }
-
-                        if (answered[s] >= 0)
-                        {
-                            perSource.Note(answered[s], at, r, sinkScores[r]);
-                        }
                     }
                 }
 
@@ -674,17 +673,16 @@ public sealed class MultiSourceRecallFactory : IOperatorFactory
                 rankColumn.SetValid(first, count);
                 scoreColumn.SetValid(first, count);
                 primaryColumn.SetValid(first, count);
-                for (var s = 0; s < sources.Length; s++)
+                for (var s = 0; s < sinks.Length; s++)
                 {
-                    if (answered[s] >= 0)
+                    if (sinks[s] is { } sink && (sources[s].Rank is not null || sources[s].Score is not null))
                     {
-                        perSource.Write(context, answered[s], sources[s], first, count);
+                        WriteSourceColumns(context, sources[s], sink, index, first);
                     }
                 }
             }
             finally
             {
-                perSource.Return(memory);
                 index.ReturnArrays();
                 memory.ReturnScratch(masks);
                 memory.ReturnScratch(ranks);
@@ -697,83 +695,54 @@ public sealed class MultiSourceRecallFactory : IOperatorFactory
             }
         }
 
-        /// <summary>The answers of the sources with columns: <paramref name="slots"/> gets each source's slot, or -1.</summary>
-        private SourceAnswers PerSource(RequestMemory memory, int capacity, Span<int> slots)
+        /// <summary>
+        /// A source's position and score on the rows it answered, its first answer for each, as far as the merge took its
+        /// keys: a key not appended and not in the table before is where the table filled up.
+        /// </summary>
+        private static void WriteSourceColumns(OperatorContext context, SourceEntry source, ServiceResponse sink, EntityKeyIndex index, int first)
         {
-            var count = 0;
-            for (var s = 0; s < sources.Length; s++)
-            {
-                slots[s] = sources[s].Rank is null && sources[s].Score is null ? -1 : count++;
-            }
-
-            return new SourceAnswers(memory, count, capacity);
-        }
-    }
-
-    /// <summary>
-    /// Per source with columns, its 1-based position (0: not returned) and score for each merged key; a key the source
-    /// returned twice keeps its first answer.
-    /// </summary>
-    private readonly struct SourceAnswers
-    {
-        private readonly int _capacity;
-        private readonly long[]? _ranks;
-        private readonly double[]? _scores;
-
-        public SourceAnswers(RequestMemory memory, int sources, int capacity)
-        {
-            _capacity = capacity;
-            if (sources > 0)
-            {
-                _ranks = memory.RentScratch<long>(sources * capacity);
-                _ranks.AsSpan(0, sources * capacity).Clear();
-                _scores = memory.RentScratch<double>(sources * capacity);
-            }
-        }
-
-        public void Note(int slot, int at, int position, double score)
-        {
-            ref var rank = ref _ranks![(slot * _capacity) + at];
-            if (rank == 0)
-            {
-                rank = position + 1;
-                _scores![(slot * _capacity) + at] = score;
-            }
-        }
-
-        public void Write(OperatorContext context, int slot, SourceEntry source, int first, int count)
-        {
-            var ranks = _ranks.AsSpan(slot * _capacity, count);
-            var scores = _scores.AsSpan(slot * _capacity, count);
+            var table = context.Table;
+            var stringKeys = table.KeyType == EntityKeyType.String;
             var rankColumn = source.Rank is { } r ? context.Output(r) : null;
             var scoreColumn = source.Score is { } c ? context.Output(c) : null;
-            for (var i = 0; i < count; i++)
+            var answered = rankColumn ?? scoreColumn!;
+            var keys = sink.Keys;
+            var scores = sink.Scores;
+            for (var i = 0; i < keys.Length; i++)
             {
-                if (ranks[i] == 0)
+                var key = keys[i];
+                if (key.IsString != stringKeys)
+                {
+                    continue;
+                }
+
+                if (!index.TryGetValue(key, out var at))
+                {
+                    if (table.ContainsKey(key))
+                    {
+                        continue;
+                    }
+
+                    break;
+                }
+
+                var row = first + at;
+                if (answered.IsValid(row))
                 {
                     continue;
                 }
 
                 switch (rankColumn)
                 {
-                    case ScalarColumn<long> longs: longs.Set(first + i, ranks[i]); break;
-                    case ScalarColumn<int> ints: ints.Set(first + i, (int)ranks[i]); break;
+                    case ScalarColumn<long> longs: longs.Set(row, i + 1); break;
+                    case ScalarColumn<int> ints: ints.Set(row, i + 1); break;
                 }
 
                 switch (scoreColumn)
                 {
-                    case ScalarColumn<double> doubles: doubles.Set(first + i, scores[i]); break;
-                    case ScalarColumn<float> floats: floats.Set(first + i, (float)scores[i]); break;
+                    case ScalarColumn<double> doubles: doubles.Set(row, scores[i]); break;
+                    case ScalarColumn<float> floats: floats.Set(row, (float)scores[i]); break;
                 }
-            }
-        }
-
-        public void Return(RequestMemory memory)
-        {
-            if (_ranks is not null)
-            {
-                memory.ReturnScratch(_ranks);
-                memory.ReturnScratch(_scores!);
             }
         }
     }

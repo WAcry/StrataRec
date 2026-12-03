@@ -164,6 +164,33 @@ public sealed class OperatorCompileContext
         return true;
     }
 
+    private static bool IsColumnName(string name)
+    {
+        var partStart = true;
+        foreach (var c in name)
+        {
+            if (c == '.')
+            {
+                if (partStart)
+                {
+                    return false;
+                }
+
+                partStart = true;
+                continue;
+            }
+
+            if (!(char.IsAsciiLetter(c) || c == '_' || (!partStart && char.IsAsciiDigit(c))))
+            {
+                return false;
+            }
+
+            partStart = false;
+        }
+
+        return !partStart;
+    }
+
     /// <summary>
     /// With <paramref name="implicitType"/>, a column nothing has declared is declared with that type, and a declared
     /// one keeps its declared type, which the caller checks it can write; without, the column must be declared. A node
@@ -181,6 +208,13 @@ public sealed class OperatorCompileContext
         }
 
         column = default;
+        if (!IsColumnName(name))
+        {
+            Error(configKey, "COLUMN_NAME", $"'{name}' cannot name a column: expressions read it as col.<name>, parts of letters, digits and '_' joined by '.'.",
+                "name it like \"score.final\", each part starting with a letter or '_'");
+            return false;
+        }
+
         if (!_schema.TryGetColumn(name, out var logical))
         {
             if (_schema.IsUnusable("col." + name))

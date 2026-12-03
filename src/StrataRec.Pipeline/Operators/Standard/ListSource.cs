@@ -75,9 +75,10 @@ public sealed class ListSourceFactory : IOperatorFactory
         }
 
         ok &= ids is not null;
-        if (config.MaxItems < 1)
+        if (config.MaxItems is < 1 or > EntityKeyIndex.MaxCapacity)
         {
-            context.Error("/max_items", "LIST_SOURCE_MAX_ITEMS", $"max_items is {config.MaxItems.ToString(CultureInfo.InvariantCulture)}, but it must be at least 1.",
+            context.Error("/max_items", "LIST_SOURCE_MAX_ITEMS",
+                $"max_items is {config.MaxItems.ToString(CultureInfo.InvariantCulture)}, but it must be from 1 to {EntityKeyIndex.MaxCapacity.ToString(CultureInfo.InvariantCulture)}.",
                 "max_items is the most rows the node appends, the first new ids of the list; it also sizes the request's candidate table");
             ok = false;
         }
@@ -173,7 +174,7 @@ public sealed class ListSourceFactory : IOperatorFactory
         public override ValueTask ExecuteAsync(OperatorContext context)
         {
             var list = ids.EvaluateScalar(context.EvalContext);
-            if (list.IsMissing || list.ListLength == 0)
+            if (list.IsMissing)
             {
                 return ValueTask.CompletedTask;
             }
@@ -190,6 +191,11 @@ public sealed class ListSourceFactory : IOperatorFactory
                 }
             }
 
+            if (length == 0)
+            {
+                return ValueTask.CompletedTask;
+            }
+
             var table = context.Table;
             var memory = context.Memory;
 
@@ -200,11 +206,11 @@ public sealed class ListSourceFactory : IOperatorFactory
             var stringIds = table.KeyType == EntityKeyType.String ? memory.RentScratch<string>(Math.Max(1, Math.Min(length, limit))) : null;
             try
             {
-                var over = Collect(list, table, limit, seen, positions, stringIds);
+                var cut = Collect(list, table, limit, seen, positions, stringIds);
                 var count = seen.Count;
-                if (over > 0)
+                if (cut)
                 {
-                    context.ReportDegraded($"the list has {limit + over} new ids, and the node appended the first {limit} (max_items {maxItems})");
+                    context.ReportDegraded($"the list has more than {limit} new ids, and the node appended the first {limit} (max_items {maxItems})");
                 }
 
                 if (count == 0)
@@ -242,10 +248,9 @@ public sealed class ListSourceFactory : IOperatorFactory
         }
 
         /// <summary>The first <paramref name="limit"/> new ids into <paramref name="seen"/> with their list positions; returns
-        /// how many new ids came after them.</summary>
-        private static int Collect(in ScalarValue list, CandidateTableView table, int limit, EntityKeyIndex seen, int[] positions, string[]? stringIds)
+        /// whether a new id came after them.</summary>
+        private static bool Collect(in ScalarValue list, CandidateTableView table, int limit, EntityKeyIndex seen, int[] positions, string[]? stringIds)
         {
-            var over = 0;
             var longs = stringIds is null ? list.AsInt64List() : default;
             var strings = stringIds is null ? default : list.AsStringList();
             for (var i = 0; i < list.ListLength; i++)
@@ -258,8 +263,7 @@ public sealed class ListSourceFactory : IOperatorFactory
 
                 if (seen.Count == limit)
                 {
-                    over++;
-                    continue;
+                    return true;
                 }
 
                 if (stringIds is not null)
@@ -271,7 +275,7 @@ public sealed class ListSourceFactory : IOperatorFactory
                 seen.TryAdd(id, seen.Count);
             }
 
-            return over;
+            return false;
         }
 
         private static void WriteRanks(ColumnBuffer column, int first, ReadOnlySpan<int> positions)

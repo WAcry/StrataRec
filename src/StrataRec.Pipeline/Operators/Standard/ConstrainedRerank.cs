@@ -125,7 +125,8 @@ public sealed class ConstrainedRerankFactory : IOperatorFactory
         if (names.Count == 0 && config.PinCol is null)
         {
             context.Error("/rules", "RERANK_RULE", "The node has no rule and no pin_col, so it keeps the order it is given.",
-                "add a rule, e.g. \"rules\": { \"author\": { \"group_col\": \"item.author_id\", \"window\": 3, \"max\": 1 } }");
+                "add a rule, e.g. \"rules\": { \"author\": { \"group_col\": \"item.author_id\", \"window\": 3, \"max\": 1 } }; " +
+                "an experiment that lifts the last rule removes the node instead: \"nodes\": { \"<node>\": null }");
             ok = false;
         }
 
@@ -338,6 +339,7 @@ public sealed class ConstrainedRerankFactory : IOperatorFactory
             for (var r = 0; r < _ruleCount; r++)
             {
                 (_window[r], _max[r], _notBefore[r], _soft[r]) = limits[r];
+                _window[r] = Math.Min(_window[r], n); // a wider window holds the same rows: the whole list
             }
 
             _groupBase = new int[_ruleCount + 1];
@@ -387,11 +389,17 @@ public sealed class ConstrainedRerankFactory : IOperatorFactory
         /// <summary>Places the rows; returns how many are placed (<see cref="Placed"/>), the others dropped.</summary>
         public int Place(int ranks)
         {
-            // Pins by rank, ties in the incoming order; each then takes the first rank from its own that no earlier pin took.
+            // Pins by rank, ties in the incoming order; each then takes the first rank from its own that no earlier pin took,
+            // and no later than the end of the list leaves room for the pins after it: where it ends up, which the windows count.
             _pin.AsSpan(0, _pins).Sort(static (a, b) => a.Rank != b.Rank ? a.Rank.CompareTo(b.Rank) : a.Row.CompareTo(b.Row));
             for (var p = 1; p < _pins; p++)
             {
                 _pin[p] = _pin[p] with { Rank = Math.Max(_pin[p].Rank, _pin[p - 1].Rank + 1) };
+            }
+
+            for (var p = _pins - 1; p >= 0; p--)
+            {
+                _pin[p] = _pin[p] with { Rank = Math.Min(_pin[p].Rank, p == _pins - 1 ? _n : _pin[p + 1].Rank - 1) };
             }
 
             for (var i = 0; i < _n; i++)
@@ -513,9 +521,19 @@ public sealed class ConstrainedRerankFactory : IOperatorFactory
                 return false;
             }
 
+            // Past the group's last pin in reach, windows only lose rows.
+            var lastRank = _pin[ahead].Rank;
+            for (var p = ahead + 1; p < _pins && _pin[p].Rank < rank + window; p++)
+            {
+                if (_groupOf[(r * _n) + _pin[p].Row] == group)
+                {
+                    lastRank = _pin[p].Rank;
+                }
+            }
+
             var inWindow = before + 1;
             var pin = nextPin;
-            for (var shift = 1; shift < window; shift++)
+            for (var shift = 1; rank + shift <= lastRank; shift++)
             {
                 var leaving = rank - window + shift; // the window now starts at leaving + 1
                 if (leaving >= 1 && _groupOf[(r * _n) + Placed[leaving - 1]] == group)

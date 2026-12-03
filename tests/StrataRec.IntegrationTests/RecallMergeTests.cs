@@ -117,6 +117,15 @@ public sealed class RecallMergeTests
         Assert.Equal((code, "/nodes/recall/config" + pointer), (error.Code, error.Pointer));
     }
 
+    [Fact]
+    public void AMisspelledSource_IsTheOnlyError_ThoughItsColumnIsRead()
+    {
+        var compilation = TryCompile("int64", """, "source_columns": { "aa": { "rank": "recall.a_rank" } }""", outputs: """, "a_rank": "col.recall.a_rank" """);
+
+        var error = Assert.Single(compilation.Diagnostics, d => d.Severity == DiagnosticSeverity.Error);
+        Assert.Equal(("RECALL_UNKNOWN_SOURCE", "/nodes/recall/config/source_columns/aa"), (error.Code, error.Pointer));
+    }
+
     private static long? Long(ScalarValue value) => value.IsMissing ? null : value.AsInt64();
 
     private static double? Double(ScalarValue value) => value.IsMissing ? null : value.AsFloat64();

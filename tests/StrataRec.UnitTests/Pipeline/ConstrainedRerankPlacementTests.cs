@@ -58,6 +58,25 @@ public sealed class ConstrainedRerankPlacementTests
         Assert.Equal([2, 3, 4, 7, 5, 6, 8, 0, 9], placed);
     }
 
+    [Fact]
+    public void APinPastTheEnd_CountsInTheWindowsWhereItEndsUp()
+    {
+        int[] ads = [-1, 0, 0];
+
+        var atTheEnd = Place([ads], OneWindow, [(1, 3)], 10);
+
+        Assert.Equal([0, 1], atTheEnd);
+        Assert.Equal(atTheEnd, Place([ads], OneWindow, [(1, 99)], 10));
+    }
+
+    [Theory]
+    [InlineData(20)]
+    [InlineData(int.MaxValue)]
+    public void AWindowWiderThanTheList_CountsThePinsAhead(int window)
+    {
+        Assert.Equal([2, 1], Place([[0, 0, -1]], [(window, 1, 0, false)], [(1, 2)], 10));
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
@@ -137,6 +156,11 @@ public sealed class ConstrainedRerankPlacementTests
         for (var p = 1; p < waiting.Count; p++)
         {
             waiting[p] = (waiting[p].Row, Math.Max(waiting[p].Rank, waiting[p - 1].Rank + 1));
+        }
+
+        for (var p = waiting.Count - 1; p >= 0; p--)
+        {
+            waiting[p] = (waiting[p].Row, Math.Min(waiting[p].Rank, p == waiting.Count - 1 ? n : waiting[p + 1].Rank - 1));
         }
 
         var unpinned = Enumerable.Range(0, n).Where(i => pins.All(p => p.Row != i)).ToList();
