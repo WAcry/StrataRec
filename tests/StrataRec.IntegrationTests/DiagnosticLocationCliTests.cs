@@ -135,8 +135,8 @@ public sealed class DiagnosticLocationCliTests : IDisposable
         "RECALL_QUERY_NAME", "/nodes/recall/config/queries/two_tower/", "\"\": \"ctx.user.embedding\"")]
     [InlineData(Pipeline, "{ \"user_embedding\": \"ctx.user.embedding\" }", "{ \"user_embedding\": \"col.item.report_rate\" }",
         "EXPR_ROW_REFERENCE_IN_REQUEST_LEVEL", "/nodes/recall/config/queries/two_tower/user_embedding", "col.item.report_rate")]
-    [InlineData(Pipeline, "\"window\": 3, \"max_per_window\": 1", "\"window\": 3, \"max_per_window\": 0",
-        "QUOTA_BAD_CONFIG", "/nodes/diversity_cap/config/max_per_window", "\"max_per_window\": 0")]
+    [InlineData(Pipeline, "\"window\": 3, \"max\": 1", "\"window\": 3, \"max\": 0",
+        "RERANK_RULE", "/nodes/diversity_cap/config/rules/category/max", "\"max\": 0")]
     [InlineData("experiments/exp_mmr_diversity.jsonc", "\"score_col\": \"score.final\"", "\"score_col\": \"item.category\"",
         "COLUMN_TYPE_MISMATCH", "/arms/mmr/nodes/mmr_diversifier/config/score_col", "\"score_col\": \"item.category\"")]
     [InlineData(Pipeline, "\"fallback\": \"ctr_backup\", \"timeout_ms\": 50,", "\"fallback\": \"ctr_backup\", \"timeout_ms\": 0,",

@@ -179,10 +179,12 @@
                   "enum": [
                     "CategoryBoost@1",
                     "CompositeMultiplierScorer@1",
+                    "ConstrainedRerank@1",
                     "DistinctHeads@1",
                     "ExpressionFilter@1",
                     "ExpressionScorer@1",
                     "GroupAggregate@1",
+                    "ListSource@1",
                     "ListwiseReranker@1",
                     "MmrDiversifier@1",
                     "ModelScorer@1",
@@ -191,7 +193,6 @@
                     "PipelineColumns@1",
                     "PipelineSource@1",
                     "RequestAggregate@1",
-                    "SlidingWindowQuota@1",
                     "SlotBlend@1",
                     "StockFilter@1",
                     "TopK@1",
@@ -200,10 +201,12 @@
                   "enumDescriptions": [
                     "Multiplies a score by a per-category factor and writes it to a column.",
                     "score = base × Π multipliers + Σ addends, with named, independently patchable terms.",
+                    "Places the leading rows under named rules (per-group caps in sliding windows, a first allowed rank) and pins; rows that cannot be placed drop.",
                     "Reorders each row's list so that the items no row above shows first come first.",
                     "Drops rows for which a boolean ColumnExpr predicate is false.",
                     "Evaluates a ColumnExpr for every live row and writes it to a column.",
                     "Per group of rows (by a column, or all rows): count, sum, mean, min, max, std or rank, written back to every row of the group.",
+                    "Appends a row for each id of a request-level list (the caller's candidates, a context feature, a literal list).",
                     "Reranks the leading rows by scores a model gives them as one list.",
                     "Maximal marginal relevance rerank of the leading rows using an embedding column.",
                     "Scores rows with a model: named inputs from columns, named outputs to columns, batched.",
@@ -212,7 +215,6 @@
                     "Calls a pipeline for each row and writes what it returns into the row's columns: its rows as lists, its values as values.",
                     "Calls another pipeline for the request and appends the rows it returns as candidates.",
                     "Over the live candidates: count, sum, mean, min or max of an expression, written to request columns (req.*).",
-                    "Limits rows per group within any sliding window of ranks; over-quota rows move down or drop.",
                     "Calls two pipelines and places a row of the second after every few rows of the first.",
                     "Drops the rows an external service says no to: it is sent the candidates and answers a bool per item.",
                     "Sorts rows by a score column (missing last, ties by entity_id) and keeps the first k."
@@ -446,6 +448,108 @@
                   "if": {
                     "properties": {
                       "op": {
+                        "const": "ConstrainedRerank@1"
+                      }
+                    },
+                    "required": [
+                      "op"
+                    ]
+                  },
+                  "then": {
+                    "properties": {
+                      "config": {
+                        "description": "Places the leading rows under named rules (per-group caps in sliding windows, a first allowed rank) and pins; rows that cannot be placed drop.",
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "properties": {
+                          "ranks": {
+                            "description": "How many leading ranks the rules hold in. Each of them takes the earliest row, in the incoming order, that breaks no rule; the rows after them keep their incoming order. Each such rank looks through the rows not placed yet, so keep it near the number of rows shown.",
+                            "type": [
+                              "integer",
+                              "null"
+                            ]
+                          },
+                          "rules": {
+                            "description": "The rules, by name: an experiment adds, changes or removes one by its name.",
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "additionalProperties": {
+                              "type": [
+                                "object",
+                                "null"
+                              ],
+                              "properties": {
+                                "group_col": {
+                                  "description": "Column (int64, int32 or string) whose values are the groups the rule limits, each on its own, e.g. item.author_id. Rows without a value are not limited by the rule.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "where": {
+                                  "description": "Predicate: the rule limits only the rows where it holds, e.g. col.is_ad; as one group, unless group_col is given too.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "window": {
+                                  "description": "With max: in any window consecutive ranks, at most max rows of a group.",
+                                  "type": [
+                                    "integer",
+                                    "null"
+                                  ]
+                                },
+                                "max": {
+                                  "description": "The most rows of a group in any window consecutive ranks; less than window.",
+                                  "type": [
+                                    "integer",
+                                    "null"
+                                  ]
+                                },
+                                "not_before": {
+                                  "description": "The first rank the rule's rows may take: 3 keeps them out of the first two ranks.",
+                                  "type": [
+                                    "integer",
+                                    "null"
+                                  ]
+                                },
+                                "soft": {
+                                  "description": "A soft rule gives way when no row meets every rule: the earliest row that breaks only soft rules takes the rank. A hard rule (the default) never does: when no row can take a rank, the rows not placed yet are dropped.",
+                                  "type": [
+                                    "boolean",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "additionalProperties": {
+                                "type": "null"
+                              }
+                            }
+                          },
+                          "pin_col": {
+                            "description": "An integer column with the rank a row is pinned to, from 1: the row takes that rank whatever the rules, and counts toward them, so the rows around it keep to the rules with it in place. Rows pinned to one rank keep their incoming order and take the ranks after it; a pin past the end of the list puts the row at the end. A missing value, or one below 1, pins nothing.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "additionalProperties": {
+                          "type": "null"
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "op": {
                         "const": "DistinctHeads@1"
                       }
                     },
@@ -635,6 +739,68 @@
                               "additionalProperties": {
                                 "type": "null"
                               }
+                            }
+                          }
+                        },
+                        "additionalProperties": {
+                          "type": "null"
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "op": {
+                        "const": "ListSource@1"
+                      }
+                    },
+                    "required": [
+                      "op"
+                    ]
+                  },
+                  "then": {
+                    "properties": {
+                      "config": {
+                        "description": "Appends a row for each id of a request-level list (the caller's candidates, a context feature, a literal list).",
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "properties": {
+                          "ids": {
+                            "description": "The ids, in order: a request-level expression over ctx.* and param.* giving a list of the pipeline's key type (list<int64> or list<int32> for int64 keys, list<string> for string keys), such as ctx.request.candidate_ids, a context feature, or a literal [9001, 9002]. A missing list appends no row.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "max_items": {
+                            "description": "The most rows the node appends: the first new ids of the list. It sizes the request's candidate table; a list with more new ids is cut there, and the node reports it as degraded.",
+                            "type": [
+                              "integer",
+                              "null"
+                            ]
+                          },
+                          "rank_col": {
+                            "description": "A column for each appended row's 1-based position in the list: int64? or int32? (undeclared: int64?). Ids the node skips keep their positions; rows the node did not append have no value in it.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "values": {
+                            "description": "Column → a request-level list expression of the same length as ids, whose element at an id's position is written to that id's row, e.g. { \"given.score\": \"ctx.request.candidate_scores\" }. Each column is nullable (undeclared: the elements' type, nullable): the rows the node did not append have no value, and neither do its own rows when the list is missing. A list of another length than the ids fails the node.",
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "additionalProperties": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
                             }
                           }
                         },
@@ -925,6 +1091,38 @@
                                   "string",
                                   "null"
                                 ]
+                              }
+                            }
+                          },
+                          "source_columns": {
+                            "description": "Per source, columns for what it answered about each row, missing on the rows it did not return: rank, the row's 1-based position in its answer (int64? or int32?), and score, the score it gave the row (float64? or float32?), e.g. { \"bm25\": { \"rank\": \"recall.bm25_rank\" }, \"vector\": { \"rank\": \"recall.vector_rank\" } } for a reciprocal rank fusion of the two in an expression. Undeclared columns are written as int64? and float64?.",
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "additionalProperties": {
+                              "type": [
+                                "object",
+                                "null"
+                              ],
+                              "properties": {
+                                "rank": {
+                                  "description": "The row's 1-based position in the source's answer: int64? or int32?.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "score": {
+                                  "description": "The score the source gave the row: float64? or float32?.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "additionalProperties": {
+                                "type": "null"
                               }
                             }
                           }
@@ -1507,55 +1705,6 @@
                                 "type": "null"
                               }
                             }
-                          }
-                        },
-                        "additionalProperties": {
-                          "type": "null"
-                        }
-                      }
-                    }
-                  }
-                },
-                {
-                  "if": {
-                    "properties": {
-                      "op": {
-                        "const": "SlidingWindowQuota@1"
-                      }
-                    },
-                    "required": [
-                      "op"
-                    ]
-                  },
-                  "then": {
-                    "properties": {
-                      "config": {
-                        "description": "Limits rows per group within any sliding window of ranks; over-quota rows move down or drop.",
-                        "type": [
-                          "object",
-                          "null"
-                        ],
-                        "properties": {
-                          "group_col": {
-                            "description": "Grouping column (int64, int32 or string), e.g. item.creator_id. Missing values are never limited.",
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          },
-                          "window": {
-                            "description": "Window length in ranks.",
-                            "type": [
-                              "integer",
-                              "null"
-                            ]
-                          },
-                          "max_per_window": {
-                            "description": "Maximum rows of one group in any window.",
-                            "type": [
-                              "integer",
-                              "null"
-                            ]
                           }
                         },
                         "additionalProperties": {

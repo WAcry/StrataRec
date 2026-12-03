@@ -35,6 +35,25 @@ public sealed class MultiSourceRecallConfig
     /// node; a missing value is sent as missing.
     /// </summary>
     public Dictionary<string, Dictionary<string, string>>? Queries { get; init; }
+
+    /// <summary>
+    /// Per source, columns for what it answered about each row, missing on the rows it did not return: <c>rank</c>, the
+    /// row's 1-based position in its answer (<c>int64?</c> or <c>int32?</c>), and <c>score</c>, the score it gave the row
+    /// (<c>float64?</c> or <c>float32?</c>), e.g. <c>{ "bm25": { "rank": "recall.bm25_rank" }, "vector": { "rank":
+    /// "recall.vector_rank" } }</c> for a reciprocal rank fusion of the two in an expression. Undeclared columns are
+    /// written as <c>int64?</c> and <c>float64?</c>.
+    /// </summary>
+    public Dictionary<string, RecallSourceColumns>? SourceColumns { get; init; }
+}
+
+/// <summary>The columns of one source of <c>MultiSourceRecall@1</c> (<see cref="MultiSourceRecallConfig.SourceColumns"/>).</summary>
+public sealed class RecallSourceColumns
+{
+    /// <summary>The row's 1-based position in the source's answer: <c>int64?</c> or <c>int32?</c>.</summary>
+    public string? Rank { get; init; }
+
+    /// <summary>The score the source gave the row: <c>float64?</c> or <c>float32?</c>.</summary>
+    public string? Score { get; init; }
 }
 
 /// <summary>
@@ -147,7 +166,7 @@ public sealed class MultiSourceRecallFactory : IOperatorFactory
             sources[i] = new SourceEntry(names[i], bound, byName[names[i]]);
         }
 
-        if (!CompileQueries(context, config, byName, sources) || !declared || unbound)
+        if (!CompileQueries(context, config, byName, sources) | !CompileSourceColumns(context, config, byName, sources) || !declared || unbound)
         {
             return null;
         }
@@ -227,6 +246,78 @@ public sealed class MultiSourceRecallFactory : IOperatorFactory
         return ok;
     }
 
+    private static bool CompileSourceColumns(
+        OperatorCompileContext context, MultiSourceRecallConfig config, Dictionary<string, ParamRef> quotas, SourceEntry[] sources)
+    {
+        if (config.SourceColumns is null)
+        {
+            return true;
+        }
+
+        var ok = true;
+        foreach (var (name, columns) in config.SourceColumns)
+        {
+            var at = "/source_columns/" + JsonPointer.Escape(name);
+            var index = Array.FindIndex(sources, source => source is not null && source.Name == name);
+            if (index < 0)
+            {
+                if (!quotas.ContainsKey(name))
+                {
+                    context.Error(at, "RECALL_UNKNOWN_SOURCE", $"'{name}' has columns but no entry in parameter '{config.QuotasParam}'.",
+                        Spelling.DidYouMean(name, quotas.Keys) ?? $"give it a quota in '{config.QuotasParam}', or remove its columns");
+                }
+
+                ok = false;
+                continue;
+            }
+
+            if (columns.Rank is null && columns.Score is null)
+            {
+                context.Error(at, "RECALL_SOURCE_COLUMNS", $"Source '{name}' names no column.",
+                    "give \"rank\", \"score\" or both, e.g. { \"rank\": \"recall." + name + "_rank\" }");
+                ok = false;
+                continue;
+            }
+
+            OutputColumn? rank = null;
+            OutputColumn? score = null;
+            if (columns.Rank is not null)
+            {
+                rank = TryWriteSourceColumn(context, columns.Rank, at + "/rank", ColumnType.Int64, "position");
+                ok &= rank is not null;
+            }
+
+            if (columns.Score is not null)
+            {
+                score = TryWriteSourceColumn(context, columns.Score, at + "/score", ColumnType.Float64, "score");
+                ok &= score is not null;
+            }
+
+            sources[index] = sources[index] with { Rank = rank, Score = score };
+        }
+
+        return ok;
+    }
+
+    private static OutputColumn? TryWriteSourceColumn(OperatorCompileContext context, string name, string at, ColumnType type, string what)
+    {
+        if (!context.TryWriteColumn(name, at, type.AsNullable(), out var column))
+        {
+            return null;
+        }
+
+        if (column.Type.IsList || !column.Type.Nullable || (type.IsInteger ? !column.Type.IsInteger : !column.Type.IsFloat))
+        {
+            var other = type.IsInteger ? "int32?" : "float32?";
+            context.Error(at, "COLUMN_TYPE_MISMATCH",
+                $"Column '{name}' is {column.Type}, but it gets the source's {what} only on the rows the source returned: it must be {type.AsNullable()} or {other}.",
+                $"declare '{name}' as {type.AsNullable()} or {other}, or leave it undeclared");
+            return null;
+        }
+
+        return column;
+    }
+
     private static bool TryWrite(OperatorCompileContext context, string name, ColumnType type, out OutputColumn column)
     {
         if (!context.TryWriteColumn(name, string.Empty, type, out column))
@@ -247,6 +338,10 @@ public sealed class MultiSourceRecallFactory : IOperatorFactory
     private sealed record SourceEntry(string Name, BoundService Service, ParamRef Quota)
     {
         public SourceQuery? Query { get; init; }
+
+        public OutputColumn? Rank { get; init; }
+
+        public OutputColumn? Score { get; init; }
     }
 
     private sealed class SourceQuery(string[] names, ColumnType[] types, CompiledExpression[] expressions, AwaitedReads reads)
@@ -480,6 +575,8 @@ public sealed class MultiSourceRecallFactory : IOperatorFactory
             var ranks = memory.RentScratch<long>(capacity);
             var scores = memory.RentScratch<double>(capacity);
             var primaries = memory.RentScratch<int>(capacity);
+            Span<int> answered = stackalloc int[sources.Length]; // at most 64: checked at compile time
+            var perSource = PerSource(memory, capacity, answered);
             string[]? ids = null;
             try
             {
@@ -502,6 +599,7 @@ public sealed class MultiSourceRecallFactory : IOperatorFactory
                         }
 
                         int at;
+                        var added = false;
                         if (index.Count >= freeRows)
                         {
                             if (!index.TryGetValue(key, out at))
@@ -511,20 +609,27 @@ public sealed class MultiSourceRecallFactory : IOperatorFactory
                         }
                         else
                         {
-                            at = index.GetOrAdd(key, index.Count, out var added);
-                            if (added)
-                            {
-                                masks[at] = 1L << bits[s];
-                                ranks[at] = r + 1;
-                                scores[at] = sinkScores[r];
-                                primaries[at] = s;
-                                continue;
-                            }
+                            at = index.GetOrAdd(key, index.Count, out added);
                         }
 
-                        masks[at] |= 1L << bits[s];
-                        ranks[at] = Math.Min(ranks[at], r + 1);
-                        scores[at] = Math.Max(scores[at], sinkScores[r]);
+                        if (added)
+                        {
+                            masks[at] = 1L << bits[s];
+                            ranks[at] = r + 1;
+                            scores[at] = sinkScores[r];
+                            primaries[at] = s;
+                        }
+                        else
+                        {
+                            masks[at] |= 1L << bits[s];
+                            ranks[at] = Math.Min(ranks[at], r + 1);
+                            scores[at] = Math.Max(scores[at], sinkScores[r]);
+                        }
+
+                        if (answered[s] >= 0)
+                        {
+                            perSource.Note(answered[s], at, r, sinkScores[r]);
+                        }
                     }
                 }
 
@@ -569,9 +674,17 @@ public sealed class MultiSourceRecallFactory : IOperatorFactory
                 rankColumn.SetValid(first, count);
                 scoreColumn.SetValid(first, count);
                 primaryColumn.SetValid(first, count);
+                for (var s = 0; s < sources.Length; s++)
+                {
+                    if (answered[s] >= 0)
+                    {
+                        perSource.Write(context, answered[s], sources[s], first, count);
+                    }
+                }
             }
             finally
             {
+                perSource.Return(memory);
                 index.ReturnArrays();
                 memory.ReturnScratch(masks);
                 memory.ReturnScratch(ranks);
@@ -581,6 +694,86 @@ public sealed class MultiSourceRecallFactory : IOperatorFactory
                 {
                     memory.ReturnScratch(ids);
                 }
+            }
+        }
+
+        /// <summary>The answers of the sources with columns: <paramref name="slots"/> gets each source's slot, or -1.</summary>
+        private SourceAnswers PerSource(RequestMemory memory, int capacity, Span<int> slots)
+        {
+            var count = 0;
+            for (var s = 0; s < sources.Length; s++)
+            {
+                slots[s] = sources[s].Rank is null && sources[s].Score is null ? -1 : count++;
+            }
+
+            return new SourceAnswers(memory, count, capacity);
+        }
+    }
+
+    /// <summary>
+    /// Per source with columns, its 1-based position (0: not returned) and score for each merged key; a key the source
+    /// returned twice keeps its first answer.
+    /// </summary>
+    private readonly struct SourceAnswers
+    {
+        private readonly int _capacity;
+        private readonly long[]? _ranks;
+        private readonly double[]? _scores;
+
+        public SourceAnswers(RequestMemory memory, int sources, int capacity)
+        {
+            _capacity = capacity;
+            if (sources > 0)
+            {
+                _ranks = memory.RentScratch<long>(sources * capacity);
+                _ranks.AsSpan(0, sources * capacity).Clear();
+                _scores = memory.RentScratch<double>(sources * capacity);
+            }
+        }
+
+        public void Note(int slot, int at, int position, double score)
+        {
+            ref var rank = ref _ranks![(slot * _capacity) + at];
+            if (rank == 0)
+            {
+                rank = position + 1;
+                _scores![(slot * _capacity) + at] = score;
+            }
+        }
+
+        public void Write(OperatorContext context, int slot, SourceEntry source, int first, int count)
+        {
+            var ranks = _ranks.AsSpan(slot * _capacity, count);
+            var scores = _scores.AsSpan(slot * _capacity, count);
+            var rankColumn = source.Rank is { } r ? context.Output(r) : null;
+            var scoreColumn = source.Score is { } c ? context.Output(c) : null;
+            for (var i = 0; i < count; i++)
+            {
+                if (ranks[i] == 0)
+                {
+                    continue;
+                }
+
+                switch (rankColumn)
+                {
+                    case ScalarColumn<long> longs: longs.Set(first + i, ranks[i]); break;
+                    case ScalarColumn<int> ints: ints.Set(first + i, (int)ranks[i]); break;
+                }
+
+                switch (scoreColumn)
+                {
+                    case ScalarColumn<double> doubles: doubles.Set(first + i, scores[i]); break;
+                    case ScalarColumn<float> floats: floats.Set(first + i, (float)scores[i]); break;
+                }
+            }
+        }
+
+        public void Return(RequestMemory memory)
+        {
+            if (_ranks is not null)
+            {
+                memory.ReturnScratch(_ranks);
+                memory.ReturnScratch(_scores!);
             }
         }
     }

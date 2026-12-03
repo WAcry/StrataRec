@@ -216,7 +216,7 @@ public sealed class ExperimentRegressionTests
         // Without traffic domains: rerank deletes diversity_cap and another experiment edits one of its fields.
         ExperimentPlacement Edit(string layer) => new(Experiment("""
             { "experiment_id": "exp_window", "pipeline_id": "home_feed", "owner": "t", "description": "d", "expires_at": "2099-01-01",
-              "arms": { "control": {}, "w": { "nodes": { "diversity_cap": { "config": { "window": 4 } } } } } }
+              "arms": { "control": {}, "w": { "nodes": { "diversity_cap": { "config": { "rules": { "category": { "window": 4 } } } } } } } }
             """), layer);
         var host = HomeFeedTestHost.Load();
 

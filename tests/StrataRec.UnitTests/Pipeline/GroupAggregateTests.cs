@@ -285,7 +285,7 @@ public sealed class GroupAggregateTests
 
     [Theory]
     [InlineData("""{ "op": "GroupAggregate@1", "order": 200, "config": { "group_col": "entity_id", "outputs": { "g.count": { "fn": "count" } } } }""")]
-    [InlineData("""{ "op": "SlidingWindowQuota@1", "order": 200, "config": { "group_col": "entity_id", "window": 3, "max_per_window": 1 } }""")]
+    [InlineData("""{ "op": "ConstrainedRerank@1", "order": 200, "config": { "ranks": 3, "rules": { "id": { "group_col": "entity_id", "window": 3, "max": 1 } } } }""")]
     public async Task AStringEntityId_GroupsRows(string node)
     {
         var root = Directory.CreateTempSubdirectory("stratarec-text-groups-").FullName;

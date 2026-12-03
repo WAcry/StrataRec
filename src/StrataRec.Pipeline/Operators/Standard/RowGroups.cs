@@ -6,7 +6,7 @@ namespace StrataRec.Pipeline.Operators.Standard;
 
 /// <summary>
 /// Rows grouped by a key column (int64, int32 or string), for the operators that work per group
-/// (<c>GroupAggregate@1</c>, <c>SlidingWindowQuota@1</c>): dense group ids, so per-group state is an array indexed by
+/// (<c>GroupAggregate@1</c>, <c>ConstrainedRerank@1</c>): dense group ids, so per-group state is an array indexed by
 /// group, rented from the request's memory, and nothing is allocated per row.
 /// </summary>
 internal static class RowGroups

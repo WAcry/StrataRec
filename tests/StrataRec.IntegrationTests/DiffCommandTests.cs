@@ -93,7 +93,7 @@ public sealed class DiffCommandTests
     {
         var after = HomeFeedTestHost.LoadModified(root =>
         {
-            ReplayTests.Edit(root, "experiments/exp_mmr_diversity.jsonc", "\"control\": {},", "\"control\": {}, \"window_25\": { \"nodes\": { \"diversity_cap\": { \"config\": { \"window\": 25 } } } },");
+            ReplayTests.Edit(root, "experiments/exp_mmr_diversity.jsonc", "\"control\": {},", "\"control\": {}, \"window_25\": { \"nodes\": { \"diversity_cap\": { \"config\": { \"rules\": { \"category\": { \"window\": 25 } } } } } },");
             ReplayTests.Edit(root, "releases/home_feed.local.jsonc", "\"exp_quality_weight\":        { \"layer\": \"params\" }", "\"exp_quality_weight\": { \"layer\": \"fusion\" }");
         }).Root;
 

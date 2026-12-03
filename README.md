@@ -105,7 +105,7 @@ samples/home_feed/
 // 后面的节点和 when 读它（候选够多才打散），output.values 把它和条目一起返回给调用方
 "recall_stats": { "order": 120, "op": "RequestAggregate@1",
   "config": { "values": { "candidates.recalled": { "fn": "count" } } } },
-"diversity_cap": { "order": 520, "op": "SlidingWindowQuota@1", "when": "req.candidates.recalled >= 10", "config": { "...": "..." } },
+"diversity_cap": { "order": 520, "op": "ConstrainedRerank@1", "when": "req.candidates.recalled >= 10", "config": { "...": "..." } },
 
 // 把另一条流水线的结果并入候选（例如广告流水线的前几名），失败时按 on_failure 处理。promo.bid 在 columns 里声明为可空，is_promoted 读的时候写 col.is_promoted ?? false
 "promoted": { "order": 130, "op": "PipelineSource@1", "on_failure": "skip",
@@ -135,7 +135,7 @@ samples/home_feed/
 
 宿主示例的 `config/pipelines/shelves.jsonc` 是完整的一页，`Components/DistinctHeads.cs` 是它跨栏目的规则。
 
-类目打散用 `SlidingWindowQuota@1`（任意连续 `window` 个名次里同一组最多 `max_per_window` 个），相似内容打散用 `MmrDiversifier@1`，多目标融合用 `CompositeMultiplierScorer@1`（每个乘子、加项可以被实验单独修改）；`samples/home_feed` 里都有用法。
+打散、广告间隔和置顶用 `ConstrainedRerank@1`（每条规则限制一组行：任意连续 `window` 个名次里最多 `max` 个，或者不早于第 `not_before` 名；`pin_col` 把行固定在某个名次），相似内容打散用 `MmrDiversifier@1`，多目标融合用 `CompositeMultiplierScorer@1`（每个乘子、加项可以被实验单独修改）；`samples/home_feed` 里都有用法。
 
 ## 文档
 

@@ -112,8 +112,8 @@
       "config": { "predicate": "(col.group.author_rank ?? 1) <= 2" }
     },
     "diversity_cap": {
-      "order": 520, "op": "SlidingWindowQuota@1", "when": "ctx.request.surface == 'home' && req.candidates.recalled >= 10",
-      "config": { "group_col": "item.category", "window": 3, "max_per_window": 1 }
+      "order": 520, "op": "ConstrainedRerank@1", "when": "ctx.request.surface == 'home' && req.candidates.recalled >= 10",
+      "config": { "ranks": 50, "rules": { "category": { "group_col": "item.category", "window": 3, "max": 1 } } }
     }
   },
   // Request-level sampling shared by taps; 100% locally so every run shows its logs.
