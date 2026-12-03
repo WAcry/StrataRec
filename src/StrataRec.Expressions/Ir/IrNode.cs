@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using StrataRec.Core.Types;
 using StrataRec.Core.Values;
 using StrataRec.Expressions.Binding;
@@ -232,10 +233,19 @@ internal sealed class IrNode
             return false;
         }
 
-        // Bitwise for floats so that 0.0 and -0.0 (and NaN payloads) stay distinct.
-        return a.Kind == StorageKind.Float64
-            ? BitConverter.DoubleToInt64Bits(a.AsFloat64()) == BitConverter.DoubleToInt64Bits(b.AsFloat64())
-            : a.Equals(b);
+        // Bitwise for floats so that 0.0 and -0.0 (and NaN payloads) stay distinct, in lists too.
+        if (a.Kind == StorageKind.Float64)
+        {
+            return BitConverter.DoubleToInt64Bits(a.AsFloat64()) == BitConverter.DoubleToInt64Bits(b.AsFloat64());
+        }
+
+        if (a.ListElement == StorageKind.Float64 || b.ListElement == StorageKind.Float64)
+        {
+            return a.ListElement == b.ListElement && a.IsFloat32List == b.IsFloat32List
+                && MemoryMarshal.Cast<double, long>(a.AsFloat64List()).SequenceEqual(MemoryMarshal.Cast<double, long>(b.AsFloat64List()));
+        }
+
+        return a.Equals(b);
     }
 
     public override string ToString() => IrPrinter.Print(this);

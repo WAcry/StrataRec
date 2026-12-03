@@ -2610,6 +2610,13 @@ public sealed class PlanBuilder
         {
             var spec = columns[name];
             var pointer = pointerPrefix + JsonPointer.Escape(name);
+            if (!PlanSchema.IsColumnName(name))
+            {
+                _diagnostics.Error("COLUMN_NAME", artifact, pointer, $"'{name}' cannot name a column: {PlanSchema.ColumnNameRule}.", PlanSchema.ColumnNameHint);
+                schema.MarkUnusable(prefix + name);
+                continue;
+            }
+
             if (request ? schema.TryGetRequestColumn(name, out _) : schema.TryGetColumn(name, out _))
             {
                 _diagnostics.Error("COLUMN_DUPLICATE", artifact, pointer, $"{what} '{name}' is already declared" + (request ? "." : " (or is a feature)."));

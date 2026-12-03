@@ -307,9 +307,38 @@ public class SemanticsTests
         ExprAssert.Rows(f, "sparse_dot(ctx.liked_cats, [1.0, 2.0, 4.0], col.cats)", 5.0, 5.0, 0.0, 7.0);
         ExprAssert.Scalar(f, "index_of(ctx.liked, 4)", 0L);
 
+        ExprAssert.Rows(f, "1.0 / (weight_of([7], [-0.0], 7) ?? 1.0) < 0.0 && 1.0 / (weight_of([7], [0.0], 7) ?? 1.0) > 0.0", true, true, true, true);
+
         Assert.Equal(ExpressionErrorCodes.TypeMismatch, Assert.Single(f.Errors("index_of(col.tags, 'a')")).Code);
         Assert.Equal(ExpressionErrorCodes.TypeMismatch, Assert.Single(f.Errors("sparse_dot(col.tags, col.tag_weights, col.cats)")).Code);
         Assert.Equal(ExpressionErrorCodes.TypeMismatch, Assert.Single(f.Errors("weight_of(col.cats, col.tags, 'b')")).Code);
+    }
+
+    /// <summary>A row with no value may hold anything in its storage, null strings too: kernels read it, and it stays missing.</summary>
+    [Fact]
+    public void KeyedLists_OverRowsWithNoValue_HoldingNullStrings()
+    {
+        var f = new ExprFixture()
+            .Col("col.cats", "list<string>?")
+            .Ctx("ctx.cats", "list<string>", ScalarValue.FromStringList(new[] { "ok", "b" }))
+            .Build(3);
+        var cats = f.Buffer<ListColumn<string>>("col.cats");
+        cats.Set(0, new[] { "ok" });
+        cats.Set(1, new string[] { null! });
+        cats.SetMissing(1);
+        cats.Set(2, new[] { "ok" });
+
+        foreach (var source in new[]
+        {
+            "sparse_dot(col.cats, [2.0], ['ok'])", "sparse_dot(ctx.cats, [2.0, 1.0], col.cats)", "sparse_dot(['ok'], [2.0], col.cats)",
+            "weight_of(col.cats, [2.0], 'ok')",
+        })
+        {
+            ExprAssert.Rows(f, source, 2.0, null, 2.0);
+            Assert.Equal(2.0, f.Rows(source, 0)[0].AsFloat64());
+        }
+
+        ExprAssert.Rows(f, "index_of(col.cats, 'ok')", 0L, null, 0L);
     }
 
     [Fact]

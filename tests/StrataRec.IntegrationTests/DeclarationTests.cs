@@ -196,7 +196,7 @@ public sealed class DeclarationTests
         var unified = PlanCompiler.Compile(request, host.Environment);
 
         var errors = unified.Diagnostics.Where(d => d.IsError).ToList();
-        Assert.Contains(errors, d => (d.Code, d.Pointer) == ("COLUMN_BAD_TYPE", "/columns/col~1of~0x/type"));
+        Assert.Contains(errors, d => (d.Code, d.Pointer) == ("COLUMN_NAME", "/columns/col~1of~0x"));
         Assert.Contains(errors, d => (d.Artifact, d.Pointer) == ("experiment:a", "/arms/t/nodes/fusion/config/multipliers/term~1of~0x"));
         Assert.Contains(errors, d => (d.Artifact, d.Pointer) == ("experiment:a", "/arms/t/nodes/fusion/config/addends/add~1of~0x"));
     }

@@ -772,18 +772,9 @@ internal struct PrecisionLanes<T>
             return MemoryMarshal.Cast<double, T>(list.Float64);
         }
 
-        if (_buffer is null || _buffer.Length < list.Length)
-        {
-            if (_buffer is not null)
-            {
-                ArrayPool<T>.Shared.Return(_buffer);
-            }
-
-            _buffer = ArrayPool<T>.Shared.Rent(Math.Max(16, list.Length));
-        }
-
-        Convert(list, _buffer);
-        return _buffer.AsSpan(0, list.Length);
+        var buffer = PooledBuffer.AtLeast(ref _buffer, list.Length);
+        Convert(list, buffer);
+        return buffer.AsSpan(0, list.Length);
     }
 
     public readonly void Return()

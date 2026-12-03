@@ -181,17 +181,17 @@ public sealed class OperatorCompileContext
         }
 
         column = default;
-        if (!PlanSchema.IsColumnName(name))
-        {
-            Error(configKey, "COLUMN_NAME", $"'{name}' cannot name a column: {PlanSchema.ColumnNameRule}.", PlanSchema.ColumnNameHint);
-            return false;
-        }
-
         if (!_schema.TryGetColumn(name, out var logical))
         {
             if (_schema.IsUnusable("col." + name))
             {
                 HasErrors = true;
+                return false;
+            }
+
+            if (!PlanSchema.IsColumnName(name))
+            {
+                Error(configKey, "COLUMN_NAME", $"'{name}' cannot name a column: {PlanSchema.ColumnNameRule}.", PlanSchema.ColumnNameHint);
                 return false;
             }
 

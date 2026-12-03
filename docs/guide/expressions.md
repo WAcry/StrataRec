@@ -119,7 +119,7 @@ l2_norm([3.0, 4.0])                        // => 5.0
 | `overlap_count(list1, list2)` | 第一个列表里有多少个元素出现在第二个列表里；第一个列表里重复的值各算一次，所以两个参数不能对调 |
 | `index_of(list, x)` | `x` 在 int64 或字符串列表里第一次出现的位置，从 0 数起；不在列表里时缺失 |
 | `weight_of(keys, weights, key)` | `key` 在 `keys` 里第一次出现的位置上 `weights` 的元素；不在 `keys` 里，或者两个列表长度不同时缺失 |
-| `sparse_dot(keys_a, weights_a, keys_b[, weights_b])` | 两组带权重的键的点积：键相同的两个权重相乘再相加，重复的键两两相乘；没有 `weights_b` 时每个按 1 算；键和权重的长度不同时缺失 |
+| `sparse_dot(keys_a, weights_a, keys_b[, weights_b])` | 两组带权重的键的点积：按 `keys_b` 的顺序，每个键的权重乘以这个键在 `keys_a` 里的权重之和，依次相加；没有 `weights_b` 时每个按 1 算；键和权重的长度不同时缺失 |
 | `startsWith(s, prefix)`、`endsWith(s, suffix)` | 前缀、后缀 |
 | `hash01(a, b, ...)` | 由参数决定的 [0, 1) 内的均匀值；`hash01(ctx.request.seed, col.entity_id)` 是可以回放的随机 |
 | `lookup('table', key, default)` | 读工作区里的一张静态表（`stratarec schema table` 给出文件格式），没有这个键时取 `default` |

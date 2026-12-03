@@ -292,6 +292,24 @@ public class CompilerTests
     }
 
     [Theory]
+    [InlineData("let sum = 1.0; sum + 1.0")]
+    [InlineData("let a = 1.0; let a = 2.0; a + a")]
+    public void ARefusedLetName_IsOneError_NotOneMoreAtEachUse(string source)
+    {
+        var error = Assert.Single(HomeFeed().Errors(source));
+
+        Assert.Equal(ExpressionErrorCodes.InvalidLet, error.Code);
+    }
+
+    [Fact]
+    public void AFunctionWrittenAsAValue_IsShownHowToCallIt()
+    {
+        var error = Assert.Single(HomeFeed().Errors("sparse_dot"));
+
+        Assert.Equal("call it: sparse_dot(keys_a, weights_a, keys_b[, weights_b])", error.Hint);
+    }
+
+    [Theory]
     [InlineData("1 +", 3, null)]
     [InlineData("(1 + 2", 6, null)]
     [InlineData("'abc", 0, "close the string")]

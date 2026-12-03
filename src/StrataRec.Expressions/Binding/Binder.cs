@@ -171,9 +171,9 @@ internal sealed class Binder
                     $"write a full name such as '{name}.{name switch { "col" => "item.clicks_7d", "ctx" => "request.seed", "req" => "candidates.count", _ => "w_click" }}'");
             }
 
-            if (Builtins.IsFunction(name))
+            if (Builtins.TryGetArity(name, out _, out _, out var usage))
             {
-                return Fail(ExpressionErrorCodes.UnknownName, $"'{name}' is a function, not a value", n, $"call it, e.g. {name}(x)");
+                return Fail(ExpressionErrorCodes.UnknownName, $"'{name}' is a function, not a value", n, "call it: " + usage);
             }
 
             return Fail(ExpressionErrorCodes.UnknownName, $"Unknown name '{name}'", n, NameHint(name, true));
@@ -323,9 +323,10 @@ internal sealed class Binder
             }
 
             var value = Bind(binding.Value);
-            if (problem is null)
+            if (problem is null || !(Builtins.IsNamespace(name) || Builtins.IsReserved(name)))
             {
-                _lets.Add((name, value.WithNameHint(name)));
+                // A name refused here still binds, to an error, so that what refers to it reports nothing more.
+                _lets.Add((name, problem is null ? value.WithNameHint(name) : Poison(binding.Value)));
                 pushed++;
             }
         }

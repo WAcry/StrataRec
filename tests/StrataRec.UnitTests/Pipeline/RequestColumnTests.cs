@@ -473,16 +473,18 @@ public sealed class RequestColumnTests
         Assert.Contains(hint, error.Hint);
     }
 
-    [Fact]
-    public void ADeclarationWithAnError_IsReportedOnce()
+    [Theory]
+    [InlineData("decision", "strnig", "req.decision == 'a'", "COLUMN_BAD_TYPE", "/request_columns/decision/type")]
+    [InlineData("decision.a-b", "string", "true", "COLUMN_NAME", "/request_columns/decision.a-b")]
+    public void ADeclarationWithAnError_IsReportedOnce(string name, string type, string predicate, string code, string pointer)
     {
-        var compilation = TryCompile(""" "decision": { "type": "strnig" } """, """
-            "w": { "order": 200, "op": "SetRequest@1", "config": { "column": "decision", "text": "a" } },
-            "r": { "order": 300, "op": "ExpressionFilter@1", "config": { "predicate": "req.decision == 'a'" } }
+        var compilation = TryCompile($$""" "{{name}}": { "type": "{{type}}" } """, $$"""
+            "w": { "order": 200, "op": "SetRequest@1", "config": { "column": "{{name}}", "text": "a" } },
+            "r": { "order": 300, "op": "ExpressionFilter@1", "config": { "predicate": "{{predicate}}" } }
             """);
 
         var error = Assert.Single(compilation.Diagnostics, d => d.Severity == DiagnosticSeverity.Error);
-        Assert.Equal(("COLUMN_BAD_TYPE", "/request_columns/decision/type"), (error.Code, error.Pointer));
+        Assert.Equal((code, pointer), (error.Code, error.Pointer));
     }
 
     private static IReadOnlyDictionary<string, ScalarValue> Values(PipelineResult result)

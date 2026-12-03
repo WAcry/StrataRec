@@ -24,7 +24,7 @@ internal struct WideLists
             return lane.Int64;
         }
 
-        var target = Buffer(ref slot == 0 ? ref _longs0 : ref _longs1, lane.Length).AsSpan(0, lane.Length);
+        var target = PooledBuffer.AtLeast(ref slot == 0 ? ref _longs0 : ref _longs1, lane.Length).AsSpan(0, lane.Length);
         for (var i = 0; i < target.Length; i++)
         {
             target[i] = lane.Int32[i];
@@ -40,7 +40,7 @@ internal struct WideLists
             return lane.Float64;
         }
 
-        var target = Buffer(ref slot == 0 ? ref _doubles0 : ref _doubles1, lane.Length).AsSpan(0, lane.Length);
+        var target = PooledBuffer.AtLeast(ref slot == 0 ? ref _doubles0 : ref _doubles1, lane.Length).AsSpan(0, lane.Length);
         for (var i = 0; i < target.Length; i++)
         {
             target[i] = lane.Float32[i];
@@ -55,17 +55,6 @@ internal struct WideLists
         Return(_longs1);
         Return(_doubles0);
         Return(_doubles1);
-    }
-
-    private static T[] Buffer<T>(ref T[]? buffer, int length)
-    {
-        if (buffer is null || buffer.Length < length)
-        {
-            Return(buffer);
-            buffer = ArrayPool<T>.Shared.Rent(Math.Max(16, length));
-        }
-
-        return buffer;
     }
 
     private static void Return<T>(T[]? buffer)
@@ -125,6 +114,25 @@ internal readonly struct SortedKeys<TKey>
     /// <summary>The positions of <paramref name="key"/> in the list, ascending; empty when it is not there.</summary>
     public ReadOnlySpan<int> Find(TKey key)
     {
+        var lo = LowerBound(key);
+        var end = lo;
+        while (end < _count && _comparer.Compare(_keys[end], key) == 0)
+        {
+            end++;
+        }
+
+        return _positions.AsSpan(lo, end - lo);
+    }
+
+    /// <summary>The first position of <paramref name="key"/> in the list; -1 when it is not there.</summary>
+    public int FindFirst(TKey key)
+    {
+        var lo = LowerBound(key);
+        return lo < _count && _comparer.Compare(_keys[lo], key) == 0 ? _positions[lo] : -1;
+    }
+
+    private int LowerBound(TKey key)
+    {
         int lo = 0, hi = _count;
         while (lo < hi)
         {
@@ -139,13 +147,7 @@ internal readonly struct SortedKeys<TKey>
             }
         }
 
-        var end = lo;
-        while (end < _count && _comparer.Compare(_keys[end], key) == 0)
-        {
-            end++;
-        }
-
-        return _positions.AsSpan(lo, end - lo);
+        return lo;
     }
 
     public void Return()
@@ -260,8 +262,7 @@ internal sealed class IndexOfInstr(TypeKind listKind, ExprType type, Opnd list, 
                     int index;
                     if (indexed)
                     {
-                        var at = ints ? intKeys.Find(Lanes.Int(ref f, x, lane)) : stringKeys.Find(Lanes.String(ref f, x, lane));
-                        index = at.IsEmpty ? -1 : at[0];
+                        index = ints ? intKeys.FindFirst(Lanes.Int(ref f, x, lane)) : stringKeys.FindFirst(Lanes.String(ref f, x, lane));
                     }
                     else
                     {
@@ -316,8 +317,8 @@ internal sealed class WeightOfInstr(TypeKind keyKind, ExprType type, Opnd keys, 
                     int index, length;
                     if (indexed)
                     {
-                        var at = ints ? intKeys.Find(Lanes.Int(ref f, x, lane)) : stringKeys.Find(Lanes.String(ref f, x, lane));
-                        (index, length) = (at.IsEmpty ? -1 : at[0], ints ? intKeys.Count : stringKeys.Count);
+                        index = ints ? intKeys.FindFirst(Lanes.Int(ref f, x, lane)) : stringKeys.FindFirst(Lanes.String(ref f, x, lane));
+                        length = ints ? intKeys.Count : stringKeys.Count;
                     }
                     else if (ints)
                     {

@@ -327,6 +327,16 @@ public sealed class ConstrainedRerankFactory : IOperatorFactory
         private readonly PinnedRow[] _pin;
         private int _pins;
 
+        // The pins of a group under rule r, in rank order: _firstOfGroup[_groupBase[r] + g], the first not placed yet, and
+        // _nextOfGroup[r * n + p], the next after pin p (_pins after the last).
+        private int[]? _firstOfGroup;
+        private int[]? _nextOfGroup;
+
+        // The placed rows of a group under rule r, latest first: _lastOfGroup[_groupBase[r] + g], the rank of the last (0 for
+        // none), and _previousOfGroup[r * n + rank − 1], the rank of the one placed before it.
+        private int[]? _lastOfGroup;
+        private int[]? _previousOfGroup;
+
         /// <param name="limits">Per rule: its window (0 for none), max, first rank (0 for none) and whether it is soft.</param>
         public Placement(int n, (int Window, int Max, int NotBefore, bool Soft)[] limits, RequestMemory memory)
         {
@@ -363,8 +373,13 @@ public sealed class ConstrainedRerankFactory : IOperatorFactory
 
         public void Ready(RequestMemory memory)
         {
-            _inWindow = memory.RentScratch<int>(Math.Max(1, _groupBase[_ruleCount]));
+            var groupCount = Math.Max(1, _groupBase[_ruleCount]);
+            _inWindow = memory.RentScratch<int>(groupCount);
             _inWindow.AsSpan(0, _groupBase[_ruleCount]).Clear();
+            _firstOfGroup = memory.RentScratch<int>(groupCount);
+            _lastOfGroup = memory.RentScratch<int>(groupCount);
+            _nextOfGroup = memory.RentScratch<int>(Math.Max(1, _n * _ruleCount));
+            _previousOfGroup = memory.RentScratch<int>(Math.Max(1, _n * _ruleCount));
             for (var r = 0; r < _ruleCount; r++)
             {
                 var groups = _groupOf.AsSpan(r * _n, _n);
@@ -400,6 +415,21 @@ public sealed class ConstrainedRerankFactory : IOperatorFactory
             for (var p = _pins - 1; p >= 0; p--)
             {
                 _pin[p] = _pin[p] with { Rank = Math.Min(_pin[p].Rank, p == _pins - 1 ? _n : _pin[p + 1].Rank - 1) };
+            }
+
+            _firstOfGroup.AsSpan(0, _groupBase[_ruleCount]).Fill(_pins);
+            _lastOfGroup.AsSpan(0, _groupBase[_ruleCount]).Clear();
+            for (var r = 0; r < _ruleCount; r++)
+            {
+                for (var p = _pins - 1; p >= 0 && _window[r] > 0; p--)
+                {
+                    if (_groupOf[(r * _n) + _pin[p].Row] is var group and >= 0)
+                    {
+                        ref var first = ref _firstOfGroup![_groupBase[r] + group];
+                        _nextOfGroup![(r * _n) + p] = first;
+                        first = p;
+                    }
+                }
             }
 
             for (var i = 0; i < _n; i++)
@@ -502,52 +532,32 @@ public sealed class ConstrainedRerankFactory : IOperatorFactory
         {
             var window = _window[r];
             var max = _max[r];
-            var before = _inWindow![_groupBase[r] + group]; // ranks rank − window + 1 .. rank − 1
-            if (before >= max)
+            var slot = _groupBase[r] + group;
+            if (_inWindow![slot] >= max) // ranks rank − window + 1 .. rank − 1
             {
                 return true;
             }
 
-            // A pin of the group within the window ahead: slide the window over the ranks from rank − window + 1 to
-            // rank + window − 1, the placed rows behind and the pins ahead.
-            var ahead = nextPin;
-            while (ahead < _pins && _pin[ahead].Rank < rank + window && _groupOf[(r * _n) + _pin[ahead].Row] != group)
+            // A later window holds more of the group only where a pin of the group enters it: the window that ends at such a
+            // pin holds the rows of the group placed in it, this row, and the pins of the group up to that one.
+            ref var first = ref _firstOfGroup![slot];
+            while (first < nextPin)
             {
-                ahead++;
+                first = _nextOfGroup![(r * _n) + first];
             }
 
-            if (ahead >= _pins || _pin[ahead].Rank >= rank + window)
+            var pins = 0;
+            for (var p = first; p < _pins && _pin[p].Rank < rank + window; p = _nextOfGroup![(r * _n) + p])
             {
-                return false;
-            }
-
-            var inWindow = before + 1;
-            var pin = nextPin;
-            for (var shift = 1; shift < window; shift++)
-            {
-                var leaving = rank - window + shift; // the window now starts at leaving + 1
-                if (leaving >= 1 && _groupOf[(r * _n) + Placed[leaving - 1]] == group)
+                pins++;
+                var start = _pin[p].Rank - window + 1;
+                var placed = 0;
+                for (var at = _lastOfGroup![slot]; at > 0 && at >= start; at = _previousOfGroup![(r * _n) + at - 1])
                 {
-                    inWindow--;
+                    placed++;
                 }
 
-                var entering = rank + shift;
-                while (pin < _pins && _pin[pin].Rank < entering)
-                {
-                    pin++;
-                }
-
-                if (pin >= _pins || _pin[pin].Rank >= rank + window)
-                {
-                    return false; // no pin left in reach: the later windows only lose rows
-                }
-
-                if (_pin[pin].Rank == entering && _groupOf[(r * _n) + _pin[pin].Row] == group)
-                {
-                    inWindow++;
-                }
-
-                if (inWindow > max)
+                if (placed + 1 + pins > max)
                 {
                     return true;
                 }
@@ -572,6 +582,9 @@ public sealed class ConstrainedRerankFactory : IOperatorFactory
                 if (group >= 0)
                 {
                     _inWindow![_groupBase[r] + group]++;
+                    ref var last = ref _lastOfGroup![_groupBase[r] + group];
+                    _previousOfGroup![(r * _n) + rank - 1] = last;
+                    last = rank;
                 }
 
                 // The next rank's window starts one later: the row at rank + 1 − window leaves it.
@@ -596,6 +609,10 @@ public sealed class ConstrainedRerankFactory : IOperatorFactory
             if (_inWindow is not null)
             {
                 memory.ReturnScratch(_inWindow);
+                memory.ReturnScratch(_firstOfGroup!);
+                memory.ReturnScratch(_lastOfGroup!);
+                memory.ReturnScratch(_nextOfGroup!);
+                memory.ReturnScratch(_previousOfGroup!);
             }
         }
     }

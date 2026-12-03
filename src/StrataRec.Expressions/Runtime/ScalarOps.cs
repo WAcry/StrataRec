@@ -425,7 +425,6 @@ internal static class ListOps
     /// </summary>
     public static bool TrySparseDot<TKey>(
         ReadOnlySpan<TKey> keysA, ReadOnlySpan<double> weightsA, ReadOnlySpan<TKey> keysB, ReadOnlySpan<double> weightsB, bool weighted, out double result)
-        where TKey : IEquatable<TKey>
     {
         result = 0;
         if (keysA.Length != weightsA.Length || (weighted && keysB.Length != weightsB.Length))
@@ -439,7 +438,7 @@ internal static class ListOps
             var inA = 0.0;
             for (var i = 0; i < keysA.Length; i++)
             {
-                if (keysA[i].Equals(keysB[j]))
+                if (EqualityComparer<TKey>.Default.Equals(keysA[i], keysB[j])) // a row with no value may hold null strings
                 {
                     inA += weightsA[i];
                     matched = true;
