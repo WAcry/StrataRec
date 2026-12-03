@@ -40,6 +40,10 @@ internal readonly ref struct IntListLane
 
     public bool Contains(long value) => IsInt32 ? ListOps.Contains(Int32, value) : Int64.Contains(value);
 
+    public int IndexOf(long value) => IsInt32 ? ListOps.IndexOf(Int32, value) : Int64.IndexOf(value);
+
+    public long At(int index) => IsInt32 ? Int32[index] : Int64[index];
+
     public long OverlapWith(IntListLane other) => (IsInt32, other.IsInt32) switch
     {
         (false, false) => ListOps.Overlap(Int64, other.Int64),
@@ -71,6 +75,8 @@ internal readonly ref struct FloatListLane
     public int Length => IsFloat32 ? Float32.Length : Float64.Length;
 
     public bool Contains(double value) => IsFloat32 ? ListOps.Contains(Float32, value) : ListOps.Contains(Float64, value);
+
+    public double At(int index) => IsFloat32 ? Float32[index] : Float64[index];
 
     public long OverlapWith(FloatListLane other)
     {
@@ -666,23 +672,12 @@ internal sealed class VectorFunctionInstr(IrOp op, bool float32, ExprType type, 
                 return;
             }
 
-            var dot = op == IrOp.Dot;
             if (ValidReg < 0)
             {
                 // Both lengths are declared and equal, so every lane's lists have that length; NaN only if a writer broke that.
-                if (dot)
+                for (var i = 0; i < n; i++)
                 {
-                    for (var i = 0; i < n; i++)
-                    {
-                        dst[i] = VectorOps.TryDot(a.Lane(ref f, i), b.Lane(ref f, i), out var value) ? value : double.NaN;
-                    }
-                }
-                else
-                {
-                    for (var i = 0; i < n; i++)
-                    {
-                        dst[i] = VectorOps.TryCosine(a.Lane(ref f, i), b.Lane(ref f, i), out var value) ? value : double.NaN;
-                    }
+                    dst[i] = TryPair(a.Lane(ref f, i), b.Lane(ref f, i), out var value) ? value : double.NaN;
                 }
 
                 return;
@@ -698,7 +693,7 @@ internal sealed class VectorFunctionInstr(IrOp op, bool float32, ExprType type, 
                 {
                     var x = a.Lane(ref f, i + j);
                     var y = b.Lane(ref f, i + j);
-                    if (dot ? VectorOps.TryDot(x, y, out var value) : VectorOps.TryCosine(x, y, out value))
+                    if (TryPair(x, y, out var value))
                     {
                         word |= 1UL << j;
                     }
@@ -715,6 +710,14 @@ internal sealed class VectorFunctionInstr(IrOp op, bool float32, ExprType type, 
             b.Return();
         }
     }
+
+    private bool TryPair<T>(ReadOnlySpan<T> x, ReadOnlySpan<T> y, out double value)
+        where T : unmanaged, IFloatingPointIeee754<T> => op switch
+        {
+            IrOp.Dot => VectorOps.TryDot(x, y, out value),
+            IrOp.Cosine => VectorOps.TryCosine(x, y, out value),
+            _ => VectorOps.TryDistance(x, y, out value),
+        };
 }
 
 internal struct PrecisionLanes<T>

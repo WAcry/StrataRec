@@ -173,7 +173,7 @@ internal sealed class VectorProgram
                     return new ColumnInstr(node.Symbol, t);
                 case IrOp.Neg or IrOp.Abs when t.Kind == TypeKind.Int:
                     return new IntUnaryInstr(node.Op, t, Visit(a[0]));
-                case IrOp.Neg or IrOp.Abs or IrOp.Sqrt or IrOp.Exp or IrOp.Log or IrOp.Log1p or IrOp.Sigmoid:
+                case IrOp.Neg or IrOp.Abs or IrOp.Sqrt or IrOp.Exp or IrOp.Log or IrOp.Log1p or IrOp.Sigmoid or IrOp.Floor or IrOp.Ceil or IrOp.Round:
                     return new FloatUnaryInstr(node.Op, t, Visit(a[0]));
                 case IrOp.ToFloat:
                     return new ToFloatInstr(t, Visit(a[0]));
@@ -209,8 +209,18 @@ internal sealed class VectorProgram
                     return new AffixInstr(node.Op, t, Visit(a[0]), Visit(a[1]));
                 case IrOp.Overlap:
                     return new OverlapInstr(a[0].Type.Kind, t, Visit(a[0]), Visit(a[1]));
-                case IrOp.Dot or IrOp.Cosine or IrOp.L2Norm:
+                case IrOp.Dot or IrOp.Cosine or IrOp.L2Norm or IrOp.L2Distance:
                     return new VectorFunctionInstr(node.Op, node.Data is Float32Lists, t, VisitAll(a));
+                case IrOp.GeoDistance:
+                    return new GeoDistanceInstr(t, VisitAll(a));
+                case IrOp.ListMin or IrOp.ListMax or IrOp.ListSum:
+                    return new ListAggregateInstr(node.Op, a[0].Type.Kind, t, Visit(a[0]));
+                case IrOp.IndexOf:
+                    return new IndexOfInstr(a[0].Type.Kind, t, Visit(a[0]), Visit(a[1]));
+                case IrOp.WeightOf:
+                    return new WeightOfInstr(a[0].Type.Kind, t, Visit(a[0]), Visit(a[1]), Visit(a[2]));
+                case IrOp.SparseDot:
+                    return new SparseDotInstr(a[0].Type.Kind, t, VisitAll(a));
                 case IrOp.PiecewiseLinear:
                     return new PiecewiseInstr((Knots)node.Data!, t, Visit(a[0]));
                 case IrOp.Hash01:

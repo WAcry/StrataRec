@@ -24,6 +24,9 @@ internal enum IrOp : byte
     Log,
     Log1p,
     Sigmoid,
+    Floor,
+    Ceil,
+    Round,
 
     Add,
     Sub,
@@ -59,6 +62,18 @@ internal enum IrOp : byte
     Dot,
     Cosine,
     L2Norm,
+    L2Distance,
+    GeoDistance,
+
+    // Over the elements of one list.
+    ListMin,
+    ListMax,
+    ListSum,
+
+    // Keyed lookups in int or string lists.
+    IndexOf,
+    WeightOf,
+    SparseDot,
 
     PiecewiseLinear,
     Hash01,
@@ -107,7 +122,7 @@ internal sealed class IrNode
     public Symbol Symbol { get; }
 
     /// <summary>Compile-time payload: <see cref="ConstSet"/> (InSet), <see cref="Knots"/> (PiecewiseLinear),
-    /// <see cref="ILookupTable"/> (Lookup), <see cref="Float32Lists"/> (Dot, Cosine, L2Norm computed in float32).</summary>
+    /// <see cref="ILookupTable"/> (Lookup), <see cref="Float32Lists"/> (Dot, Cosine, L2Norm, L2Distance computed in float32).</summary>
     public object? Data { get; }
 
     public int Start { get; }

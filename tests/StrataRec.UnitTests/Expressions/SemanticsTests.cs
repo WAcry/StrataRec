@@ -266,6 +266,97 @@ public class SemanticsTests
     }
 
     /// <summary>
+    /// The first occurrence of a key counts; a repeated key's weights add up, in list order. Request-level keys go through
+    /// the sorted index, a row's own keys through a scan: both are asserted on every backend.
+    /// </summary>
+    [Fact]
+    public void KeyedLists_IndexOf_WeightOf_SparseDot()
+    {
+        var f = new ExprFixture()
+            .Col("col.tags", "list<int64>?")
+            .Col("col.tag_weights", "list<float32>")
+            .Col("col.cats", "list<string>")
+            .Ctx("ctx.liked", "list<int32>", ScalarValue.FromInt64List(new long[] { 4, 3, 4 }))
+            .Ctx("ctx.liked_w", "list<float32>", ScalarValue.FromFloat64List(new[] { 0.5, 2.0, 0.25 }))
+            .Ctx("ctx.liked_cats", "list<string>", ScalarValue.FromStringList(new[] { "b", "z", "b" }))
+            .Build(4);
+        var tags = f.Buffer<ListColumn<long>>("col.tags");
+        tags.Set(0, new long[] { 1, 2, 3 });
+        tags.Set(1, Array.Empty<long>());
+        tags.SetMissing(2);
+        tags.Set(3, new long[] { 3, 4, 4 });
+        var weights = f.Buffer<ListColumn<float>>("col.tag_weights");
+        weights.Set(0, new[] { 1f, 1f, 1f });
+        weights.Set(1, Array.Empty<float>());
+        weights.Set(2, Array.Empty<float>());
+        weights.Set(3, new[] { 1f, 2f, 0.5f });
+        var cats = f.Buffer<ListColumn<string>>("col.cats");
+        cats.Set(0, new[] { "a", "b" });
+        cats.Set(1, new[] { "b" });
+        cats.Set(2, Array.Empty<string>());
+        cats.Set(3, new[] { "z", "b" });
+
+        ExprAssert.Rows(f, "index_of(col.tags, 3)", 2L, null, null, 0L);
+        ExprAssert.Rows(f, "index_of(ctx.liked, size(col.cats) + 2)", 0L, 1L, null, 0L);
+        ExprAssert.Rows(f, "weight_of(ctx.liked, ctx.liked_w, size(col.cats) + 2)", 0.5, 2.0, null, 0.5);
+        ExprAssert.Rows(f, "weight_of(col.cats, [0.1, 0.2], 'b')", 0.2, null, null, 0.2);
+        ExprAssert.Rows(f, "sparse_dot(ctx.liked, ctx.liked_w, col.tags)", 2.0, 0.0, null, 3.5);
+        ExprAssert.Rows(f, "sparse_dot(ctx.liked, ctx.liked_w, col.tags, col.tag_weights)", 2.0, 0.0, null, 3.875);
+        ExprAssert.Rows(f, "sparse_dot(col.tags, col.tag_weights, ctx.liked)", 1.0, 0.0, null, 6.0);
+        ExprAssert.Rows(f, "sparse_dot(ctx.liked, [1.0], col.tags)", null, null, null, null);
+        ExprAssert.Rows(f, "sparse_dot(ctx.liked_cats, [1.0, 2.0, 4.0], col.cats)", 5.0, 5.0, 0.0, 7.0);
+        ExprAssert.Scalar(f, "index_of(ctx.liked, 4)", 0L);
+
+        Assert.Equal(ExpressionErrorCodes.TypeMismatch, Assert.Single(f.Errors("index_of(col.tags, 'a')")).Code);
+        Assert.Equal(ExpressionErrorCodes.TypeMismatch, Assert.Single(f.Errors("sparse_dot(col.tags, col.tag_weights, col.cats)")).Code);
+        Assert.Equal(ExpressionErrorCodes.TypeMismatch, Assert.Single(f.Errors("weight_of(col.cats, col.tags, 'b')")).Code);
+    }
+
+    [Fact]
+    public void ListAggregates_Rounding_AndGeoDistance()
+    {
+        var f = new ExprFixture()
+            .Col("col.lf", "list<float32>?")
+            .Col("col.li", "list<int32>")
+            .Col("col.v", "list<float32,2>")
+            .Build(3);
+        var floats = f.Buffer<ListColumn<float>>("col.lf");
+        floats.Set(0, new[] { 3.5f, -1f });
+        floats.Set(1, Array.Empty<float>());
+        floats.SetMissing(2);
+        var ints = f.Buffer<ListColumn<int>>("col.li");
+        ints.Set(0, new[] { 3, -7 });
+        ints.Set(1, Array.Empty<int>());
+        ints.Set(2, new[] { int.MaxValue, int.MaxValue });
+        var vectors = f.Buffer<ListColumn<float>>("col.v");
+        vectors.Set(0, new[] { 0f, 0f });
+        vectors.Set(1, new[] { 3f, 4f });
+        vectors.Set(2, new[] { 1f, 1f });
+
+        ExprAssert.Rows(f, "min(col.lf)", -1.0, null, null);
+        ExprAssert.Rows(f, "max(col.li)", 3L, null, 2147483647L);
+        ExprAssert.Rows(f, "sum(col.li)", -4L, 0L, 4294967294L);
+        ExprAssert.Rows(f, "sum(col.lf)", 2.5, 0.0, null);
+        ExprAssert.Rows(f, "l2_distance(col.v, [0.0, 0.0])", 0.0, 5.0, Math.Sqrt(2.0));
+        ExprAssert.Scalar(f, "sum([9223372036854775807, 1])", long.MinValue);
+        ExprAssert.Scalar(f, "round(2.5)", 3.0);
+        ExprAssert.Scalar(f, "round(-0.5)", -1.0);
+        ExprAssert.Scalar(f, "floor(-0.5)", -1.0);
+        ExprAssert.Scalar(f, "ceil(1.000001)", 2.0);
+        ExprAssert.Scalar(f, "geo_distance(39.9042, 116.4074, 31.2304, 121.4737) > 1060.0 && geo_distance(39.9042, 116.4074, 31.2304, 121.4737) < 1075.0", true);
+        ExprAssert.Scalar(f, "geo_distance(10.0, 20.0, 10.0, 20.0)", 0.0);
+        ExprAssert.Scalar(f, "geo_distance(90.5, 0, 0, 0)", double.NaN);
+        ExprAssert.Scalar(f, "geo_distance(0, 180.5, 0, 0)", double.NaN);
+
+        Assert.Equal(ColumnType.Parse("float64"), f.Compile("max(col.v)").ResultType);
+        Assert.Equal(ColumnType.Parse("float64?"), f.Compile("max(col.lf ?? [1.0])").ResultType);
+        Assert.Equal(ColumnType.Parse("int64"), f.Compile("sum(col.li)").ResultType);
+        Assert.Equal(ColumnType.Parse("float64"), f.Compile("round(size(col.li))").ResultType);
+        Assert.Equal(ExpressionErrorCodes.TypeMismatch, Assert.Single(f.Errors("sum(['a'])")).Code);
+        Assert.Equal(ExpressionErrorCodes.TypeMismatch, Assert.Single(f.Errors("min(col.v, 1.0)")).Code);
+    }
+
+    /// <summary>
     /// A string column holds one reference per row (no dictionary codes): every string operation reads it the same way in
     /// both backends, short values and long ones, shared instances and equal copies alike. ==, != and 'in' compare by
     /// value (an equal string that is another instance matches); 'in' scans a small constant set and hashes a large one.

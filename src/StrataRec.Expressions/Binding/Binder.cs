@@ -573,6 +573,11 @@ internal sealed class Binder
             case "min":
             case "max":
             {
+                if (args.Length == 1 && args[0].Type.IsList)
+                {
+                    return BindListAggregate(name, args[0], call);
+                }
+
                 if (!AllNumeric(args, call, name, out var kind))
                 {
                     return Poison(call);
@@ -586,6 +591,9 @@ internal sealed class Binder
 
                 return acc;
             }
+
+            case "sum":
+                return BindListAggregate(name, args[0], call);
 
             case "clamp":
             {
@@ -637,6 +645,18 @@ internal sealed class Binder
                 };
                 return Lift(op, TypeKind.Float, call, ToFloat(args[0]));
             }
+
+            case "floor":
+            case "ceil":
+            case "round":
+                return AllNumeric(args, call, name, out _)
+                    ? Lift(name == "floor" ? IrOp.Floor : name == "ceil" ? IrOp.Ceil : IrOp.Round, TypeKind.Float, call, ToFloat(args[0]))
+                    : Poison(call);
+
+            case "geo_distance":
+                return AllNumeric(args, call, name, out _)
+                    ? Lift(IrOp.GeoDistance, TypeKind.Float, call, ToFloat(args[0]), ToFloat(args[1]), ToFloat(args[2]), ToFloat(args[3]))
+                    : Poison(call);
 
             case "pow":
                 return AllNumeric(args, call, name, out _) ? Lift(IrOp.Pow, TypeKind.Float, call, ToFloat(args[0]), ToFloat(args[1])) : Poison(call);
@@ -697,6 +717,7 @@ internal sealed class Binder
 
             case "dot":
             case "cosine":
+            case "l2_distance":
             {
                 args[0] = AsFloatList(args[0]);
                 args[1] = AsFloatList(args[1]);
@@ -714,7 +735,7 @@ internal sealed class Binder
 
                 // Lists of different lengths have no dot product: a row where they differ is missing. Only when both
                 // lengths are declared (and equal) can no row differ, and the result is as nullable as the lists are.
-                var op = name == "dot" ? IrOp.Dot : IrOp.Cosine;
+                var op = name == "dot" ? IrOp.Dot : name == "cosine" ? IrOp.Cosine : IrOp.L2Distance;
                 var precision = IsFloat32List(args[0]) && IsFloat32List(args[1]) ? Float32Lists.Instance : null;
                 var product = LiftWithData(op, TypeKind.Float, call, precision, args[0], args[1]);
                 return left > 0 && left == right ? product : IrNode.Make(op, new ExprType(TypeKind.Float, true), product.Args, call.Start, call.Length, precision);
@@ -747,6 +768,46 @@ internal sealed class Binder
                 return FailAt(!args[0].Type.IsList ? call.Args[0] : call.Args[1], ExpressionErrorCodes.TypeMismatch,
                     $"'overlap_count' needs two lists of the same element type, got {args[0].Type} and {args[1].Type}", call);
 
+            case "index_of":
+                if (!IsKeyList(args[0].Type, args[1].Type))
+                {
+                    return FailAt(IsKeyListKind(args[0].Type.Kind) ? call.Args[1] : call.Args[0], ExpressionErrorCodes.TypeMismatch,
+                        $"'index_of' needs a list of int64 or string and a value of its element type, got {args[0].Type} and {args[1].Type}", call);
+                }
+
+                return IrNode.Make(IrOp.IndexOf, new ExprType(TypeKind.Int, true), args, call.Start, call.Length);
+
+            case "weight_of":
+                args[1] = AsFloatList(args[1]);
+                if (!IsKeyList(args[0].Type, args[2].Type))
+                {
+                    return FailAt(IsKeyListKind(args[0].Type.Kind) ? call.Args[2] : call.Args[0], ExpressionErrorCodes.TypeMismatch,
+                        $"'weight_of' needs keys that are a list of int64 or string and a key of their element type, got {args[0].Type} and {args[2].Type}", call);
+                }
+
+                return RequireFloatList(args[1], name, call.Args[1])
+                    ? IrNode.Make(IrOp.WeightOf, new ExprType(TypeKind.Float, true), args, call.Start, call.Length)
+                    : Poison(call);
+
+            case "sparse_dot":
+            {
+                args[1] = AsFloatList(args[1]);
+                if (args.Length == 4)
+                {
+                    args[3] = AsFloatList(args[3]);
+                }
+
+                if (!IsKeyListKind(args[0].Type.Kind) || args[2].Type.Kind != args[0].Type.Kind)
+                {
+                    return FailAt(IsKeyListKind(args[0].Type.Kind) ? call.Args[2] : call.Args[0], ExpressionErrorCodes.TypeMismatch,
+                        $"'sparse_dot' needs two key lists of the same element type, int64 or string, got {args[0].Type} and {args[2].Type}", call);
+                }
+
+                return RequireFloatList(args[1], name, call.Args[1]) && (args.Length == 3 || RequireFloatList(args[3], name, call.Args[3]))
+                    ? IrNode.Make(IrOp.SparseDot, new ExprType(TypeKind.Float, true), args, call.Start, call.Length)
+                    : Poison(call);
+            }
+
             case "startsWith":
             case "endsWith":
                 if (args[0].Type.Kind == TypeKind.String && args[1].Type.Kind == TypeKind.String)
@@ -771,6 +832,29 @@ internal sealed class Binder
             default:
                 throw new InvalidOperationException($"Built-in '{name}' has no binder.");
         }
+    }
+
+    private static bool IsKeyListKind(TypeKind kind) => kind is TypeKind.ListInt or TypeKind.ListString;
+
+    private static bool IsKeyList(ExprType list, ExprType key) =>
+        (list.Kind == TypeKind.ListInt && key.Kind == TypeKind.Int) || (list.Kind == TypeKind.ListString && key.Kind == TypeKind.String);
+
+    private IrNode BindListAggregate(string name, IrNode list, CallAst call)
+    {
+        if (list.Type.Kind is not (TypeKind.ListInt or TypeKind.ListFloat))
+        {
+            return Fail(ExpressionErrorCodes.TypeMismatch, $"'{name}' of a list needs a list of numbers, got {list.Type}", call.Args[0]);
+        }
+
+        var kind = list.Type.Kind == TypeKind.ListInt ? TypeKind.Int : TypeKind.Float;
+        if (name == "sum")
+        {
+            return Lift(IrOp.ListSum, kind, call, list);
+        }
+
+        // An empty list has no least or greatest element: only a declared length rules it out.
+        return IrNode.Make(name == "min" ? IrOp.ListMin : IrOp.ListMax, new ExprType(kind, list.Type.Nullable || list.Type.Length == 0), [list],
+            call.Start, call.Length);
     }
 
     private IrNode BindContains(IrNode list, AstNode listAt, IrNode x, AstNode xAt, AstNode at, bool isIn)

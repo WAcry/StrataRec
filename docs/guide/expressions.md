@@ -23,7 +23,7 @@
 ```colexpr
 let utility    = param.w_click * col.score.p_click + param.w_like * col.score.p_like;
 let age_hours  = col.item.age_hours ?? 720.0;
-let freshness  = exp(-age_hours / param.half_life_hours);
+let freshness  = pow(0.5, age_hours / param.half_life_hours);
 let cold_boost = (col.creator.follower_count < 1000.0 && ctx.user.tenure_days > 30.0) ? param.cold_creator_boost : 1.0;
 utility * (1.0 + param.w_fresh * freshness) * cold_boost
 ```
@@ -102,18 +102,24 @@ l2_norm([3.0, 4.0])                        // => 5.0
 
 | 函数 | 作用 |
 | --- | --- |
-| `min(a, b, ...)`、`max(a, b, ...)` | 最小、最大 |
+| `min(a, b, ...) or min(list)`、`max(a, b, ...) or max(list)` | 最小、最大；只给一个列表时是它的元素里最小、最大的，空列表时缺失 |
+| `sum(list)` | 数值列表的和，空列表是 0 |
 | `clamp(x, lo, hi)` | 把 `x` 限制在 `lo` 和 `hi` 之间 |
 | `abs(x)`、`sqrt(x)`、`pow(x, y)`、`exp(x)`、`log(x)`、`log1p(x)` | 数学函数；定义域之外按浮点数的规则得 NaN 或 ±∞ |
+| `floor(x)`、`ceil(x)`、`round(x)` | 向下取整、向上取整、四舍五入（.5 远离 0），结果是 `float64`，要整数再用 `int()` |
 | `int(x)`、`double(x)` | 数值转换，见上 |
 | `sigmoid(x)`、`logit(p)` | 1 / (1 + e^(-x)) 和它的反函数 |
 | `soft_floor(x, floor[, k])` | 平滑的下限：`x` 远大于 `floor` 时约等于 `x`，远小于时约等于 `floor`；`k` 是正数，越大越接近硬下限 |
 | `linear_decay(x, start, end)` | `start` 之前是 1，`end` 之后是 0，中间线性下降；`start` 小于 `end` |
 | `piecewise_linear(x, [x0, x1, ...], [y0, y1, ...])` | 按折点线性插值，两端之外取端点的值 |
-| `dot(a, b)`、`cosine(a, b)`、`l2_norm(v)` | 浮点列表的点积、余弦、范数 |
+| `dot(a, b)`、`cosine(a, b)`、`l2_distance(a, b)`、`l2_norm(v)` | 浮点列表的点积、余弦、欧氏距离、范数 |
+| `geo_distance(lat1, lon1, lat2, lon2)` | 两点之间的球面距离，单位公里，经纬度用度；纬度不在 [-90, 90] 或经度不在 [-180, 180] 时是 NaN |
 | `size(list_or_text)` | 列表的元素数，字符串的码点数 |
 | `contains(list, x) or contains(text, s)` | 列表里有没有这个值（同 `x in list`），字符串里有没有这个子串 |
 | `overlap_count(list1, list2)` | 第一个列表里有多少个元素出现在第二个列表里；第一个列表里重复的值各算一次，所以两个参数不能对调 |
+| `index_of(list, x)` | `x` 在 int64 或字符串列表里第一次出现的位置，从 0 数起；不在列表里时缺失 |
+| `weight_of(keys, weights, key)` | `key` 在 `keys` 里第一次出现的位置上 `weights` 的元素；不在 `keys` 里，或者两个列表长度不同时缺失 |
+| `sparse_dot(keys_a, weights_a, keys_b[, weights_b])` | 两组带权重的键的点积：键相同的两个权重相乘再相加，重复的键两两相乘；没有 `weights_b` 时每个按 1 算；键和权重的长度不同时缺失 |
 | `startsWith(s, prefix)`、`endsWith(s, suffix)` | 前缀、后缀 |
 | `hash01(a, b, ...)` | 由参数决定的 [0, 1) 内的均匀值；`hash01(ctx.request.seed, col.entity_id)` 是可以回放的随机 |
 | `lookup('table', key, default)` | 读工作区里的一张静态表（`stratarec schema table` 给出文件格式），没有这个键时取 `default` |
@@ -126,7 +132,18 @@ linear_decay(2, 1, 3)                      // => 0.5
 piecewise_linear(2, [0, 4], [0, 1])        // => 0.5
 soft_floor(1000.0, 0.0)                    // => 1000.0
 hash01(ctx.request.seed, 5) < 1.0          // => true
+round(-2.5)                                // => -3.0
+int(floor(-0.5)) ?? 0                      // => -1
+max([3, 9, 4]) ?? 0                        // => 9
+sum([0.5, 1.5])                            // => 2.0
+index_of(['cn', 'jp'], 'jp') ?? -1         // => 1
+weight_of([7, 8], [0.3, 0.7], 8) ?? 0.0    // => 0.7
+has(weight_of([7, 8], [0.3], 8))           // => false
+sparse_dot(['a', 'b'], [0.5, 2.0], ['b', 'c'], [3.0, 1.0]) ?? 0.0   // => 6.0
+geo_distance(0, 0, 0, 1) > 111.19          // => true
 ```
+
+`index_of`、`weight_of` 的第一个列表和 `sparse_dot` 的前两个列表是请求级的值（用户画像这样的上下文特征）时，每个请求只排一次序，每一行二分查找；所以把用户的列表写在前面，候选的写在后面。
 
 ## 和 CEL 不同的地方
 

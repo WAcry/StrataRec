@@ -311,6 +311,63 @@ public class BackendTests
     }
 
     [Fact]
+    public void KeyedListAggregateAndGeoFunctions_DoNotAllocate_InSteadyState()
+    {
+        const int Rows = 64;
+        var f = new ExprFixture(Rows)
+            .Col("col.tags", "list<int32>")
+            .Col("col.weights", "list<float32>")
+            .Col("col.cats", "list<string>")
+            .Col("col.lat", "float64")
+            .Col("col.lon", "float64")
+            .Ctx("ctx.liked", "list<int64>", ScalarValue.FromInt64List(new long[] { 4, 3, 4, 9 }))
+            .Ctx("ctx.liked_w", "list<float32>", ScalarValue.FromFloat64List(new[] { 0.5, 2.0, 0.25, 1.0 }))
+            .Ctx("ctx.cats", "list<string>", ScalarValue.FromStringList(new[] { "b", "z" }))
+            .Build(Rows);
+        for (var r = 0; r < Rows; r++)
+        {
+            f.Buffer<ListColumn<int>>("col.tags").Set(r, new[] { r % 5, 3, 4 });
+            f.Buffer<ListColumn<float>>("col.weights").Set(r, new[] { 1f, 0.5f, r });
+            f.Buffer<ListColumn<string>>("col.cats").Set(r, r % 2 == 0 ? new[] { "a", "b" } : new[] { "z" });
+            f.Scalar<double>("col.lat").Set(r, 30 + (0.1 * r));
+            f.Scalar<double>("col.lon").Set(r, 120 - (0.1 * r));
+        }
+
+        foreach (var source in new[]
+        {
+            "sparse_dot(ctx.liked, ctx.liked_w, col.tags, col.weights) ?? 0.0",
+            "sparse_dot(col.tags, col.weights, ctx.liked) ?? 0.0",
+            "sparse_dot(ctx.cats, [1.0, 2.0], col.cats) ?? 0.0",
+            "(weight_of(ctx.liked, ctx.liked_w, col.entity_id) ?? 0.0) + (weight_of(col.tags, col.weights, 3) ?? 0.0)",
+            "double(index_of(col.tags, 4) ?? -1) + double(index_of(ctx.liked, col.entity_id) ?? -1)",
+            "(max(col.weights) ?? 0.0) + sum(col.weights) + double(sum(col.tags))",
+            "geo_distance(31.0, 121.0, col.lat, col.lon) + round(col.lat) + floor(col.lon) + ceil(col.lat)",
+        })
+        {
+            var compiled = f.Compile(source);
+            var destination = ColumnBuffer.Create(ColumnType.Float64, f.Capacity, f.Memory);
+            for (var i = 0; i < 20; i++)
+            {
+                compiled.Evaluate(f.Context, f.Table.Rows.Order, destination);
+            }
+
+            var allocated = long.MaxValue;
+            for (var round = 0; round < 3 && allocated != 0; round++)
+            {
+                var before = GC.GetAllocatedBytesForCurrentThread();
+                for (var i = 0; i < 100; i++)
+                {
+                    compiled.Evaluate(f.Context, f.Table.Rows.Order, destination);
+                }
+
+                allocated = Math.Min(allocated, GC.GetAllocatedBytesForCurrentThread() - before);
+            }
+
+            Assert.True(allocated == 0, $"'{source}' allocated {allocated} bytes per 100 evaluations");
+        }
+    }
+
+    [Fact]
     public void CompiledExpressions_AreThreadSafe()
     {
         var compiled = Scored(10).Compile(Formula);

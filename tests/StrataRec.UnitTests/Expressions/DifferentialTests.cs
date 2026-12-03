@@ -466,8 +466,17 @@ public class DifferentialTests(ITestOutputHelper output)
             switch (kind)
             {
                 case K.Float:
-                    return random.Next(31) switch
+                    return random.Next(41) switch
                     {
+                        31 => $"floor({Num(d)})",
+                        32 => $"ceil({Num(d)})",
+                        33 => $"round({Num(d)})",
+                        34 => $"geo_distance({Num(d)}, {Num(d)}, {Num(d)}, {Num(d)})",
+                        35 => $"l2_distance({VecArg(d)}, {VecArg(d)})",
+                        36 => WeightOf(d),
+                        37 => SparseDot(d),
+                        38 => $"{Pick("min", "max")}({Gen(K.ListFloat, d)})",
+                        39 => $"sum({Gen(K.ListFloat, d)})",
                         0 => $"({Num(d)} + {Gen(K.Float, d)})",
                         1 => $"({Gen(K.Float, d)} - {Num(d)})",
                         2 => $"({Num(d)} * {Num(d)})",
@@ -501,8 +510,11 @@ public class DifferentialTests(ITestOutputHelper output)
                         _ => $"({Gen(K.Float, d)} * 1.0 + {Gen(K.Int, d)} / 2)",
                     };
                 case K.Int:
-                    return random.Next(16) switch
+                    return random.Next(19) switch
                     {
+                        16 => IndexOf(d),
+                        17 => $"{Pick("min", "max")}({Gen(K.ListInt, d)})",
+                        18 => $"sum({Gen(K.ListInt, d)})",
                         13 => $"int({Num(d)})",
                         14 => $"(int({Gen(K.Float, d)}) ?? {Gen(K.Int, d)})",
                         0 => $"({Gen(K.Int, d)} + {Gen(K.Int, d)})",
@@ -569,6 +581,21 @@ public class DifferentialTests(ITestOutputHelper output)
         {
             var list = Pick(K.ListInt, K.ListStr, K.ListFloat, K.ListBool);
             return $"overlap_count({Gen(list, depth)}, {Gen(list, depth)})";
+        }
+
+        private string IndexOf(int depth) => random.Next(2) == 0
+            ? $"index_of({Gen(K.ListInt, depth)}, {Gen(K.Int, depth)})"
+            : $"index_of({Gen(K.ListStr, depth)}, {Gen(K.Str, depth)})";
+
+        private string WeightOf(int depth) => random.Next(2) == 0
+            ? $"weight_of({Gen(K.ListInt, depth)}, {Gen(K.ListFloat, depth)}, {Gen(K.Int, depth)})"
+            : $"weight_of({Gen(K.ListStr, depth)}, {Gen(K.ListFloat, depth)}, {Gen(K.Str, depth)})";
+
+        private string SparseDot(int depth)
+        {
+            var keys = Pick(K.ListInt, K.ListStr);
+            var weightsB = random.Next(2) == 0 ? string.Empty : $", {Gen(K.ListFloat, depth)}";
+            return $"sparse_dot({Gen(keys, depth)}, {Gen(K.ListFloat, depth)}, {Gen(keys, depth)}{weightsB})";
         }
 
         private string Num(int depth) => Gen(random.Next(3) == 0 ? K.Int : K.Float, depth);

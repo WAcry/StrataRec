@@ -43,6 +43,27 @@ internal static class MathKernels
         return s[0];
     }
 
+    /// <summary>The mean Earth radius (IUGG), in kilometres.</summary>
+    private const double EarthRadiusKm = 6371.0088;
+
+    /// <summary>
+    /// Great-circle distance in kilometres by the haversine formula, between points given in degrees; NaN when a
+    /// latitude is outside [-90, 90] or a longitude outside [-180, 180] (or any is NaN).
+    /// </summary>
+    public static double GeoDistance(double lat1, double lon1, double lat2, double lon2)
+    {
+        if (!(Math.Abs(lat1) <= 90 && Math.Abs(lat2) <= 90 && Math.Abs(lon1) <= 180 && Math.Abs(lon2) <= 180))
+        {
+            return double.NaN;
+        }
+
+        const double Radians = Math.PI / 180;
+        var sinLat = Math.Sin((lat2 - lat1) * Radians / 2);
+        var sinLon = Math.Sin((lon2 - lon1) * Radians / 2);
+        var h = (sinLat * sinLat) + (Math.Cos(lat1 * Radians) * Math.Cos(lat2 * Radians) * sinLon * sinLon);
+        return 2 * EarthRadiusKm * Math.Asin(Math.Min(1, Math.Sqrt(h)));
+    }
+
     public static double Pow(double x, double y)
     {
         Span<double> s = stackalloc double[Width];

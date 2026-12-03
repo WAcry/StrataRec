@@ -70,6 +70,14 @@ internal static class ScalarOps
                 return ScalarValue.FromFloat64(MathKernels.Log1p(args[0].AsFloat64()));
             case IrOp.Sigmoid:
                 return ScalarValue.FromFloat64(MathKernels.Sigmoid(args[0].AsFloat64()));
+            case IrOp.Floor:
+                return ScalarValue.FromFloat64(Math.Floor(args[0].AsFloat64()));
+            case IrOp.Ceil:
+                return ScalarValue.FromFloat64(Math.Ceiling(args[0].AsFloat64()));
+            case IrOp.Round:
+                return ScalarValue.FromFloat64(Math.Round(args[0].AsFloat64(), MidpointRounding.AwayFromZero));
+            case IrOp.GeoDistance:
+                return ScalarValue.FromFloat64(MathKernels.GeoDistance(args[0].AsFloat64(), args[1].AsFloat64(), args[2].AsFloat64(), args[3].AsFloat64()));
             case IrOp.Add:
                 return isInt ? ScalarValue.FromInt64(unchecked(args[0].AsInt64() + args[1].AsInt64())) : ScalarValue.FromFloat64(args[0].AsFloat64() + args[1].AsFloat64());
             case IrOp.Sub:
@@ -122,8 +130,39 @@ internal static class ScalarOps
                 return ScalarValue.FromBool(args[0].AsString().StartsWith(args[1].AsString(), StringComparison.Ordinal));
             case IrOp.EndsWith:
                 return ScalarValue.FromBool(args[0].AsString().EndsWith(args[1].AsString(), StringComparison.Ordinal));
-            case IrOp.Dot or IrOp.Cosine or IrOp.L2Norm:
+            case IrOp.Dot or IrOp.Cosine or IrOp.L2Norm or IrOp.L2Distance:
                 return ListFunction(node, args);
+            case IrOp.ListMin or IrOp.ListMax or IrOp.ListSum:
+                return node.Type.Kind == TypeKind.Int
+                    ? ListOps.TryAggregate<long>(node.Op, args[0].AsInt64List(), out var whole) ? ScalarValue.FromInt64(whole) : ScalarValue.Missing
+                    : ListOps.TryAggregate<double>(node.Op, args[0].AsFloat64List(), out var real) ? ScalarValue.FromFloat64(real) : ScalarValue.Missing;
+            case IrOp.IndexOf:
+            {
+                var index = node.Args[0].Type.Kind == TypeKind.ListInt
+                    ? ListOps.IndexOf(args[0].AsInt64List(), args[1].AsInt64())
+                    : ListOps.IndexOf(args[0].AsStringList(), args[1].AsString());
+                return index >= 0 ? ScalarValue.FromInt64(index) : ScalarValue.Missing;
+            }
+
+            case IrOp.WeightOf:
+            {
+                var weights = args[1].AsFloat64List();
+                var index = node.Args[0].Type.Kind == TypeKind.ListInt
+                    ? ListOps.IndexOf(args[0].AsInt64List(), args[2].AsInt64())
+                    : ListOps.IndexOf(args[0].AsStringList(), args[2].AsString());
+                return index >= 0 && args[0].ListLength == weights.Length ? ScalarValue.FromFloat64(weights[index]) : ScalarValue.Missing;
+            }
+
+            case IrOp.SparseDot:
+            {
+                var weighted = args.Length == 4;
+                var weightsB = weighted ? args[3].AsFloat64List() : default;
+                var dot = node.Args[0].Type.Kind == TypeKind.ListInt
+                    ? ListOps.TrySparseDot(args[0].AsInt64List(), args[1].AsFloat64List(), args[2].AsInt64List(), weightsB, weighted, out var product)
+                    : ListOps.TrySparseDot(args[0].AsStringList(), args[1].AsFloat64List(), args[2].AsStringList(), weightsB, weighted, out product);
+                return dot ? ScalarValue.FromFloat64(product) : ScalarValue.Missing;
+            }
+
             case IrOp.PiecewiseLinear:
                 return ScalarValue.FromFloat64(((Knots)node.Data!).Evaluate(args[0].AsFloat64()));
             case IrOp.Hash01:
@@ -185,6 +224,8 @@ internal static class ScalarOps
                 return VectorOps.TryDot(a, b, out var dot) ? ScalarValue.FromFloat64(dot) : ScalarValue.Missing;
             case IrOp.Cosine:
                 return VectorOps.TryCosine(a, b, out var cosine) ? ScalarValue.FromFloat64(cosine) : ScalarValue.Missing;
+            case IrOp.L2Distance:
+                return VectorOps.TryDistance(a, b, out var distance) ? ScalarValue.FromFloat64(distance) : ScalarValue.Missing;
             default:
                 return ScalarValue.FromFloat64(VectorOps.L2Norm(a));
         }
@@ -322,6 +363,98 @@ internal static class ScalarOps
 
 internal static class ListOps
 {
+    /// <summary>
+    /// <c>min</c>, <c>max</c> or <c>sum</c> of a list, folded from the first element on: an int sum wraps, a float
+    /// min or max with a NaN element is NaN. An empty list has no min or max (false) and sums to 0.
+    /// </summary>
+    public static bool TryAggregate<T>(IrOp op, ReadOnlySpan<T> list, out T result)
+        where T : unmanaged, INumber<T>
+    {
+        if (list.IsEmpty)
+        {
+            result = T.Zero;
+            return op == IrOp.ListSum;
+        }
+
+        result = op == IrOp.ListSum ? T.Zero : list[0];
+        for (var i = op == IrOp.ListSum ? 0 : 1; i < list.Length; i++)
+        {
+            result = op switch
+            {
+                IrOp.ListSum => unchecked(result + list[i]),
+                IrOp.ListMin => T.Min(result, list[i]),
+                _ => T.Max(result, list[i]),
+            };
+        }
+
+        return true;
+    }
+
+    public static int IndexOf(ReadOnlySpan<long> list, long value) => list.IndexOf(value);
+
+    public static int IndexOf(ReadOnlySpan<int> list, long value)
+    {
+        for (var i = 0; i < list.Length; i++)
+        {
+            if (list[i] == value)
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    public static int IndexOf(ReadOnlySpan<string> list, string value)
+    {
+        for (var i = 0; i < list.Length; i++)
+        {
+            if (string.Equals(list[i], value, StringComparison.Ordinal))
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    /// <summary>
+    /// The sum, over the keys of <paramref name="keysB"/> in their order that occur in <paramref name="keysA"/>, of the
+    /// key's weight in B (1 unless <paramref name="weighted"/>) times the sum of its weights in A, added in A's order.
+    /// False when a list of keys and its weights differ in length. The vectorized kernel adds in the same order.
+    /// </summary>
+    public static bool TrySparseDot<TKey>(
+        ReadOnlySpan<TKey> keysA, ReadOnlySpan<double> weightsA, ReadOnlySpan<TKey> keysB, ReadOnlySpan<double> weightsB, bool weighted, out double result)
+        where TKey : IEquatable<TKey>
+    {
+        result = 0;
+        if (keysA.Length != weightsA.Length || (weighted && keysB.Length != weightsB.Length))
+        {
+            return false;
+        }
+
+        for (var j = 0; j < keysB.Length; j++)
+        {
+            var matched = false;
+            var inA = 0.0;
+            for (var i = 0; i < keysA.Length; i++)
+            {
+                if (keysA[i].Equals(keysB[j]))
+                {
+                    inA += weightsA[i];
+                    matched = true;
+                }
+            }
+
+            if (matched)
+            {
+                result += weighted ? weightsB[j] * inA : inA;
+            }
+        }
+
+        return true;
+    }
+
     /// <summary>float64 membership with <c>==</c>, as the language compares floats (NaN equals nothing).</summary>
     public static bool Contains(ReadOnlySpan<double> list, double value)
     {

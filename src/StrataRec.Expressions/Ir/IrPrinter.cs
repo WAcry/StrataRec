@@ -125,6 +125,9 @@ internal static class IrPrinter
             case IrOp.Log: return Call("log", node, names, depth);
             case IrOp.Log1p: return Call("log1p", node, names, depth);
             case IrOp.Sigmoid: return Call("sigmoid", node, names, depth);
+            case IrOp.Floor: return Call("floor", node, names, depth);
+            case IrOp.Ceil: return Call("ceil", node, names, depth);
+            case IrOp.Round: return Call("round", node, names, depth);
             case IrOp.Pow: return Call("pow", node, names, depth);
             case IrOp.Min: return Call("min", node, names, depth);
             case IrOp.Max: return Call("max", node, names, depth);
@@ -137,6 +140,14 @@ internal static class IrPrinter
             case IrOp.Dot: return Call("dot", node, names, depth);
             case IrOp.Cosine: return Call("cosine", node, names, depth);
             case IrOp.L2Norm: return Call("l2_norm", node, names, depth);
+            case IrOp.L2Distance: return Call("l2_distance", node, names, depth);
+            case IrOp.GeoDistance: return Call("geo_distance", node, names, depth);
+            case IrOp.ListMin: return Call("min", node, names, depth);
+            case IrOp.ListMax: return Call("max", node, names, depth);
+            case IrOp.ListSum: return Call("sum", node, names, depth);
+            case IrOp.IndexOf: return Call("index_of", node, names, depth);
+            case IrOp.WeightOf: return Call("weight_of", node, names, depth);
+            case IrOp.SparseDot: return Call("sparse_dot", node, names, depth);
             case IrOp.Hash01: return Call("hash01", node, names, depth);
             case IrOp.PiecewiseLinear:
             {

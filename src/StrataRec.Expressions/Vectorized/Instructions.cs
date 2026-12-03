@@ -627,7 +627,16 @@ internal sealed class FloatUnaryInstr(IrOp op, ExprType type, Opnd operand) : In
             case IrOp.Exp: MathKernels.Exp(src, dst); break;
             case IrOp.Log: MathKernels.Log(src, dst); break;
             case IrOp.Log1p: MathKernels.Log1p(src, dst); break;
-            default: MathKernels.Sigmoid(src, dst); break;
+            case IrOp.Sigmoid: MathKernels.Sigmoid(src, dst); break;
+            case IrOp.Floor: TensorPrimitives.Floor(src, dst); break;
+            case IrOp.Ceil: TensorPrimitives.Ceiling(src, dst); break;
+            default:
+                for (var i = 0; i < dst.Length; i++)
+                {
+                    dst[i] = Math.Round(src[i], MidpointRounding.AwayFromZero);
+                }
+
+                break;
         }
     }
 }

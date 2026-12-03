@@ -18,6 +18,19 @@ internal static class VectorOps
         return true;
     }
 
+    public static bool TryDistance<T>(ReadOnlySpan<T> a, ReadOnlySpan<T> b, out double distance)
+        where T : unmanaged, IFloatingPointIeee754<T>
+    {
+        if (a.Length != b.Length)
+        {
+            distance = 0;
+            return false;
+        }
+
+        distance = a.IsEmpty ? 0 : double.CreateTruncating(TensorPrimitives.Distance(a, b));
+        return true;
+    }
+
     public static double L2Norm<T>(ReadOnlySpan<T> a)
         where T : unmanaged, IFloatingPointIeee754<T> =>
         a.IsEmpty ? 0 : double.CreateTruncating(TensorPrimitives.Norm(a));
