@@ -2,9 +2,12 @@ using System.Diagnostics.Metrics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
+using StrataRec.Core.Bindings;
 using StrataRec.Core.Diagnostics;
 using StrataRec.Core.Keys;
+using StrataRec.Core.Services;
 using StrataRec.Hosting;
+using StrataRec.Models;
 using StrataRec.Pipeline.Execution;
 using StrataRec.Pipeline.Planning;
 
@@ -132,12 +135,90 @@ public sealed class RequestAllocationTests
             $"at most {pool.PeakBytes} B were out at once of the {pool.TotalBytes} B rented in all");
     }
 
+    [Fact]
+    public async Task ARequestThatCutItsRows_HoldsLessWhileItCallsItsModel_ThanOneToldNotToCompact()
+    {
+        var compacted = await OutAtTheModelCall(compact: "auto");
+        var kept = await OutAtTheModelCall(compact: "never");
+
+        Assert.True(compacted * 4 < kept * 3, $"out at the model call: {compacted} B after the compaction, {kept} B without one");
+    }
+
+    /// <summary>The bytes a 4,000-candidate request has out when its model is called, after <c>coarse_top_k</c> kept 30 rows.</summary>
+    private static async Task<long> OutAtTheModelCall(string compact)
+    {
+        var host = HomeFeedTestHost.LoadModified(root =>
+        {
+            Scale(root, 4_000);
+            PlanFeatureClosureTests.EditJson(root, "pipelines/home_feed.jsonc", pipeline => pipeline["nodes"]!["coarse_top_k"]!["compact"] = compact);
+        });
+        var pool = new PeakPool();
+        var models = new WatchedModels(pool);
+        var engine = new RecEngine(
+            new PlanEnvironment { BaseDirectory = host.Root, Bindings = TestBindings.With(models) }, executor: new PipelineExecutor(pool));
+        var load = engine.Load(host.Request);
+        Assert.True(load.Applied, string.Join("\n", load.Diagnostics));
+
+        var result = await engine.ExecuteAsync(
+            new RecRequest
+            {
+                PipelineId = "home_feed",
+                RequestId = "req-held",
+                Inputs = HomeFeedTestHost.Inputs(1001, "home"),
+                Assignment = new[] { "exp_quality_weight/control", "exp_mmr_diversity/control" },
+                Deadline = HomeFeedTestHost.Deadline,
+                TimeMs = 1_767_225_600_000,
+            },
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(10, result.Items.Count);
+        Assert.Equal(0, pool.Outstanding);
+        return Assert.Single(models.OutAtCalls);
+    }
+
+    /// <summary>The CTR model (linear@1), noting what the pool has out each time it is called.</summary>
+    private sealed class WatchedModels(PeakPool pool) : IBindingFactory<IServiceClient>
+    {
+        private readonly LinearModelClientFactory _inner = new();
+
+        public List<long> OutAtCalls { get; } = new();
+
+        public string Type => _inner.Type;
+
+        public Type SettingsType => _inner.SettingsType;
+
+        public IServiceClient Create(BindingContext context) => context.Name == "ctr_model" ? new Client(_inner.Create(context), this, pool) : _inner.Create(context);
+
+        private sealed class Client(IServiceClient inner, WatchedModels owner, PeakPool pool) : IServiceClient
+        {
+            public ValueTask<ServiceSignature> DescribeAsync(string model, string? version, CancellationToken cancellationToken) =>
+                inner.DescribeAsync(model, version, cancellationToken);
+
+            public ValueTask<ServiceStatus> CallAsync(ServiceCall call, IServiceResponse response, CancellationToken cancellationToken)
+            {
+                owner.OutAtCalls.Add(pool.OutBytes);
+                return inner.CallAsync(call, response, cancellationToken);
+            }
+        }
+    }
+
     private sealed class PeakPool : Core.Memory.IBufferPool
     {
         private readonly object _gate = new();
         private long _out;
 
         public int Outstanding { get; private set; }
+
+        public long OutBytes
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _out;
+                }
+            }
+        }
 
         public long PeakBytes { get; private set; }
 

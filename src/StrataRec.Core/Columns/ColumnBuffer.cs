@@ -15,11 +15,13 @@ namespace StrataRec.Core.Columns;
 /// only on the rows their writer wrote. A slot of a <see cref="Tables.CandidateTable"/> always has a bitmap, and every
 /// row in it is missing until something writes it; writers mark what they write, through the <c>Set</c> methods, or
 /// after a bulk write through <see cref="SetValid(ReadOnlySpan{int})"/> or <see cref="SetValid(int, int)"/>.</para>
-/// <para>All arrays are rented from the owning <see cref="RequestMemory"/> and returned when the request ends.</para>
+/// <para>All arrays are rented from the owning <see cref="RequestMemory"/> and returned when the request ends; the ones
+/// a compaction of the table replaces go back sooner (<see cref="Tables.CandidateTable.Compact"/>).</para>
 /// </remarks>
 public abstract class ColumnBuffer
 {
     private ulong[]? _validity;
+    private int _validityLease;
 
     protected ColumnBuffer(ColumnType type, int capacity, RequestMemory memory)
     {
@@ -94,7 +96,7 @@ public abstract class ColumnBuffer
         if (_validity is null)
         {
             var words = Bits.WordCount(Capacity);
-            _validity = Memory.Rent<ulong>(words);
+            _validity = Memory.Rent<ulong>(words, out _validityLease);
             _validity.AsSpan(0, words).Fill(ulong.MaxValue);
         }
 
@@ -105,33 +107,34 @@ public abstract class ColumnBuffer
     internal void SetAllMissing()
     {
         var words = Bits.WordCount(Capacity);
-        _validity ??= Memory.Rent<ulong>(words);
+        _validity ??= Memory.Rent<ulong>(words, out _validityLease);
         _validity.AsSpan(0, words).Clear();
     }
 
     /// <summary>
     /// Rewrites the column into new buffers of <paramref name="newCapacity"/> rows so that new row <c>i</c> holds old
-    /// row <c>rows[i]</c>. Old arrays stay rented until the request ends.
+    /// row <c>rows[i]</c>. The arrays it replaces may go back to the pool at once: an array or a span read from the
+    /// column before is not used after.
     /// </summary>
-    public void Gather(ReadOnlySpan<int> rows, int newCapacity)
+    internal void Gather(ReadOnlySpan<int> rows, int newCapacity)
     {
         if (newCapacity < rows.Length)
         {
             throw new ArgumentOutOfRangeException(nameof(newCapacity), "Capacity must hold every gathered row.");
         }
 
-        if (_validity is not null)
+        if (_validity is { } validity)
         {
-            var newValidity = Memory.RentCleared<ulong>(Bits.WordCount(newCapacity));
+            var newValidity = Memory.RentCleared<ulong>(Bits.WordCount(newCapacity), out var lease);
             for (var i = 0; i < rows.Length; i++)
             {
-                if (Bits.Get(_validity, rows[i]))
+                if (Bits.Get(validity, rows[i]))
                 {
                     Bits.Set(newValidity, i);
                 }
             }
 
-            _validity = newValidity;
+            Replace(ref _validity!, ref _validityLease, newValidity, lease);
         }
 
         GatherValues(rows, newCapacity);
@@ -157,4 +160,12 @@ public abstract class ColumnBuffer
     };
 
     protected void CopyValidityFrom(ColumnBuffer source, int sourceRow, int row) => SetValidity(row, source.IsValid(sourceRow));
+
+    /// <summary>Puts <paramref name="next"/> in the place of an array <see cref="Gather"/> has copied out of, and gives the old one back.</summary>
+    private protected void Replace<T>(ref T[] array, ref int lease, T[] next, int nextLease)
+    {
+        var (old, oldLease) = (array, lease);
+        (array, lease) = (next, nextLease);
+        Memory.ReturnEarly(old, oldLease);
+    }
 }

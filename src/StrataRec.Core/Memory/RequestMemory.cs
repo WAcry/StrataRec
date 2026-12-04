@@ -37,9 +37,10 @@ public interface IRequestEndObserver
 }
 
 /// <summary>
-/// Operators rent through it and never return what they rent with <see cref="Rent{T}"/>; everything is returned at once
-/// when the request and every external I/O it started have finished. A temporary that is over before its method returns
-/// is rented with <see cref="RentScratch{T}"/> and given back at once.
+/// Operators rent through it and never return what they rent with <see cref="Rent{T}(int)"/>; everything is returned at
+/// once when the request and every external I/O it started have finished. A temporary that is over before its method
+/// returns is rented with <see cref="RentScratch{T}"/> and given back at once. The arrays of a table's columns that a
+/// compaction replaces go back sooner (<see cref="Tables.CandidateTable.Compact"/>).
 /// </summary>
 /// <remarks>
 /// <para>The holder count starts at 1 (the request itself). Each external I/O calls <see cref="Hold"/> when it starts
@@ -89,7 +90,10 @@ public sealed class RequestMemory
         _requestId = requestId;
     }
 
-    /// <summary>Total bytes currently rented (approximate, for metrics).</summary>
+    /// <summary>
+    /// Bytes rented with <see cref="Rent{T}(int)"/> so far (approximate, for metrics): what a compaction gave back early
+    /// still counts.
+    /// </summary>
     public long RentedBytes { get; private set; }
 
     /// <summary>
@@ -97,7 +101,10 @@ public sealed class RequestMemory
     /// the pool when the request and its calls have ended: a buffer to work in, never the array of a value
     /// (<see cref="Values.ScalarValue"/>'s lists keep their arrays, and values outlive the request).
     /// </summary>
-    public T[] Rent<T>(int minimumLength)
+    public T[] Rent<T>(int minimumLength) => Rent<T>(minimumLength, out _);
+
+    /// <summary><see cref="Rent{T}(int)"/>, telling where the buffer is on the ledger, for <see cref="ReturnEarly{T}"/>.</summary>
+    internal T[] Rent<T>(int minimumLength, out int lease)
     {
         lock (_gate)
         {
@@ -118,6 +125,7 @@ public sealed class RequestMemory
                 GrowLedger();
             }
 
+            lease = _leaseCount;
             _leases[_leaseCount++] = new Lease(array, Returner<T>.Instance);
             if (!RuntimeHelpers.IsReferenceOrContainsReferences<T>())
             {
@@ -129,11 +137,35 @@ public sealed class RequestMemory
     }
 
     /// <summary>Rents an array and zero-fills the first <paramref name="length"/> elements.</summary>
-    public T[] RentCleared<T>(int length)
+    public T[] RentCleared<T>(int length) => RentCleared<T>(length, out _);
+
+    /// <summary><see cref="RentCleared{T}(int)"/>, telling where the buffer is on the ledger.</summary>
+    internal T[] RentCleared<T>(int length, out int lease)
     {
-        var array = Rent<T>(length);
+        var array = Rent<T>(length, out lease);
         Array.Clear(array, 0, length);
         return array;
+    }
+
+    /// <summary>
+    /// Gives back, before the request ends, a buffer its owner has replaced and nothing of the request reads any more.
+    /// It goes back now only while no external call of the request is running: a call may have been handed any buffer
+    /// and reads it until it really ends. Otherwise, and for a buffer that is not at <paramref name="lease"/>, nothing
+    /// happens and the buffer goes back with the request.
+    /// </summary>
+    internal void ReturnEarly<T>(T[] array, int lease)
+    {
+        lock (_gate)
+        {
+            if (_holders != 1 || (uint)lease >= (uint)_leaseCount || !ReferenceEquals(_leases[lease].Array, array))
+            {
+                return;
+            }
+
+            _leases[lease] = default;
+        }
+
+        Returner<T>.Instance.Return(_pool, array);
     }
 
     /// <summary>
@@ -192,11 +224,18 @@ public sealed class RequestMemory
         _leaseCount = 0;
         Exception? failure = null;
         var failed = 0;
+        var held = 0;
         for (var i = 0; i < count; i++)
         {
+            if (leases[i].Array is not { } array)
+            {
+                continue; // given back early
+            }
+
+            held++;
             try
             {
-                leases[i].Returner.Return(_pool, leases[i].Array);
+                leases[i].Returner.Return(_pool, array);
             }
             catch (Exception ex)
             {
@@ -213,7 +252,7 @@ public sealed class RequestMemory
         if (failure is not null)
         {
             _events?.Report(RequestEvent.BufferReturnFailed, _subject, _requestId,
-                $"the buffer pool did not take back {failed} of {count} buffer(s), left to the GC: {ExceptionText.Of(failure)}");
+                $"the buffer pool did not take back {failed} of {held} buffer(s), left to the GC: {ExceptionText.Of(failure)}");
         }
 
         _ended?.RequestEnded(); // also when the pool threw: what the request borrowed must not stay borrowed
@@ -244,7 +283,7 @@ public sealed class RequestMemory
     }
 
     /// <summary>A struct plus a per-type singleton returner, so renting allocates no wrapper object.</summary>
-    private readonly record struct Lease(Array Array, ArrayReturner Returner);
+    private readonly record struct Lease(Array? Array, ArrayReturner Returner);
 
     private abstract class ArrayReturner
     {

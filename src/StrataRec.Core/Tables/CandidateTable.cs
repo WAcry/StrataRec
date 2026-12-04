@@ -97,6 +97,7 @@ public sealed class CandidateTable
 {
     private readonly ColumnBuffer?[] _slots;
     private readonly ulong[]?[] _filled;
+    private readonly int[] _filledLeases;
     private readonly int[] _created; // [0, _createdCount): every existing slot but the key column, in creation order
     private int _createdCount;
     private int _totalAppended;
@@ -117,6 +118,7 @@ public sealed class CandidateTable
         Memory = memory;
         _slots = new ColumnBuffer?[schema.SlotCount];
         _filled = new ulong[]?[schema.SlotCount];
+        _filledLeases = memory.Rent<int>(schema.SlotCount);
         _created = memory.Rent<int>(schema.SlotCount);
         Rows = new RowSelection(capacity, memory);
         _slots[TableSchema.EntityIdSlot] = ColumnBuffer.Create(schema.SlotTypes[0], capacity, memory);
@@ -209,7 +211,7 @@ public sealed class CandidateTable
     public Span<ulong> GetFilled(int slot)
     {
         var words = Bits.WordCount(Math.Max(1, StorageCapacity));
-        return (_filled[slot] ??= Memory.RentCleared<ulong>(words)).AsSpan(0, words);
+        return (_filled[slot] ??= Memory.RentCleared<ulong>(words, out _filledLeases[slot])).AsSpan(0, words);
     }
 
     /// <summary>True when every live row of the slot is filled.</summary>
@@ -461,9 +463,11 @@ public sealed class CandidateTable
 
     /// <summary>
     /// Rewrites every slot so that live rows occupy physical rows 0..n-1 in rank order and dropped rows are released.
-    /// Fill state moves with the values. Old arrays are returned when the request ends. The released keys are kept:
-    /// <see cref="ContainsKey"/> still finds them.
+    /// Fill state moves with the values. The released keys are kept: <see cref="ContainsKey"/> still finds them.
     /// </summary>
+    /// <remarks>The arrays it replaces (values, validity, lists and their elements, fill state) go back to the pool at
+    /// once when no external call of the request is running, with the request otherwise: an array or a span read from a
+    /// column before is not used after.</remarks>
     public void Compact()
     {
         var count = Rows.Count;
@@ -472,9 +476,7 @@ public sealed class CandidateTable
             RecordReleasedKeys();
         }
 
-        var order = Memory.Rent<int>(Math.Max(1, count));
-        Rows.Order.CopyTo(order);
-        var rows = order.AsSpan(0, count);
+        var rows = Rows.Order;
         var newCapacity = Math.Max(1, count + FreeRows);
 
         for (var s = 0; s < _slots.Length; s++)
@@ -483,7 +485,7 @@ public sealed class CandidateTable
             var filled = _filled[s];
             if (filled is not null)
             {
-                var next = Memory.RentCleared<ulong>(Bits.WordCount(newCapacity));
+                var next = Memory.RentCleared<ulong>(Bits.WordCount(newCapacity), out var lease);
                 for (var i = 0; i < rows.Length; i++)
                 {
                     if (Bits.Get(filled, rows[i]))
@@ -493,6 +495,8 @@ public sealed class CandidateTable
                 }
 
                 _filled[s] = next;
+                Memory.ReturnEarly(filled, _filledLeases[s]);
+                _filledLeases[s] = lease;
             }
         }
 
@@ -550,7 +554,7 @@ public sealed class CandidateTable
 
         for (var i = checkpoint.Slots; i < _createdCount; i++)
         {
-            // Its arrays stay rented until the request ends, like everything a Compact replaces.
+            // Its arrays stay rented until the request ends.
             _slots[_created[i]] = null;
             _filled[_created[i]] = null;
         }

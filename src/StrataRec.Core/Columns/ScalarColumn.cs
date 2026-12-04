@@ -11,14 +11,16 @@ public sealed class ScalarColumn<T> : ColumnBuffer
     where T : unmanaged
 {
     private T[] _values;
+    private int _lease;
 
     public ScalarColumn(ColumnType type, int capacity, RequestMemory memory)
         : base(type, capacity, memory)
     {
-        _values = memory.Rent<T>(capacity);
+        _values = memory.Rent<T>(capacity, out _lease);
     }
 
-    /// <summary>The value array; indices are physical rows. Length may exceed <see cref="ColumnBuffer.Capacity"/>.</summary>
+    /// <summary>The value array; indices are physical rows. Length may exceed <see cref="ColumnBuffer.Capacity"/>.
+    /// Replaced when the table is compacted.</summary>
     public T[] Values => _values;
 
     public Span<T> Span => _values.AsSpan(0, Capacity);
@@ -45,12 +47,12 @@ public sealed class ScalarColumn<T> : ColumnBuffer
 
     protected override void GatherValues(ReadOnlySpan<int> rows, int newCapacity)
     {
-        var next = Memory.Rent<T>(newCapacity);
+        var next = Memory.Rent<T>(newCapacity, out var lease);
         for (var i = 0; i < rows.Length; i++)
         {
             next[i] = _values[rows[i]];
         }
 
-        _values = next;
+        Replace(ref _values, ref _lease, next, lease);
     }
 }

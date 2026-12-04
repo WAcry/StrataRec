@@ -13,15 +13,16 @@ namespace StrataRec.Core.Columns;
 public sealed class StringColumn : ColumnBuffer
 {
     private string?[] _values;
+    private int _lease;
 
     public StringColumn(ColumnType type, int capacity, RequestMemory memory)
         : base(type, capacity, memory)
     {
-        _values = memory.RentCleared<string?>(capacity);
+        _values = memory.RentCleared<string?>(capacity, out _lease);
     }
 
     /// <summary>The rented array, indexed by physical row (at least <see cref="ColumnBuffer.Capacity"/> long); a writer
-    /// marks the rows it wrote valid. Replaced by <see cref="ColumnBuffer.Gather"/>.</summary>
+    /// marks the rows it wrote valid. Replaced when the table is compacted.</summary>
     public string?[] Values => _values;
 
     /// <summary>Returns the string at <paramref name="row"/>; empty when the row was never written.</summary>
@@ -42,12 +43,12 @@ public sealed class StringColumn : ColumnBuffer
 
     protected override void GatherValues(ReadOnlySpan<int> rows, int newCapacity)
     {
-        var next = Memory.RentCleared<string?>(newCapacity);
+        var next = Memory.RentCleared<string?>(newCapacity, out var lease);
         for (var i = 0; i < rows.Length; i++)
         {
             next[i] = _values[rows[i]];
         }
 
-        _values = next;
+        Replace(ref _values, ref _lease, next, lease);
     }
 }

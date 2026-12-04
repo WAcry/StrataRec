@@ -333,4 +333,167 @@ public class CandidateTableTests
         Assert.Equal(3, table.FindRow(EntityKey.FromString("c")));
         memory.Release();
     }
+
+    [Fact]
+    public void Compact_GivesBackTheArraysItReplaces_AtOnce_AndWhatItKeepsWithTheRequest()
+    {
+        var pool = new LedgerPool();
+        var memory = new RequestMemory(pool);
+        var table = WideTable(1_200, memory);
+        AppendWritten(table, 1, 1_000);
+        var scores = ((ScalarColumn<double>)table.TryGetSlot(1)!).Values;
+        var validity = table.TryGetSlot(2)!.Validity!;
+        var names = ((StringColumn)table.TryGetSlot(3)!).Values;
+
+        // Doubles, floats and strings are only in the columns' values and the lists' elements.
+        var replaced = pool.Out.Where(a => a is double[] or float[] or string[]).Append(validity).ToArray();
+        Assert.Equal(6, replaced.Length);
+
+        table.Rows.Replace(new[] { 700, 3, 999, 41 }, allowDrop: true);
+        table.Compact();
+
+        Assert.All(replaced, a => Assert.DoesNotContain(a, pool.Out));
+        Assert.All(scores, v => Assert.Equal(unchecked((long)0xCDCDCDCDCDCDCDCD), BitConverter.DoubleToInt64Bits(v)));
+        Assert.All(names, Assert.Null);
+        AssertWritten(table, [701, 4, 1_000, 42]);
+
+        // The lists written after the compaction go behind the survivors' elements, not over them.
+        AppendWritten(table, 2_001, 200);
+        AssertWritten(table, [701, 4, 1_000, 42, .. Enumerable.Range(2_001, 200).Select(key => (long)key)]);
+
+        memory.Release();
+        Assert.Empty(pool.Out);
+    }
+
+    [Fact]
+    public void Compact_WhileACallOfTheRequestIsRunning_GivesNothingBackUntilTheCallAndTheRequestHaveEnded()
+    {
+        var pool = new LedgerPool();
+        var memory = new RequestMemory(pool);
+        var table = WideTable(64, memory);
+        AppendWritten(table, 1, 64);
+        var scores = ((ScalarColumn<double>)table.TryGetSlot(1)!).Values;
+        var seen = scores.AsSpan(0, 64).ToArray();
+
+        memory.Hold(); // a call that may have been handed any array of the request, and reads it until it ends
+        table.Rows.Truncate(2);
+        table.Compact();
+
+        Assert.Contains(scores, pool.Out);
+        Assert.Equal(seen, scores.AsSpan(0, 64).ToArray());
+        AssertWritten(table, [1, 2]);
+
+        memory.Release();
+        Assert.Contains(scores, pool.Out);
+        memory.Release();
+        Assert.Empty(pool.Out);
+    }
+
+    private static CandidateTable WideTable(int capacity, RequestMemory memory) => new(
+        new TableSchema(EntityKeyType.Int64, new[]
+        {
+            ColumnType.Int64, ColumnType.Float64, ColumnType.Parse("float32?"), ColumnType.String,
+            ColumnType.Parse("list<float32,8>"), ColumnType.Parse("list<string>"),
+        }),
+        capacity,
+        memory);
+
+    /// <summary>Appends keys <c>[firstKey, firstKey + count)</c> and writes every column of each from its key.</summary>
+    private static void AppendWritten(CandidateTable table, long firstKey, int count)
+    {
+        var keys = new long[count];
+        for (var i = 0; i < count; i++)
+        {
+            keys[i] = firstKey + i;
+        }
+
+        var first = table.AppendRows(keys);
+        var score = (ScalarColumn<double>)table.GetOrCreateSlot(1);
+        var feature = (ScalarColumn<float>)table.GetOrCreateSlot(2);
+        var name = (StringColumn)table.GetOrCreateSlot(3);
+        var vector = (ListColumn<float>)table.GetOrCreateSlot(4);
+        var tags = (ListColumn<string>)table.GetOrCreateSlot(5);
+        for (var i = 0; i < count; i++)
+        {
+            var (row, key) = (first + i, keys[i]);
+            score.Set(row, key * 1.5);
+            if (key % 7 != 0)
+            {
+                feature.Set(row, key);
+            }
+
+            name.Set(row, "n" + key);
+            vector.Set(row, VectorOf(key));
+            tags.Set(row, TagsOf(key));
+            Bits.Set(table.GetFilled(2), row);
+        }
+    }
+
+    /// <summary>The live rows, in rank order, are the rows of <paramref name="expected"/> as <see cref="AppendWritten"/> wrote them.</summary>
+    private static void AssertWritten(CandidateTable table, long[] expected)
+    {
+        var order = table.Rows.Order;
+        Assert.Equal(expected.Length, order.Length);
+        var score = (ScalarColumn<double>)table.TryGetSlot(1)!;
+        var feature = (ScalarColumn<float>)table.TryGetSlot(2)!;
+        var name = (StringColumn)table.TryGetSlot(3)!;
+        var vector = (ListColumn<float>)table.TryGetSlot(4)!;
+        var tags = (ListColumn<string>)table.TryGetSlot(5)!;
+        for (var rank = 0; rank < order.Length; rank++)
+        {
+            var (row, key) = (order[rank], expected[rank]);
+            Assert.Equal(key, table.Int64Ids[row]);
+            Assert.Equal((true, key * 1.5), (score.IsValid(row), score[row]));
+            Assert.Equal(key % 7 != 0, feature.IsValid(row));
+            Assert.True(key % 7 == 0 || feature[row] == key);
+            Assert.Equal((true, "n" + key), (name.IsValid(row), name.Get(row)));
+            Assert.Equal(VectorOf(key), vector.Get(row).ToArray());
+            Assert.Equal(TagsOf(key), tags.Get(row).ToArray());
+            Assert.True(Bits.Get(table.GetFilled(2), row));
+        }
+    }
+
+    private static float[] VectorOf(long key)
+    {
+        var vector = new float[8];
+        for (var i = 0; i < vector.Length; i++)
+        {
+            vector[i] = key + (i / 8f);
+        }
+
+        return vector;
+    }
+
+    private static string[] TagsOf(long key)
+    {
+        var tags = new string[(int)(key % 4)];
+        for (var i = 0; i < tags.Length; i++)
+        {
+            tags[i] = key + ":" + i;
+        }
+
+        return tags;
+    }
+
+    /// <summary>Knows which arrays are out, and fails when one comes back that is not (twice, or never rented).</summary>
+    private sealed class LedgerPool : IBufferPool
+    {
+        public HashSet<Array> Out { get; } = new(ReferenceEqualityComparer.Instance);
+
+        public T[] Rent<T>(int minimumLength)
+        {
+            var array = new T[Math.Max(1, minimumLength)];
+            Out.Add(array);
+            return array;
+        }
+
+        public void Return<T>(T[] array, bool clearArray)
+        {
+            Assert.True(Out.Remove(array), "an array came back twice, or one the pool never gave");
+            if (clearArray)
+            {
+                Array.Clear(array);
+            }
+        }
+    }
 }

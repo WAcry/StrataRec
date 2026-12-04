@@ -17,6 +17,8 @@ public abstract class ListColumn : ColumnBuffer
 {
     private protected int[] _starts;
     private protected int[] _lengths;
+    private protected int _startsLease;
+    private protected int _lengthsLease;
 
     private protected ListColumn(ColumnType type, int capacity, RequestMemory memory)
         : base(type, capacity, memory)
@@ -26,8 +28,8 @@ public abstract class ListColumn : ColumnBuffer
             throw new ArgumentException($"A list column needs a list type, got {type}.", nameof(type));
         }
 
-        _starts = memory.RentCleared<int>(capacity);
-        _lengths = memory.RentCleared<int>(capacity);
+        _starts = memory.RentCleared<int>(capacity, out _startsLease);
+        _lengths = memory.RentCleared<int>(capacity, out _lengthsLease);
     }
 
     public int LengthOf(int row) => _lengths[row];
@@ -42,20 +44,6 @@ public abstract class ListColumn : ColumnBuffer
     /// <exception cref="ArgumentException">The source stores another element type.</exception>
     /// <exception cref="IndexOutOfRangeException">A position is outside the source row's list; the row is then left as it was.</exception>
     public abstract void SetTaken(int row, ListColumn source, int sourceRow, ReadOnlySpan<int> positions);
-
-    protected override void GatherValues(ReadOnlySpan<int> rows, int newCapacity)
-    {
-        var starts = Memory.RentCleared<int>(newCapacity);
-        var lengths = Memory.RentCleared<int>(newCapacity);
-        for (var i = 0; i < rows.Length; i++)
-        {
-            starts[i] = _starts[rows[i]];
-            lengths[i] = _lengths[rows[i]];
-        }
-
-        _starts = starts;
-        _lengths = lengths;
-    }
 
     internal static ListColumn CreateList(ColumnType type, int capacity, RequestMemory memory) => type.Element switch
     {
@@ -76,6 +64,7 @@ public abstract class ListColumn : ColumnBuffer
 public sealed class ListColumn<T> : ListColumn
 {
     private T[] _arena;
+    private int _arenaLease;
     private int _arenaUsed;
 
     public ListColumn(ColumnType type, int capacity, RequestMemory memory)
@@ -86,7 +75,7 @@ public sealed class ListColumn<T> : ListColumn
             throw new ArgumentException($"{type} is not stored as {typeof(T).Name} elements.", nameof(type));
         }
 
-        _arena = memory.Rent<T>(Math.Max(16, checked(capacity * (type.IsFixedLength ? type.FixedLength : 4))));
+        _arena = memory.Rent<T>(ArenaLength(capacity), out _arenaLease);
     }
 
     public ReadOnlySpan<T> Get(int row) => _arena.AsSpan(_starts[row], _lengths[row]);
@@ -151,6 +140,36 @@ public sealed class ListColumn<T> : ListColumn
         SetValidity(row, valid);
     }
 
+    /// <summary>The elements move too, one row's after another's, into a new array for them and the rows still to come.</summary>
+    protected override void GatherValues(ReadOnlySpan<int> rows, int newCapacity)
+    {
+        var used = 0;
+        foreach (var row in rows)
+        {
+            used = checked(used + _lengths[row]);
+        }
+
+        var arena = Memory.Rent<T>(checked(used + ArenaLength(newCapacity - rows.Length)), out var arenaLease);
+        var starts = Memory.RentCleared<int>(newCapacity, out var startsLease);
+        var lengths = Memory.RentCleared<int>(newCapacity, out var lengthsLease);
+        var next = 0;
+        for (var i = 0; i < rows.Length; i++)
+        {
+            var length = _lengths[rows[i]];
+            _arena.AsSpan(_starts[rows[i]], length).CopyTo(arena.AsSpan(next));
+            starts[i] = next;
+            lengths[i] = length;
+            next += length;
+        }
+
+        Replace(ref _starts, ref _startsLease, starts, startsLease);
+        Replace(ref _lengths, ref _lengthsLease, lengths, lengthsLease);
+        Replace(ref _arena, ref _arenaLease, arena, arenaLease);
+        _arenaUsed = next;
+    }
+
+    private int ArenaLength(int rows) => Math.Max(16, checked(rows * (Type.IsFixedLength ? Type.FixedLength : 4)));
+
     private static bool Stores(StorageKind element) => element switch
     {
         StorageKind.Bool => typeof(T) == typeof(bool),
@@ -169,7 +188,7 @@ public sealed class ListColumn<T> : ListColumn
             return;
         }
 
-        var next = Memory.Rent<T>(Math.Max(_arena.Length * 2, _arenaUsed + extra));
+        var next = Memory.Rent<T>(Math.Max(_arena.Length * 2, _arenaUsed + extra), out _arenaLease);
         _arena.AsSpan(0, _arenaUsed).CopyTo(next);
         _arena = next;
     }
