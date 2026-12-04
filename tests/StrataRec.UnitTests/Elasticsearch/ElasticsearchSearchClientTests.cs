@@ -104,7 +104,7 @@ public sealed class ElasticsearchSearchClientTests
     [InlineData(200, """{"timed_out": false, "_clusters": [], "hits": {"hits": []}}""", "answered HTTP 200 with an answer that is not a search's: '_clusters' is not an object.")]
     [InlineData(200, """{"timed_out": false, "hits": []}""", "answered HTTP 200 with an answer that is not a search's: 'hits' is not an object.")]
     [InlineData(200, """{"timed_out": "true", "hits": {"hits": []}}""", "answered HTTP 200 with an answer that is not a search's: 'timed_out' is not true or false.")]
-    [InlineData(200, """{"hits": {"hits": [{"_id": "a", "_score": 1}]}} {"hits": {"hits": []}}""", "answered HTTP 200 with an answer that is not a search's")]
+    [InlineData(200, """{"timed_out": false, "hits": {"hits": [{"_id": "a", "_score": 1}]}} {"hits": {"hits": []}}""", "answered HTTP 200 with an answer that is not a search's")]
     [InlineData(200, """[{"_id": "a"}]""", "answered HTTP 200 with an answer that is not a search's: it is not a JSON object.")]
     [InlineData(200, """{"timed_out": false, "_shards": {"failed": 2, "failures": [{"shard": 0, "reason": {"type": "query_shard_exception", "reason": "no field"}}, {"shard": 1}]}, "hits": {"hits": [{"_id": "a", "_score": 1}]}}""", "2 shard(s) failed, so the hits are some shards' only: query_shard_exception: no field")]
     [InlineData(200, """{"timed_out": false, "_shards": {"failed": 1}, "hits": {"hits": [{"_id": "a", "_score": 1}]}}""", "1 shard(s) failed, so the hits are some shards' only.")]
