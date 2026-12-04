@@ -325,8 +325,45 @@ internal sealed partial class UnifiedCompilation
                         + $"or let one take the other's traffic where both are assigned: {YieldHint(a, b)}");
                 }
 
+                PlaceholderConflicts(a, b, resolves);
+                PlaceholderConflicts(b, a, resolves);
                 Interactions(a, b, writes, addedReads, resolves);
                 Interactions(b, a, writes, addedReads, resolves);
+            }
+        }
+    }
+
+    /// <summary>
+    /// '{}' changes nothing in the baseline, but merged after <paramref name="deleting"/> deletes or replaces that object,
+    /// it creates it again: which one the two arms run depends on the order of their layers.
+    /// </summary>
+    private void PlaceholderConflicts(ArmPatch deleting, ArmPatch naming, SortedSet<string>? resolves)
+    {
+        foreach (var op in deleting.Footprint)
+        {
+            if (op.Kind == PatchOpKind.Add)
+            {
+                continue;
+            }
+
+            foreach (var placeholder in naming.Placeholders)
+            {
+                if (!op.Path.IsPrefixOf(placeholder))
+                {
+                    continue;
+                }
+
+                if (resolves is not null)
+                {
+                    resolves.Add("PATCH_CONFLICT " + op.Path + (op.Path.Equals(placeholder) ? string.Empty : " / " + placeholder));
+                    continue;
+                }
+
+                _diagnostics.Error("PATCH_CONFLICT", naming.Artifact, naming.PointerPrefix + placeholder,
+                    $"Arms '{naming.Id}' and '{deleting.Id}' (layers '{_layers[naming.LayerIndex]}' and '{_layers[deleting.LayerIndex]}') can be assigned to the same request. "
+                    + $"'{naming.Id}' sets '{placeholder}' to {{}}, which changes nothing by itself, but merged after '{deleting.Id}' "
+                    + $"{(op.Kind == PatchOpKind.Delete ? "deletes" : "replaces")} '{op.Path}', it creates '{placeholder}' again, so what a request in both runs depends on the order of the layers.",
+                    $"remove the {{}}; or let one take the other's traffic where both are assigned: {YieldHint(naming, deleting)}");
             }
         }
     }
@@ -704,10 +741,10 @@ internal sealed partial class UnifiedCompilation
     }
 
     /// <summary>
-    /// Whether the release reports <c>NAME_NOT_DECLARED</c> at or above where <paramref name="d"/> points, with
-    /// <paramref name="arm"/> running: a name only another arm declares is that at its reader, and an unknown name below
-    /// it when the arm is compiled alone. Compared as found, not as attributed: the reader and a site below it can be
-    /// reported in different files.
+    /// Whether the release reports <c>NAME_NOT_DECLARED</c> at or above where <paramref name="d"/> points with only
+    /// <paramref name="arm"/> assigned, which is what compiling the arm alone sees: a name only another arm declares is
+    /// that at its reader, and an unknown name below it in that compile. Compared as found, not as attributed: the reader
+    /// and a site below it can be reported in different files.
     /// </summary>
     private bool Undeclared(ConfigDiagnostic d, ArmPatch arm)
     {
@@ -716,17 +753,11 @@ internal sealed partial class UnifiedCompilation
             return false;
         }
 
-        foreach (var (reader, arms) in _undeclared)
+        foreach (var (reader, alone) in _undeclared)
         {
-            if (d.Pointer == reader || d.Pointer.StartsWith(reader + "/", StringComparison.Ordinal))
+            if (alone == arm && (d.Pointer == reader || d.Pointer.StartsWith(reader + "/", StringComparison.Ordinal)))
             {
-                foreach (var other in arms)
-                {
-                    if (other == arm)
-                    {
-                        return true;
-                    }
-                }
+                return true;
             }
         }
 

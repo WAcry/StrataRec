@@ -97,10 +97,11 @@ public sealed record FootprintConflict(PatchOperation First, PatchOperation Seco
 
 public sealed class MergePatchAnalysis
 {
-    internal MergePatchAnalysis(IReadOnlyList<PatchOperation> footprint, IReadOnlyList<PatchDiagnostic> errors)
+    internal MergePatchAnalysis(IReadOnlyList<PatchOperation> footprint, IReadOnlyList<PatchDiagnostic> errors, IReadOnlyList<JsonPointer> placeholders)
     {
         Footprint = footprint;
         Errors = errors;
+        Placeholders = placeholders;
         var additions = new List<PatchOperation>();
         for (var i = 0; i < footprint.Count; i++)
         {
@@ -121,6 +122,13 @@ public sealed class MergePatchAnalysis
     /// validated against the schema of the collection it is added to.
     /// </summary>
     public IReadOnlyList<PatchOperation> Additions { get; }
+
+    /// <summary>
+    /// Where the patch sets an empty object on an object the base document has, sorted. Such a value changes nothing
+    /// there, but applied after another patch deletes or replaces that object (or one containing it), it creates it
+    /// again: the two patches give different results in the two orders.
+    /// </summary>
+    public IReadOnlyList<JsonPointer> Placeholders { get; }
 
     /// <summary>Strict-patch violations, sorted by path. Empty when the patch is valid.</summary>
     public IReadOnlyList<PatchDiagnostic> Errors { get; }

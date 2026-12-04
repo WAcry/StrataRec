@@ -232,32 +232,80 @@ public sealed class ExperimentRegressionTests
     }
 
     /// <summary>
-    /// '{}' changes nothing in the baseline, but merged after a deletion it creates the entry again, empty: the release
-    /// check must judge the two arms as their merge in layer order does.
+    /// '{}' changes nothing in the baseline, but merged after a deletion it creates the entry again, empty: the two arms
+    /// run one or the other by the order of their layers, so they conflict in either order.
     /// </summary>
     [Theory]
-    [InlineData("nodes", "safety_filter", "a", "b", false)]
-    [InlineData("nodes", "safety_filter", "b", "a", true)]
-    [InlineData("log_taps", "coarse_dropped", "a", "b", false)]
-    [InlineData("log_taps", "coarse_dropped", "b", "a", true)]
-    public void AnEntryOneArmDeletesAndAnotherNamesWithAnEmptyObject_IsCheckedAsTheirMerge(
-        string section, string id, string deleting, string naming, bool accepted)
+    [InlineData("nodes", "safety_filter", null, "a", "b", true)]
+    [InlineData("nodes", "safety_filter", null, "b", "a", false)]
+    [InlineData("nodes", "safety_filter", "config", "a", "b", true)]
+    [InlineData("log_taps", "coarse_dropped", null, "a", "b", true)]
+    [InlineData("log_taps", "coarse_dropped", null, "b", "a", false)]
+    [InlineData("log_taps", "coarse_dropped", "rows", "b", "a", false)]
+    public void AnEntryOneArmDeletesAndAnotherSetsToAnEmptyObject_Conflict(
+        string section, string id, string? member, string deleting, string naming, bool deletionFirst)
+    {
+        var host = HomeFeedTestHost.Load();
+        var empty = member is null ? "{}" : $$"""{ "{{member}}": {} }""";
+        var deletes = CombinationLimitTests.Treatment(deleting, $$"""{ "{{section}}": { "{{id}}": null } }""");
+        var names = CombinationLimitTests.Treatment(naming, $$"""{ "{{section}}": { "{{id}}": {{empty}} } }""");
+        var request = CombinationLimitTests.With(host.Request, [deletes, names]);
+        var placeholder = $"/{section}/{id}" + (member is null ? string.Empty : "/" + member);
+
+        var merged = PlanCompiler.CompileMerged(request, [deleting + "/t", naming + "/t"], host.Environment);
+        var unified = PlanCompiler.Compile(request, host.Environment);
+        var apart = PlanCompiler.Compile(CombinationLimitTests.With(host.Request, [deletes, names with { YieldsTo = [deleting] }]), host.Environment);
+
+        Assert.True(merged.Succeeded != deletionFirst, string.Join("\n", merged.Diagnostics));
+        var error = Assert.Single(unified.Diagnostics, d => d.IsError);
+        Assert.Equal(("PATCH_CONFLICT", "experiment:" + naming, "/arms/t" + placeholder), (error.Code, error.Artifact, error.Pointer));
+        Assert.True(apart.Succeeded, string.Join("\n", apart.Diagnostics));
+        Assert.Equal(
+            [$"PATCH_CONFLICT /{section}/{id}" + (member is null ? string.Empty : " / " + placeholder)],
+            Assert.Single(apart.Report.Yields).Resolves);
+    }
+
+    /// <summary>The same for a replacement: '{}' merged after another arm replaces the object with a string makes it an object again.</summary>
+    [Fact]
+    public void AnObjectOneArmReplacesAndAnotherSetsToAnEmptyObject_Conflict()
     {
         var host = HomeFeedTestHost.Load();
         var request = CombinationLimitTests.With(host.Request,
         [
-            CombinationLimitTests.Treatment(deleting, $$"""{ "{{section}}": { "{{id}}": null } }"""),
-            CombinationLimitTests.Treatment(naming, $$"""{ "{{section}}": { "{{id}}": {} } }"""),
+            CombinationLimitTests.Treatment("a", """{ "nodes": { "fusion": { "config": { "multipliers": "none" } } } }"""),
+            CombinationLimitTests.Treatment("b", """{ "nodes": { "fusion": { "config": { "multipliers": {} } } } }"""),
         ]);
 
-        var merged = PlanCompiler.CompileMerged(request, [deleting + "/t", naming + "/t"], host.Environment);
-        var unified = PlanCompiler.Compile(request, host.Environment);
+        var conflict = Assert.Single(PlanCompiler.Compile(request, host.Environment).Diagnostics, d => d.Code == "PATCH_CONFLICT");
 
-        Assert.True(merged.Succeeded == accepted, string.Join("\n", merged.Diagnostics));
-        Assert.True(unified.Succeeded == accepted, string.Join("\n", unified.Diagnostics));
-        foreach (var error in merged.Diagnostics.Where(d => d.IsError))
+        Assert.Equal(("experiment:b", "/arms/t/nodes/fusion/config/multipliers"), (conflict.Artifact, conflict.Pointer));
+        Assert.Contains("'a/t' replaces '/nodes/fusion/config/multipliers'", conflict.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// '{}' names a node without changing it: the node is no site of the experiment, so neither arm triggers it when the
+    /// treatment's own node is skipped.
+    /// </summary>
+    [Fact]
+    public async Task AnEmptyObjectNamingANode_MakesItNoTriggerSite()
+    {
+        var host = HomeFeedTestHost.Load();
+        var request = With(host.Request, new[]
         {
-            Assert.Contains(unified.Diagnostics, d => d.IsError && d.Code == error.Code && d.Pointer.EndsWith(error.Pointer, StringComparison.Ordinal));
+            new ExperimentPlacement(Experiment("""
+                { "experiment_id": "exp_late", "pipeline_id": "home_feed", "owner": "t", "description": "d", "expires_at": "2099-01-01",
+                  "arms": { "control": { "nodes": { "safety_filter": {} } },
+                            "t": { "nodes": { "late": { "order": 990, "op": "ExpressionFilter@1", "when": "false", "config": { "predicate": "true" } } } } } }
+                """), "late"),
+        });
+        var plan = host.Compile(request).GetPlanOrThrow();
+
+        foreach (var arm in new[] { "control", "t" })
+        {
+            var result = await new PipelineExecutor().ExecuteAsync(plan, HomeFeedTestHost.NewRequest(arms: plan.ArmsFromIds(["exp_late/" + arm])), TestContext.Current.CancellationToken);
+
+            Assert.True(result.Succeeded, result.Error);
+            Assert.DoesNotContain("exp_late", result.TriggeredExperiments);
         }
     }
 

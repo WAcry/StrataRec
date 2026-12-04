@@ -35,6 +35,8 @@ internal sealed class ArmPatch
     /// <summary>Path footprint with add-only no-ops removed.</summary>
     public List<PatchOperation> Footprint { get; } = new();
 
+    public List<JsonPointer> Placeholders { get; } = new();
+
     public List<ParamOverride> ParamOverrides { get; } = new();
 
     /// <summary>Add-only additions by section name (<c>columns</c>, <c>features</c>, …) then entry name.</summary>
@@ -42,7 +44,7 @@ internal sealed class ArmPatch
 
     public List<string> ExtraParamLeaves { get; } = new();
 
-    /// <summary>Nodes the patch names under <c>/nodes/&lt;id&gt;</c>, changed or not (they get variants).</summary>
+    /// <summary>Nodes with a footprint path under <c>/nodes/&lt;id&gt;</c> (they get variants).</summary>
     public SortedSet<string> TouchedNodes { get; } = new(StringComparer.Ordinal);
 
     public HashSet<string> AddedNodes { get; } = new(StringComparer.Ordinal);
@@ -203,21 +205,8 @@ internal static class ArmAnalyzer
             }
         }
 
-        // '{}' changes nothing in the baseline, yet merged after another arm's deletion it creates the entry again.
-        Named(arm.Patch["nodes"], arm.TouchedNodes);
-        Named(arm.Patch["log_taps"], arm.TouchedTaps);
+        arm.Placeholders.AddRange(analysis.Placeholders);
         AnalyzeParams(arm, view, paramOps, diagnostics);
-    }
-
-    private static void Named(JsonNode? section, SortedSet<string> touched)
-    {
-        if (section is JsonObject entries)
-        {
-            foreach (var (id, _) in entries)
-            {
-                touched.Add(id);
-            }
-        }
     }
 
     /// <summary>Sections compiled once into the shared plan schema; experiments may only add to them.</summary>

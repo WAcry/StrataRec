@@ -37,6 +37,26 @@ public sealed class CombinationLimitTests
         Assert.NotNull(error.Hint);
     }
 
+    /// <summary>'{}' changes nothing: eleven layers whose control arms name safety_filter with it add none of its 2^11 combinations.</summary>
+    [Fact]
+    public void ControlArmsNamingANodeWithAnEmptyObject_AddNoCombinationsOfIt()
+    {
+        var host = HomeFeedTestHost.Load();
+        var placements = new List<ExperimentPlacement>();
+        for (var i = 0; i < 11; i++)
+        {
+            placements.Add(new ExperimentPlacement(Experiment("f" + i, new JsonObject
+            {
+                ["control"] = JsonNode.Parse("""{ "nodes": { "safety_filter": {} } }"""),
+                ["t"] = JsonNode.Parse($$"""{ "nodes": { "filter{{i}}": { "order": {{1000 + (i * 10)}}, "op": "ExpressionFilter@1", "config": { "predicate": "true" } } } }"""),
+            }), "layer_f" + i));
+        }
+
+        var compilation = PlanCompiler.Compile(With(host.Request, placements), host.Environment);
+
+        Assert.True(compilation.Succeeded, string.Join("\n", compilation.Diagnostics));
+    }
+
     [Fact]
     public void PastTheLimit_ANullableColumnsSecondProducer_ThatOnlyThreeArmsTogetherCreate_IsFound()
     {

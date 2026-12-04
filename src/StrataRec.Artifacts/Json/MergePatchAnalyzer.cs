@@ -24,7 +24,10 @@ namespace StrataRec.Artifacts.Json;
 ///     A non-object value for an existing key, or an object for an existing non-object, is a
 ///     <see cref="PatchOpKind.Replace"/> of the whole subtree.
 ///   </item>
-///   <item>An object for an existing object recurses member by member, down to the leaves.</item>
+///   <item>
+///     An object for an existing object recurses member by member, down to the leaves. An empty one changes nothing and
+///     is listed in <see cref="MergePatchAnalysis.Placeholders"/>.
+///   </item>
 /// </list>
 /// <para>
 /// Paths in the result are relative to the base document. Policy checks (which roots are patchable or add-only, owners)
@@ -158,6 +161,7 @@ public static class MergePatchAnalyzer
         private readonly JsonNode? _baseRoot;
         private readonly List<PatchOperation> _operations = new();
         private readonly List<PatchDiagnostic> _errors = new();
+        private readonly List<JsonPointer> _placeholders = new();
 
         public Analyzer(JsonNode? baseRoot) => _baseRoot = baseRoot;
 
@@ -179,6 +183,11 @@ public static class MergePatchAnalyzer
 
             if (exists && patchValue is JsonObject patchObject && baseValue is JsonObject baseObject)
             {
+                if (patchObject.Count == 0)
+                {
+                    _placeholders.Add(path);
+                }
+
                 RuntimeHelpers.EnsureSufficientExecutionStack();
                 foreach (var member in patchObject)
                 {
@@ -200,7 +209,8 @@ public static class MergePatchAnalyzer
             // so an unstable sort is still deterministic.
             _operations.Sort(static (x, y) => x.Path.CompareTo(y.Path));
             _errors.Sort(static (x, y) => x.Path.CompareTo(y.Path));
-            return new MergePatchAnalysis(_operations.AsReadOnly(), _errors.AsReadOnly());
+            _placeholders.Sort(static (x, y) => x.CompareTo(y));
+            return new MergePatchAnalysis(_operations.AsReadOnly(), _errors.AsReadOnly(), _placeholders.AsReadOnly());
         }
 
         private void ReportNullsInNewValue(JsonNode? value, JsonPointer path)

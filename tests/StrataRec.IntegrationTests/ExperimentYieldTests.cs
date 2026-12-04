@@ -357,6 +357,18 @@ public sealed class ExperimentYieldDeclarationTests
         Assert.Empty(Assert.Single(unused.Report.Yields).Resolves);
     }
 
+    /// <summary>'{}' changes nothing: two arms that both name safety_filter with it change nothing in common.</summary>
+    [Fact]
+    public void AYieldBetweenArmsThatOnlyNameOneNodeWithAnEmptyObject_IsUnused()
+    {
+        var unused = Compile(
+            Yields(CombinationLimitTests.Treatment("a", """{ "params": { "final_top_k": 5 }, "nodes": { "safety_filter": {} } }"""), "b"),
+            CombinationLimitTests.Treatment("b", """{ "params": { "quality_weight": 0.7 }, "nodes": { "safety_filter": {} } }"""));
+
+        Assert.True(unused.Succeeded, string.Join("\n", unused.Diagnostics));
+        Assert.Equal("YIELD_UNUSED", Assert.Single(unused.Diagnostics).Code);
+    }
+
     /// <summary>
     /// a moves coarse_score after the filter b adds to read score.coarse: each arm alone compiles and neither conflicts
     /// nor interacts with the other, but the two together do not compile.

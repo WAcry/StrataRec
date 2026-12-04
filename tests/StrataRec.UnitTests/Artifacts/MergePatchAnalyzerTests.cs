@@ -197,12 +197,13 @@ public class MergePatchAnalyzerTests
     }
 
     [Fact]
-    public void EmptyObjectOnExistingObject_HasNoFootprint()
+    public void EmptyObjectOnExistingObject_HasNoFootprint_AndIsAPlaceholder()
     {
-        var analysis = Analyze("""{"nodes": {"fusion": {}}, "params": {}}""");
+        var analysis = Analyze("""{"nodes": {"fusion": {}, "safety_filter": {"config": {}}}, "params": {}}""");
 
         Assert.True(analysis.IsValid);
         Assert.Empty(analysis.Footprint);
+        Assert.Equal(["/nodes/fusion", "/nodes/safety_filter/config", "/params"], analysis.Placeholders.Select(p => p.ToString()));
     }
 
     [Fact]

@@ -340,6 +340,40 @@ public sealed class DeclarationTests
             (error.Code, error.Artifact, error.Pointer));
     }
 
+    /// <summary>
+    /// b deletes the writer of probe.x and g's fallback; a makes g read probe.y instead and drops the fallback. Alone, b
+    /// leaves g's fallback and probe.x undeclared, and with a, probe.y: three mistakes in two definitions of g, each
+    /// reported.
+    /// </summary>
+    [Fact]
+    public void TheMistakesOfTwoDefinitionsOfOneReader_AreEachReported()
+    {
+        var host = HomeFeedTestHost.Load();
+        var nodes = host.Request.Pipeline.Nodes;
+        nodes["w"] = new NodeSpec
+        {
+            Order = 1200, Op = "GroupAggregate@1",
+            Config = new JsonObject { ["outputs"] = new JsonObject { ["probe.x"] = new JsonObject { ["fn"] = "count" }, ["probe.y"] = new JsonObject { ["fn"] = "count" } } },
+        };
+        nodes["f"] = new NodeSpec { Op = "ExpressionFilter@1", Role = "fallback", Config = new JsonObject { ["predicate"] = "true" } };
+        nodes["g"] = new NodeSpec
+        {
+            Order = 1201, Op = "ExpressionFilter@1", OnFailure = "fallback", Fallback = "f", Config = new JsonObject { ["predicate"] = "true || col.probe.x > 0" },
+        };
+        var request = With(host.Request,
+        [
+            Treatment("a", """{ "nodes": { "g": { "config": { "predicate": "true || col.probe.y > 0" }, "on_failure": null, "fallback": null } } }"""),
+            Treatment("b", """{ "nodes": { "w": null, "f": null } }"""),
+        ], validateArmsIndependently: true);
+
+        var errors = PlanCompiler.Compile(request, host.Environment).Diagnostics.Where(d => d.IsError).ToList();
+
+        Assert.Equal(3, errors.Count);
+        Assert.Contains(errors, d => d.Code == "FALLBACK_UNKNOWN");
+        Assert.Contains(errors, d => d.Code == "EXPR_UNKNOWN_NAME" && d.Message.Contains("'col.probe.x'", StringComparison.Ordinal));
+        Assert.Contains(errors, d => d.Code == "NAME_NOT_DECLARED" && d.Message.Contains("'col.probe.y'", StringComparison.Ordinal));
+    }
+
     /// <summary>Compiling each arm alone finds the same mistake, as an unknown name; it is reported once.</summary>
     [Theory]
     [InlineData(false)]

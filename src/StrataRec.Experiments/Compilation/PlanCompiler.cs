@@ -435,8 +435,8 @@ internal sealed partial class UnifiedCompilation
     /// <summary>Per pair of experiments (lower index first) that never run together because one yields: what that resolves.</summary>
     private readonly SortedDictionary<(int, int), SortedSet<string>> _yieldResolves = new();
 
-    /// <summary>Each <c>NAME_NOT_DECLARED</c> as found, before it is attributed: its reader and the arms it ran with.</summary>
-    private readonly List<(string Reader, IReadOnlyList<ArmPatch> Arms)> _undeclared = new();
+    /// <summary>Each <c>NAME_NOT_DECLARED</c> found with one arm assigned, before it is attributed: its reader and the arm.</summary>
+    private readonly List<(string Reader, ArmPatch Arm)> _undeclared = new();
     private readonly List<ArmPatch> _arms = new();
     private readonly SortedDictionary<string, NodeVariants> _variants = new(StringComparer.Ordinal);
     private readonly SortedDictionary<string, TapVariants> _taps = new(StringComparer.Ordinal);
@@ -1615,9 +1615,9 @@ internal sealed partial class UnifiedCompilation
     /// </summary>
     private void Report(ConfigDiagnostic d, IReadOnlyList<ArmPatch> arms)
     {
-        if (d.Code == "NAME_NOT_DECLARED")
+        if (d.Code == "NAME_NOT_DECLARED" && arms.Count == 1)
         {
-            _undeclared.Add((d.Pointer, arms));
+            _undeclared.Add((d.Pointer, arms[0]));
         }
 
         var (key, final) = Attribute(d, arms);
