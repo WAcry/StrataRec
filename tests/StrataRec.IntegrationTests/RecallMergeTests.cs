@@ -79,6 +79,22 @@ public sealed class RecallMergeTests
         }
     }
 
+    [Theory]
+    [InlineData("int64", "\"s11\"", "c: answered the string id 's11', but the pipeline's entity_key_type is int64")]
+    [InlineData("string", "11", "c: answered the int64 id 11, but the pipeline's entity_key_type is string")]
+    public async Task ASourceThatAnswersIdsOfTheOtherKeyType_Fails_AndTheOthersAreMerged(string keyType, string id, string error)
+    {
+        var plan = Compile(keyType, sources: Sources.Replace("{ \"id\": K11,", "{ \"id\": " + id + ",", StringComparison.Ordinal));
+
+        var result = await Run(plan);
+
+        Assert.True(result.Succeeded, result.Error);
+        var recall = Assert.Single(result.Outcomes, n => n.NodeId == "recall");
+        Assert.Equal(NodeOutcomeKind.Degraded, recall.Kind);
+        Assert.StartsWith("recall sources failed: " + error, recall.Detail, StringComparison.Ordinal);
+        Assert.Equal(["b", "b", "b", "a"], result.Items.Select(item => item.Columns["primary"].AsString()));
+    }
+
     [Fact]
     public async Task SourceRanks_GiveAReciprocalRankFusion()
     {
@@ -135,14 +151,16 @@ public sealed class RecallMergeTests
         RequestId = "r", Inputs = new RequestInputs(), Deadline = TimeSpan.FromSeconds(5),
     }, TestContext.Current.CancellationToken);
 
-    private static Pipeline.Planning.ExecutionPlan Compile(string keyType, string config = "", string columns = "", string outputs = "", string nodes = "")
+    private static Pipeline.Planning.ExecutionPlan Compile(
+        string keyType, string config = "", string columns = "", string outputs = "", string nodes = "", string sources = Sources)
     {
-        var compilation = TryCompile(keyType, config, columns, outputs, nodes);
+        var compilation = TryCompile(keyType, config, columns, outputs, nodes, sources);
         Assert.True(compilation.Succeeded, string.Join("\n", compilation.Diagnostics));
         return compilation.Plan!;
     }
 
-    private static PlanCompilation TryCompile(string keyType, string config = "", string columns = "", string outputs = "", string nodes = "")
+    private static PlanCompilation TryCompile(
+        string keyType, string config = "", string columns = "", string outputs = "", string nodes = "", string sources = Sources)
     {
         var root = Directory.CreateTempSubdirectory("stratarec-recall-merge-").FullName;
         foreach (var dir in new[] { "catalog", "bindings", "pipelines" })
@@ -150,7 +168,6 @@ public sealed class RecallMergeTests
             Directory.CreateDirectory(Path.Combine(root, dir));
         }
 
-        var sources = Sources;
         foreach (var id in new[] { 11, 9, 7, 5, 3 })
         {
             sources = sources.Replace("K" + id, keyType == "int64" ? id.ToString() : $"\"s{id}\"", StringComparison.Ordinal);

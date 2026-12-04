@@ -8,6 +8,7 @@ using StrataRec.Core.Types;
 using StrataRec.Core.Values;
 using StrataRec.Expressions;
 using StrataRec.Features.Runtime;
+using StrataRec.Pipeline.Execution;
 using StrataRec.Core.Services;
 
 namespace StrataRec.Pipeline.Operators.Standard;
@@ -481,6 +482,11 @@ public sealed class MultiSourceRecallFactory : IOperatorFactory
                     (failed ??= new List<string>()).Add($"{sources[i].Name}: {status.Error}");
                     buffers[i] = null;
                 }
+                else if (OtherKeyType(buffers[i]!.Keys, context.Table.KeyType) is { } wrong)
+                {
+                    (failed ??= new List<string>()).Add($"{sources[i].Name}: {wrong}");
+                    buffers[i] = null;
+                }
             }
 
             if (cutOff is not null)
@@ -537,6 +543,21 @@ public sealed class MultiSourceRecallFactory : IOperatorFactory
                 Options = new ServiceCallOptions(Seed: context.Seed),
             };
             return context.CallAsync(source.Service, call, response);
+        }
+
+        private static string? OtherKeyType(ReadOnlySpan<EntityKey> keys, EntityKeyType keyType)
+        {
+            var strings = keyType == EntityKeyType.String;
+            foreach (var key in keys)
+            {
+                if (key.IsString != strings)
+                {
+                    var id = key.IsString ? $"the string id '{key}'" : $"the int64 id {key}";
+                    return $"answered {id}, but the pipeline's entity_key_type is {ExplainTargets.Name(keyType)}: answer ids of that type, or change entity_key_type";
+                }
+            }
+
+            return null;
         }
 
         private static string? First(string?[] reasons)
@@ -597,7 +618,7 @@ public sealed class MultiSourceRecallFactory : IOperatorFactory
                     for (var r = 0; r < sinkKeys.Length; r++)
                     {
                         var key = sinkKeys[r];
-                        if (key.IsString != stringKeys || table.ContainsKey(key))
+                        if (table.ContainsKey(key))
                         {
                             continue;
                         }
@@ -702,7 +723,6 @@ public sealed class MultiSourceRecallFactory : IOperatorFactory
         private static void WriteSourceColumns(OperatorContext context, SourceEntry source, ServiceResponse sink, EntityKeyIndex index, int first)
         {
             var table = context.Table;
-            var stringKeys = table.KeyType == EntityKeyType.String;
             var rankColumn = source.Rank is { } r ? context.Output(r) : null;
             var scoreColumn = source.Score is { } c ? context.Output(c) : null;
             var answered = rankColumn ?? scoreColumn!;
@@ -711,11 +731,6 @@ public sealed class MultiSourceRecallFactory : IOperatorFactory
             for (var i = 0; i < keys.Length; i++)
             {
                 var key = keys[i];
-                if (key.IsString != stringKeys)
-                {
-                    continue;
-                }
-
                 if (!index.TryGetValue(key, out var at))
                 {
                     if (table.ContainsKey(key))
