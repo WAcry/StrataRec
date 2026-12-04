@@ -17,16 +17,18 @@ internal sealed class KafkaUpdateSource : IFeatureUpdateSource
     private readonly IFeatureUpdateSource? _snapshot;
     private readonly Func<IFeatureTableWriter, IKafkaMessageDecoder> _decoder;
     private readonly TimeSpan _checkpointEvery;
+    private readonly TimeSpan _partitionsEvery;
 
     public KafkaUpdateSource(
         string topic, Func<CancellationToken, ValueTask<IKafkaReader>> open, IFeatureUpdateSource? snapshot,
-        Func<IFeatureTableWriter, IKafkaMessageDecoder> decoder, TimeSpan checkpointEvery)
+        Func<IFeatureTableWriter, IKafkaMessageDecoder> decoder, TimeSpan checkpointEvery, TimeSpan partitionsEvery)
     {
         _topic = topic;
         _open = open;
         _snapshot = snapshot;
         _decoder = decoder;
         _checkpointEvery = checkpointEvery;
+        _partitionsEvery = partitionsEvery;
     }
 
     public string SourceType => KafkaUpdateSourceFactory.TypeName;
@@ -35,41 +37,58 @@ internal sealed class KafkaUpdateSource : IFeatureUpdateSource
     {
         ArgumentNullException.ThrowIfNull(from);
         ArgumentNullException.ThrowIfNull(writer);
-        using var reader = await _open(cancellationToken).ConfigureAwait(false);
-        int partitions;
+        var decoder = _decoder(writer);
+        var position = from;
         try
         {
-            partitions = reader.Partitions(_topic, MetadataTimeout);
+            while (true)
+            {
+                // A consumer per assignment: one still reports an earlier assignment's errors after it is assigned again.
+                using var reader = await _open(cancellationToken).ConfigureAwait(false);
+                var partitions = Partitions(reader);
+                var reloading = position.IsEmpty;
+                if (reloading)
+                {
+                    position = _snapshot is null ? Begin(writer) : await LoadSnapshotAsync(_snapshot, writer, cancellationToken).ConfigureAwait(false);
+                }
+
+                var start = position;
+                var pass = await Task.Factory.StartNew(
+                        () => Consume(reader, partitions, start, reloading, writer, decoder, cancellationToken),
+                        cancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default)
+                    .ConfigureAwait(false);
+                if (pass.Resume is { } resume)
+                {
+                    position = resume;
+                    continue;
+                }
+
+                // An offset the topic no longer has: what the table missed is only in a newer snapshot.
+                if (_snapshot is null || pass.InReload)
+                {
+                    throw Gone(pass.Gone, pass.InReload);
+                }
+
+                position = UpdatePosition.Empty;
+            }
+        }
+        catch
+        {
+            writer.AbortReload(); // the table keeps its last complete load
+            throw;
+        }
+    }
+
+    private int Partitions(IKafkaReader reader)
+    {
+        try
+        {
+            return reader.Partitions(_topic, MetadataTimeout);
         }
         catch (KafkaException ex) when (ex.Error.Code == ErrorCode.UnknownTopicOrPart)
         {
             throw new FeatureUpdateException("topic " + _topic, string.Empty, "The topic does not exist.",
                 "create the topic, or correct 'topic' in the binding", ex);
-        }
-
-        var decoder = _decoder(writer);
-        var position = from;
-        while (true)
-        {
-            var reloading = position.IsEmpty;
-            if (reloading)
-            {
-                position = _snapshot is null ? Begin(writer) : await LoadSnapshotAsync(_snapshot, writer, cancellationToken).ConfigureAwait(false);
-            }
-
-            var start = position;
-            var (gone, inReload) = await Task.Factory.StartNew(
-                    () => Consume(reader, partitions, start, reloading, writer, decoder, cancellationToken),
-                    cancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default)
-                .ConfigureAwait(false);
-
-            // An offset the topic no longer has: what the table missed is only in a newer snapshot.
-            if (_snapshot is null || inReload)
-            {
-                throw Gone(gone, inReload);
-            }
-
-            position = UpdatePosition.Empty;
         }
     }
 
@@ -92,47 +111,77 @@ internal sealed class KafkaUpdateSource : IFeatureUpdateSource
             throw new InvalidOperationException($"{snapshot.SourceType} returned without loading a snapshot.");
         }
 
-        await stop.CancelAsync().ConfigureAwait(false); // a snapshot source that reloads would load again
         try
         {
-            await run.ConfigureAwait(false);
+            await stop.CancelAsync().ConfigureAwait(false); // a snapshot source that reloads would load again
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        finally
         {
+            try
+            {
+                await run.ConfigureAwait(false); // it writes to the table until it ends
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+            }
         }
 
         return await held.Completed.ConfigureAwait(false);
     }
 
-    /// <summary>Reads the topic until cancelled; returns the partition and offset the topic no longer has, and whether
-    /// the reload was still open then.</summary>
-    private (TopicPartitionOffset At, bool InReload) Consume(
+    /// <summary>
+    /// Reads the topic until cancelled, an offset it no longer has, or new partitions; from <paramref name="start"/>, in
+    /// which a partition it does not mention is read from its first offset.
+    /// </summary>
+    private Pass Consume(
         IKafkaReader reader, int partitions, UpdatePosition start, bool reloading, IFeatureTableWriter writer, IKafkaMessageDecoder decoder,
         CancellationToken cancellationToken)
     {
         var next = new long[partitions];
-        for (var p = 0; p < partitions; p++)
+        Array.Fill(next, -1);
+        foreach (var (p, offset) in start.Offsets)
         {
-            next[p] = start.OffsetOf(p);
+            if (p < partitions)
+            {
+                next[p] = offset;
+            }
+            else if (reloading)
+            {
+                throw NotOfTheTopic(p, string.Create(CultureInfo.InvariantCulture, $"The snapshot covers partition {p}, but the topic has {partitions}."));
+            }
         }
 
-        reader.Assign(_topic, next);
         var behind = 0;
         var end = new long[reloading ? partitions : 0];
         for (var p = 0; p < end.Length; p++)
         {
-            end[p] = reader.HighWatermark(_topic, p, MetadataTimeout);
-            behind += next[p] < end[p] ? 1 : 0;
+            cancellationToken.ThrowIfCancellationRequested();
+            var (low, high) = reader.Watermarks(_topic, p, MetadataTimeout);
+            if (next[p] > high)
+            {
+                throw NotOfTheTopic(p, string.Create(CultureInfo.InvariantCulture, $"The snapshot covers the partition up to offset {next[p]}, but the topic ends at {high}."));
+            }
+
+            if (next[p] < 0 && low >= high)
+            {
+                next[p] = high; // nothing to read
+            }
+
+            end[p] = high;
+            behind += next[p] < high ? 1 : 0;
         }
 
+        reader.Assign(_topic, next);
         if (reloading && behind == 0)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             writer.CompleteReload(Position(next));
             reloading = false;
         }
 
         KeyValuePair<string, object?>[] tags = [new(StrataRecTags.Source, writer.Schema.Source), new(StrataRecTags.Entity, writer.Schema.Entity)];
         var checkpointed = Stopwatch.GetTimestamp();
+        var looked = checkpointed;
         var moved = false;
         while (true)
         {
@@ -142,15 +191,10 @@ internal sealed class KafkaUpdateSource : IFeatureUpdateSource
             {
                 message = reader.Consume(Poll);
             }
-            catch (ConsumeException ex) when (ex.Error.Code == ErrorCode.Local_AutoOffsetReset)
+            catch (ConsumeException ex) when (ex.Error.Code == ErrorCode.Local_AutoOffsetReset
+                && ex.ConsumerRecord?.TopicPartitionOffset is { } at && at.Partition.Value >= 0 && at.Partition.Value < partitions)
             {
-                // The consumer may still report the offsets of an earlier assignment: only where a partition is now counts.
-                if (ex.ConsumerRecord?.TopicPartitionOffset is { } at && at.Partition.Value is var p && p >= 0 && p < partitions && at.Offset.Value == next[p])
-                {
-                    return (at, reloading);
-                }
-
-                continue;
+                return new Pass(at, reloading, null);
             }
 
             if (message is not null)
@@ -170,6 +214,7 @@ internal sealed class KafkaUpdateSource : IFeatureUpdateSource
                     moved = true;
                     if (reloading && was < end[p] && after >= end[p] && --behind == 0)
                     {
+                        cancellationToken.ThrowIfCancellationRequested();
                         writer.CompleteReload(Position(next));
                         reloading = false;
                         moved = false;
@@ -184,6 +229,27 @@ internal sealed class KafkaUpdateSource : IFeatureUpdateSource
                 moved = false;
                 checkpointed = Stopwatch.GetTimestamp();
             }
+
+            if (!reloading && Stopwatch.GetElapsedTime(looked) >= _partitionsEvery)
+            {
+                looked = Stopwatch.GetTimestamp();
+                if (MorePartitions(reader, partitions))
+                {
+                    return new Pass(default!, false, Position(next));
+                }
+            }
+        }
+    }
+
+    private bool MorePartitions(IKafkaReader reader, int partitions)
+    {
+        try
+        {
+            return reader.Partitions(_topic, MetadataTimeout) > partitions;
+        }
+        catch (KafkaException)
+        {
+            return false; // looked for again later
         }
     }
 
@@ -208,16 +274,24 @@ internal sealed class KafkaUpdateSource : IFeatureUpdateSource
         }
     }
 
+    /// <summary>A partition read from its first offset that has had nothing yet is not mentioned: it is at its start.</summary>
     private static UpdatePosition Position(long[] next)
     {
-        var offsets = new PartitionOffset[next.Length];
+        var offsets = new List<PartitionOffset>(next.Length);
         for (var p = 0; p < next.Length; p++)
         {
-            offsets[p] = new PartitionOffset(p, next[p]);
+            if (next[p] >= 0)
+            {
+                offsets.Add(new PartitionOffset(p, next[p]));
+            }
         }
 
         return new UpdatePosition(offsets);
     }
+
+    private FeatureUpdateException NotOfTheTopic(int partition, string reason) =>
+        new(string.Create(CultureInfo.InvariantCulture, $"topic {_topic} partition {partition}"), string.Empty,
+            reason + " It is no snapshot of this topic (or the topic was made again).", "publish a snapshot of this topic, or correct 'snapshot' in the binding");
 
     private FeatureUpdateException Gone(TopicPartitionOffset at, bool reloading)
     {
@@ -231,6 +305,11 @@ internal sealed class KafkaUpdateSource : IFeatureUpdateSource
                 $"The topic no longer has offset {offset}, where the table is: the updates after it are gone.",
                 "add a snapshot to the binding, which the source then loads again; or keep the topic's messages longer (a compacted topic keeps every key's latest)");
     }
+
+    /// <param name="Gone">Where the topic no longer has an offset the source was to read.</param>
+    /// <param name="InReload">Whether the reload was still open then.</param>
+    /// <param name="Resume">Where to read on, with a consumer of every partition the topic now has.</param>
+    private readonly record struct Pass(TopicPartitionOffset Gone, bool InReload, UpdatePosition? Resume);
 
     /// <summary>Passes a snapshot source's writes to the table's writer, but holds its reload open, for the topic.</summary>
     private sealed class HeldReload(IFeatureTableWriter inner) : IFeatureTableWriter

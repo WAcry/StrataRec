@@ -54,10 +54,9 @@ public sealed class KafkaLogSinkTests
     }
 
     [Fact]
-    public async Task ASchemaRecordThatWasNotWritten_IsWrittenAgainBeforeTheNextBatch()
+    public async Task ABatchIsSentOnceItsSchemasRecordIsWritten_WhichAFailedWriteWritesAgain()
     {
         using var sink = Sink();
-        var schema = LogPipelineTests.TestSchema;
         var batch = Batch("req-1");
         _producer.Fail = (message, _) => IsSchema(message) ? ErrorCode.Local_MsgTimedOut : null;
 
@@ -65,24 +64,54 @@ public sealed class KafkaLogSinkTests
         _producer.Fail = (_, _) => null;
         await sink.WriteAsync([batch], Ct);
 
-        Assert.Equal([true, false, true, false], _producer.Attempted.Select(IsSchema));
-        Assert.Equal([false, true, false], _producer.Sent.Select(IsSchema)); // written twice: a durable write that failed is written again
+        Assert.Equal([true, true, false], _producer.Attempted.Select(IsSchema));
+        Assert.Equal([true, false], _producer.Sent.Select(IsSchema));
+    }
+
+    [Fact]
+    public async Task ASchemaTooLargeForTheTopic_RejectsTheBatchesOfIt_AndTheOthersAreWritten()
+    {
+        using var sink = Sink();
+        var other = LogPipelineTests.TestSchema with { Id = "other" };
+        var batches = new[] { Batch("req-1"), Batch("req-2", other) };
+        _producer.Fail = (message, _) => IsSchema(message) && Encoding.UTF8.GetString(message.Value).Contains("\"other\"", StringComparison.Ordinal) ? ErrorCode.MsgSizeTooLarge : null;
+
+        var rejected = await Assert.ThrowsAsync<LogBatchRejectedException>(async () => await sink.WriteAsync(batches, Ct));
+
+        Assert.Same(batches[1], Assert.Single(rejected.Batches));
+        Assert.Equal(["req-1"], _producer.Sent.Where(m => !IsSchema(m)).Select(m => Encoding.UTF8.GetString(m.Message.Key)));
+    }
+
+    [Fact]
+    public async Task WritesAtOnce_ShareTheWriteOfASchemasRecord()
+    {
+        using var sink = Sink();
+        _producer.Hold = true;
+
+        var first = sink.WriteAsync([Batch("req-1")], Ct).AsTask();
+        var second = sink.WriteAsync([Batch("req-1")], Ct).AsTask();
+        _producer.Release();
+        await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        Assert.Equal([true, false, false], _producer.Sent.Select(IsSchema));
     }
 
     [Theory]
-    [InlineData("", "Topic")]
-    [InlineData("logs", "bootstrap.servers")]
-    public void OptionsWithoutATopicOrBrokers_AreRefused(string topic, string named)
+    [InlineData("", null, "Topic")]
+    [InlineData("logs", null, "bootstrap.servers")]
+    [InlineData("logs", "acks", "acks")]
+    [InlineData("logs", "enable.idempotence", "enable.idempotence")]
+    [InlineData("logs", "batch.num.messages", "batch.num.messages")]
+    [InlineData("logs", "dotnet.producer.enable.delivery.reports", "dotnet.producer.enable.delivery.reports")]
+    public void OptionsWithoutATopicOrBrokers_OrSettingWhatTheSinkSets_AreRefused(string topic, string? property, string named)
     {
         var options = new KafkaLogSinkOptions { Topic = topic };
-        if (topic.Length > 0)
-        {
-            options.Properties["acks"] = "all";
-        }
-        else
+        if (topic.Length == 0 || property is not null)
         {
             options.Properties["bootstrap.servers"] = "kafka:9092";
         }
+
+        options.Properties[property ?? "linger.ms"] = "1";
 
         var error = Assert.ThrowsAny<ArgumentException>(() => new KafkaLogSink(options, _ => _producer));
 
@@ -97,22 +126,26 @@ public sealed class KafkaLogSinkTests
         await sink.WriteAsync([Batch("r")], Ct);
         await sink.WriteAsync([Batch("s")], Ct);
         sink.Dispose();
-        Sink().Dispose();
+        var unused = Sink();
+        unused.Dispose();
 
-        Assert.Contains(new KeyValuePair<string, string>("enable.idempotence", "true"), Assert.Single(_producer.Configurations));
-        Assert.Contains(new KeyValuePair<string, string>("bootstrap.servers", "kafka:9092"), _producer.Configurations[0]);
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await unused.WriteAsync([Batch("t")], Ct));
+        var configuration = Assert.Single(_producer.Configurations);
+        Assert.Contains(new KeyValuePair<string, string>("enable.idempotence", "true"), configuration);
+        Assert.Contains(new KeyValuePair<string, string>("batch.num.messages", "1"), configuration); // a batch too large is too large alone
+        Assert.Contains(new KeyValuePair<string, string>("bootstrap.servers", "kafka:9092"), configuration);
         Assert.Equal((1, 1), (_producer.PartitionReads, _producer.Disposed));
     }
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    private static LogBatch Batch(string requestId) => new()
+    private static LogBatch Batch(string requestId, LogSchema? schema = null) => new()
     {
         TapId = "served",
         RequestId = requestId,
         PipelineId = "feed",
         ManifestId = "sha256:test",
-        Schema = LogPipelineTests.TestSchema,
+        Schema = schema ?? LogPipelineTests.TestSchema,
         TimeMs = 1_767_225_600_000,
         Delivery = LogDelivery.Durable,
         RequestProbability = 1,
@@ -152,6 +185,26 @@ public sealed class KafkaLogSinkTests
 
         public Func<Message<byte[], byte[]>, TopicPartition, ErrorCode?> Fail { get; set; } = (_, _) => null;
 
+        /// <summary>Deliveries wait for <see cref="Release"/>.</summary>
+        public bool Hold { get; set; }
+
+        private List<(TaskCompletionSource<DeliveryResult<byte[], byte[]>> Delivery, DeliveryResult<byte[], byte[]> Result)> Held { get; } = new();
+
+        public void Release()
+        {
+            lock (Held)
+            {
+                Hold = false;
+                foreach (var (delivery, result) in Held)
+                {
+                    Sent.Add((result.TopicPartition, result.Message));
+                    delivery.SetResult(result);
+                }
+
+                Held.Clear();
+            }
+        }
+
         public int PartitionReads { get; private set; }
 
         public int Disposed { get; private set; }
@@ -164,15 +217,26 @@ public sealed class KafkaLogSinkTests
 
         public Task<DeliveryResult<byte[], byte[]>> ProduceAsync(TopicPartition partition, Message<byte[], byte[]> message, CancellationToken cancellationToken)
         {
-            Attempted.Add((partition, message));
-            if (Fail(message, partition) is { } code)
+            lock (Held)
             {
-                return Task.FromException<DeliveryResult<byte[], byte[]>>(
-                    new ProduceException<byte[], byte[]>(new Error(code), new DeliveryResult<byte[], byte[]> { TopicPartitionOffset = new TopicPartitionOffset(partition, Offset.Unset), Message = message }));
-            }
+                Attempted.Add((partition, message));
+                if (Fail(message, partition) is { } code)
+                {
+                    return Task.FromException<DeliveryResult<byte[], byte[]>>(
+                        new ProduceException<byte[], byte[]>(new Error(code), new DeliveryResult<byte[], byte[]> { TopicPartitionOffset = new TopicPartitionOffset(partition, Offset.Unset), Message = message }));
+                }
 
-            Sent.Add((partition, message));
-            return Task.FromResult(new DeliveryResult<byte[], byte[]> { TopicPartitionOffset = new TopicPartitionOffset(partition, Sent.Count), Message = message });
+                var result = new DeliveryResult<byte[], byte[]> { TopicPartitionOffset = new TopicPartitionOffset(partition, Attempted.Count), Message = message };
+                if (Hold)
+                {
+                    var delivery = new TaskCompletionSource<DeliveryResult<byte[], byte[]>>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    Held.Add((delivery, result));
+                    return delivery.Task;
+                }
+
+                Sent.Add((partition, message));
+                return Task.FromResult(result);
+            }
         }
 
         public void Dispose() => Disposed++;

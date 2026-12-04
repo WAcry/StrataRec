@@ -17,22 +17,26 @@ public sealed class KafkaLogSinkOptions
     /// <summary>
     /// The producer's librdkafka configuration, passed as written, with at least <c>bootstrap.servers</c>. The sink sets
     /// <c>enable.idempotence</c> (so <c>acks</c> is <c>all</c>): a batch is written once it is acknowledged by every
-    /// in-sync replica, and a partition's messages stay in the order they were written.
+    /// in-sync replica, and a partition's messages stay in the order they were written; and <c>batch.num.messages</c>
+    /// to 1, so a batch the topic refuses as too large is too large alone. It refuses those, and the .NET client's
+    /// <c>dotnet.producer.…</c> options.
     /// </summary>
     public Dictionary<string, string> Properties { get; } = new(StringComparer.Ordinal);
 }
 
 /// <summary>
 /// Writes log batches to a Kafka topic, one message per batch in the JSON encoding of <see cref="LogBatchJson"/>, keyed
-/// by the request id; a request's batches go to one partition. Before the first batch of a schema in a partition, the
-/// partition gets the schema's record (<see cref="LogBatchJson.WriteSchema"/>), as <see cref="JsonLinesLogSink"/>
-/// writes it before the first in its file.
+/// by the request id; a request's batches go to one partition while the topic's partitions stay as many. Before the
+/// first batch of a schema in a partition, the partition gets the schema's record (<see cref="LogBatchJson.WriteSchema"/>),
+/// as <see cref="JsonLinesLogSink"/> writes it before the first in its file: a batch is sent once its schema's record
+/// is acknowledged.
 /// </summary>
 /// <remarks>
 /// A write returns once its batches are acknowledged. A batch larger than the topic takes is rejected
 /// (<see cref="LogBatchRejectedException"/>) once the others are written; any other failure fails the write, so durable
 /// batches are written again: a reader may see a batch twice, and tells them apart by producer and sequence number.
-/// Partitions added to the topic are used within five minutes.
+/// Partitions added to the topic are used within five minutes. Dispose the sink after its last write: it waits up to
+/// ten seconds for what is queued.
 /// </remarks>
 public sealed class KafkaLogSink : ILogSink, IDisposable
 {
@@ -42,9 +46,10 @@ public sealed class KafkaLogSink : ILogSink, IDisposable
     private readonly string _topic;
     private readonly Lazy<IKafkaWriter> _writer;
     private readonly object _gate = new();
-    private readonly HashSet<(string Schema, int Partition)> _schemas = new();
+    private readonly Dictionary<(string Schema, int Partition), Task> _schemas = new();
     private int _partitions;
     private long _partitionsRead;
+    private bool _disposed;
 
     public KafkaLogSink(KafkaLogSinkOptions options)
         : this(options, static configuration => new ConfluentWriter(configuration))
@@ -64,64 +69,80 @@ public sealed class KafkaLogSink : ILogSink, IDisposable
             throw new ArgumentException("Properties has no 'bootstrap.servers': add the brokers to start from.", nameof(options));
         }
 
+        foreach (var name in options.Properties.Keys)
+        {
+            if (name is "enable.idempotence" or "acks" or "batch.num.messages" || name.StartsWith("dotnet.producer.", StringComparison.Ordinal))
+            {
+                throw new ArgumentException($"Properties sets '{name}', which the sink sets itself: drop it.", nameof(options));
+            }
+        }
+
         _topic = options.Topic;
-        var configuration = new List<KeyValuePair<string, string>>(options.Properties) { new("enable.idempotence", "true") };
+        var configuration = new List<KeyValuePair<string, string>>(options.Properties) { new("enable.idempotence", "true"), new("batch.num.messages", "1") };
         _writer = new Lazy<IKafkaWriter>(() => writer(configuration), LazyThreadSafetyMode.ExecutionAndPublication);
     }
 
     public async ValueTask WriteAsync(IReadOnlyList<LogBatch> batches, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(batches);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
         var writer = _writer.Value;
         var partitions = Partitions(writer);
-        var sends = new List<(Task<DeliveryResult<byte[], byte[]>> Delivery, LogBatch? Batch, string? Schema, int Partition)>(batches.Count);
         List<LogBatch>? rejected = null;
         Exception? reason = null;
-        lock (_gate) // a schema's record goes to a partition ahead of the batches after it
+        var messages = new List<(LogBatch Batch, TopicPartition Partition, Message<byte[], byte[]> Message, Task Schema)>(batches.Count);
+        for (var i = 0; i < batches.Count; i++)
         {
-            for (var i = 0; i < batches.Count; i++)
+            var batch = batches[i];
+            byte[] value;
+            try
             {
-                var batch = batches[i];
-                byte[] value;
-                try
-                {
-                    value = Utf8(json => LogBatchJson.Write(json, batch));
-                }
-                catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or FormatException)
-                {
-                    (rejected ??= new()).Add(batch);
-                    reason ??= ex;
-                    continue;
-                }
-
-                var key = Encoding.UTF8.GetBytes(batch.RequestId);
-                var partition = new TopicPartition(_topic, (int)(XxHash3.HashToUInt64(key) % (ulong)partitions));
-                var schema = batch.Schema.Id;
-                if (!_schemas.Contains((schema, partition.Partition.Value)) && !Sending(sends, schema, partition.Partition.Value))
-                {
-                    var record = Utf8(json => LogBatchJson.WriteSchema(json, batch.Schema));
-                    sends.Add((writer.ProduceAsync(partition, new Message<byte[], byte[]> { Key = key, Value = record }, cancellationToken), null, schema, partition.Partition.Value));
-                }
-
-                sends.Add((writer.ProduceAsync(partition, new Message<byte[], byte[]> { Key = key, Value = value }, cancellationToken), batch, null, 0));
+                value = Utf8(json => LogBatchJson.Write(json, batch));
             }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or FormatException)
+            {
+                (rejected ??= new()).Add(batch);
+                reason ??= ex;
+                continue;
+            }
+
+            var key = Encoding.UTF8.GetBytes(batch.RequestId);
+            var partition = new TopicPartition(_topic, (int)(XxHash3.HashToUInt64(key) % (ulong)partitions));
+            messages.Add((batch, partition, new Message<byte[], byte[]> { Key = key, Value = value }, Schema(writer, batch, partition, key)));
         }
 
         Exception? failure = null;
-        foreach (var (delivery, batch, schema, partition) in sends)
+        var sends = new List<(LogBatch Batch, Task<DeliveryResult<byte[], byte[]>> Delivery)>(messages.Count);
+        foreach (var (batch, partition, message, schema) in messages)
+        {
+            try
+            {
+                await schema.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (ProduceException<byte[], byte[]> ex) when (ex.Error.Code == ErrorCode.MsgSizeTooLarge)
+            {
+                (rejected ??= new()).Add(batch);
+                reason ??= ex;
+                continue;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                failure ??= ex;
+            }
+
+            if (failure is null)
+            {
+                sends.Add((batch, writer.ProduceAsync(partition, message, cancellationToken)));
+            }
+        }
+
+        foreach (var (batch, delivery) in sends)
         {
             try
             {
                 await delivery.ConfigureAwait(false);
-                if (schema is not null)
-                {
-                    lock (_gate)
-                    {
-                        _schemas.Add((schema, partition));
-                    }
-                }
             }
-            catch (ProduceException<byte[], byte[]> ex) when (batch is not null && ex.Error.Code == ErrorCode.MsgSizeTooLarge)
+            catch (ProduceException<byte[], byte[]> ex) when (ex.Error.Code == ErrorCode.MsgSizeTooLarge)
             {
                 (rejected ??= new()).Add(batch);
                 reason ??= ex;
@@ -145,9 +166,34 @@ public sealed class KafkaLogSink : ILogSink, IDisposable
 
     public void Dispose()
     {
+        Volatile.Write(ref _disposed, true);
         if (_writer.IsValueCreated)
         {
             _writer.Value.Dispose();
+        }
+    }
+
+    /// <summary>The write of the batch's schema record to the partition, one for every write that needs it; written
+    /// again after it failed.</summary>
+    private Task Schema(IKafkaWriter writer, LogBatch batch, TopicPartition partition, byte[] key)
+    {
+        var at = (batch.Schema.Id, partition.Partition.Value);
+        lock (_gate)
+        {
+            if (_schemas.TryGetValue(at, out var write) && !write.IsFaulted && !write.IsCanceled)
+            {
+                if (write.IsCompletedSuccessfully && write != Task.CompletedTask)
+                {
+                    _schemas[at] = Task.CompletedTask; // the delivery result holds the record
+                }
+
+                return write;
+            }
+
+            var record = Utf8(json => LogBatchJson.WriteSchema(json, batch.Schema));
+            write = writer.ProduceAsync(partition, new Message<byte[], byte[]> { Key = key, Value = record }, CancellationToken.None);
+            _schemas[at] = write;
+            return write;
         }
     }
 
@@ -169,19 +215,6 @@ public sealed class KafkaLogSink : ILogSink, IDisposable
         }
 
         return partitions;
-    }
-
-    private static bool Sending(List<(Task<DeliveryResult<byte[], byte[]>>, LogBatch?, string? Schema, int Partition)> sends, string schema, int partition)
-    {
-        foreach (var send in sends)
-        {
-            if (send.Schema == schema && send.Partition == partition)
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     private static byte[] Utf8(Action<Utf8JsonWriter> write)

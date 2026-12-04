@@ -108,6 +108,9 @@ public class SnapshotFilesUpdateSourceTests
         { "{\"key\": 1, \"version\": 1} {}", "", "one JSON object" },
         { "{\"key\": 1, \"version\": 1, \"fields\": {\"i64\": 1,}}", "", "one JSON object" },
         { "{\"key\": 1, \"version\": 1", "", "one JSON object" },
+        { "{\"key\": 1, \"version\": 1, \"fields\": {\"s\": \"\\ud800\"}}", "", "UTF-8" },
+        { "{\"key\": 1, \"version\": 1, \"fields\": {\"ls\": [\"a\", \"\\udc00x\"]}}", "", "UTF-8" },
+        { "{\"key\": 1, \"\\ud800\": 1, \"version\": 1}", "", "UTF-8" },
     };
 
     [Theory]

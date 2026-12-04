@@ -30,7 +30,7 @@ public sealed class KafkaUpdateSourceTests : IDisposable
 
         Assert.Equal(Position(2, 1), table.Position);
         Assert.Equal((1.0, 2.0, 3.0), (Score(table, 1), Score(table, 2), Score(table, 3)));
-        Assert.Equal([[0L, 0L]], _topic.Assigned);
+        Assert.Equal([[-1L, -1L]], _topic.Assigned); // each from its first offset
         var configuration = Assert.Single(_topic.Configurations);
         Assert.Equal(
             ["auto.offset.reset=error", "bootstrap.servers=kafka:9092", "enable.auto.commit=false", "enable.auto.offset.store=false",
@@ -78,7 +78,9 @@ public sealed class KafkaUpdateSourceTests : IDisposable
     [Fact]
     public async Task AMessageTheTableCannotTake_IsDroppedAtItsPlace_AndTheTopicIsReadOn()
     {
-        _topic.Append(0, Encoding.UTF8.GetBytes("""{"key": 1, "version": 1, "fields": {"f64": "high"}}"""), null, Record(2, 1, 2.0));
+        _topic.Append(0,
+            Encoding.UTF8.GetBytes("""{"key": 1, "version": 1, "fields": {"f64": "high"}}"""), null,
+            Encoding.UTF8.GetBytes("""{"key": 1, "version": 1, "\ud800": 1}"""), [], Record(2, 1, 2.0));
         var table = Table();
         var dropped = new List<FeatureUpdateException>();
         table.Dropped = (reason, _) => dropped.Add(reason);
@@ -86,11 +88,13 @@ public sealed class KafkaUpdateSourceTests : IDisposable
         await using var run = Run(Source(), table);
         await table.WhenLoaded.WaitAsync(Wait, Ct);
 
-        var drop = Assert.Single(dropped);
-        Assert.Equal(("topic items partition 0 offset 0", "/fields/f64"), (drop.Location, drop.Pointer));
+        Assert.Equal(
+            [("topic items partition 0 offset 0", "/fields/f64"), ("topic items partition 0 offset 2", ""), ("topic items partition 0 offset 3", "")],
+            dropped.Select(d => (d.Location, d.Pointer)));
+        Assert.Contains("UTF-8", dropped[1].Reason, StringComparison.Ordinal);
         Assert.Null(Score(table, 1));
         Assert.Equal(2.0, Score(table, 2));
-        Assert.Equal(Position(3, 0), table.Position);
+        Assert.Equal(Position(5, 0), table.Position);
     }
 
     [Fact]
@@ -120,22 +124,67 @@ public sealed class KafkaUpdateSourceTests : IDisposable
         _topic.Append(0, Record(1, 1, 1.0), Record(1, 2, 2.0));
         _topic.Remove(0, before: 2);
 
+        var table = Table();
+
         var failure = await Assert.ThrowsAsync<FeatureUpdateException>(() =>
-            Source(snapshot ? Snapshotted() : null).RunAsync(snapshot ? UpdatePosition.Empty : Position(1, 0), Table().Writer, Ct));
+            Source(snapshot ? Snapshotted() : null).RunAsync(snapshot ? UpdatePosition.Empty : Position(1, 0), table.Writer, Ct));
 
         Assert.StartsWith(error, failure.Message, StringComparison.Ordinal);
+        Assert.False(table.Writer.IsReloading, "the source ends the reload it began");
+    }
+
+    [Theory]
+    [InlineData("""{"0": 9}""", 0, "topic items partition 0: The snapshot covers the partition up to offset 9, but the topic ends at 4. It is no snapshot of this topic")]
+    [InlineData("""{"7": 1}""", 0, "topic items partition 7: The snapshot covers partition 7, but the topic has 2. It is no snapshot of this topic")]
+    [InlineData("""{"0": 0}""", 3, "topic items partition 0: The snapshot covers the topic up to offset 0, which the topic no longer has")]
+    public async Task ASnapshotTheTopicCannotBeReadOnFrom_FailsTheSource_AndIsNotServed(string position, long removed, string error)
+    {
+        Snapshot(position, Record(1, 1, 1.0));
+        _topic.Append(0, Record(1, 2, 2.0), Record(1, 3, 3.0), Record(1, 4, 4.0), Record(1, 5, 5.0));
+        _topic.Remove(0, before: removed);
+        var table = Table();
+
+        var failure = await Assert.ThrowsAsync<FeatureUpdateException>(() => Source(Snapshotted()).RunAsync(UpdatePosition.Empty, table.Writer, Ct).WaitAsync(Wait, Ct));
+
+        Assert.StartsWith(error, failure.Message, StringComparison.Ordinal);
+        Assert.False(table.Writer.IsReloading);
+        Assert.Equal(0, table.Completions);
     }
 
     [Fact]
-    public async Task AnOffsetTheTopicDropsWhileItLoads_WithoutASnapshot_FailsTheSource()
+    public async Task PartitionsAddedToTheTopic_AreReadFromTheirStart_WhileTheTableIsServed()
     {
-        _topic.Append(0, Record(1, 1, 1.0), Record(1, 2, 2.0), Record(1, 3, 3.0));
+        _topic.Append(0, Record(1, 1, 1.0));
+        var table = Table();
+
+        await using var run = Run(Source(), table);
+        await table.WhenLoaded.WaitAsync(Wait, Ct);
+        _topic.AddPartition();
+        Assert.True(SpinWait.SpinUntil(() => _topic.Assignments == 2, Wait));
+        await _topic.AppendAndWaitAsync(2, Record(3, 1, 3.0));
+
+        Assert.Equal(3.0, Score(table, 3));
+        Assert.Equal([1L, 0L, -1L], _topic.Assigned[^1]);
+    }
+
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 2)] // the consumer reads on past the transaction's control record, which it does not hand over
+    public async Task AnOffsetTheTopicDropsWhileItLoads_WithoutASnapshot_FailsTheSource(bool control, long gone)
+    {
+        _topic.Append(0, Record(1, 1, 1.0));
+        if (control)
+        {
+            _topic.AppendControl(0);
+        }
+
+        _topic.Append(0, Record(1, 2, 2.0), Record(1, 3, 3.0), Record(1, 4, 4.0));
         var decoders = new Dictionary<string, Func<IFeatureTableWriter, IKafkaMessageDecoder>> { ["retention"] = _ => new Retention(_topic) };
         var source = Source(decoders: decoders, settings: """{ "topic": "items", "decoder": "retention", "properties": { "bootstrap.servers": "kafka:9092" } }""");
 
-        var failure = await Assert.ThrowsAsync<FeatureUpdateException>(() => source.RunAsync(UpdatePosition.Empty, Table().Writer, Ct));
+        var failure = await Assert.ThrowsAsync<FeatureUpdateException>(() => source.RunAsync(UpdatePosition.Empty, Table().Writer, Ct).WaitAsync(Wait, Ct));
 
-        Assert.StartsWith("topic items partition 0: The topic no longer has offset 1, where the table is", failure.Message, StringComparison.Ordinal);
+        Assert.StartsWith($"topic items partition 0: The topic no longer has offset {gone}, where the table is", failure.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -212,6 +261,8 @@ public sealed class KafkaUpdateSourceTests : IDisposable
     [InlineData("""{ "topic": "items", "properties": { "bootstrap.servers": "k:9092", "auto.offset.reset": "earliest" } }""", "/properties/auto.offset.reset", "set by kafka@1")]
     [InlineData("""{ "topic": "items", "properties": { "bootstrap.servers": "k:9092", "sasl.password": "hunter2" } }""", "/properties/sasl.password", "secret://")]
     [InlineData("""{ "topic": "items", "properties": { "bootstrap.servers": "k:9092", "ssl.key.pem": "-----BEGIN hunter2" } }""", "/properties/ssl.key.pem", "secret://")]
+    [InlineData("""{ "topic": "items", "properties": { "bootstrap.servers": "k:9092", "sasl.oauthbearer.assertion.private.key.pem": "hunter2" } }""", "/properties/sasl.oauthbearer.assertion.private.key.pem", "secret://")]
+    [InlineData("""{ "topic": "items", "properties": { "bootstrap.servers": "k:9092", "sasl.oauthbearer.assertion.private.key.passphrase": "hunter2" } }""", "/properties/sasl.oauthbearer.assertion.private.key.passphrase", "secret://")]
     [InlineData("""{ "topic": "items", "properties": { "bootstrap.servers": "k:9092" }, "snapshot": { "uri": "x" } }""", "/snapshot/source", "snapshot_files@1")]
     [InlineData("""{ "topic": "items", "properties": { "bootstrap.servers": "k:9092" }, "snapshot": { "source": "kafka@1" } }""", "/snapshot/source", "no snapshot source")]
     [InlineData("""{ "topic": "items", "properties": { "bootstrap.servers": "k:9092" }, "snapshot": { "source": 1 } }""", "/snapshot/source", "snapshot_files@1")]
@@ -257,7 +308,7 @@ public sealed class KafkaUpdateSourceTests : IDisposable
         Factory(decoders).Create(Context(settings ?? $$"""{ "topic": "items", "properties": { "bootstrap.servers": "kafka:9092" }{{snapshot}} }"""));
 
     private KafkaUpdateSourceFactory Factory(IReadOnlyDictionary<string, Func<IFeatureTableWriter, IKafkaMessageDecoder>>? decoders = null) =>
-        new(new BindingRegistry().Add(new SnapshotFilesUpdateSourceFactory()).Add(new VaultSnapshots()), decoders, _topic.Open, TimeSpan.Zero);
+        new(new BindingRegistry().Add(new SnapshotFilesUpdateSourceFactory()).Add(new VaultSnapshots()), decoders, _topic.Open, TimeSpan.Zero, TimeSpan.Zero);
 
     private static BindingContext Context(string json)
     {
@@ -300,7 +351,7 @@ public sealed class KafkaUpdateSourceTests : IDisposable
 
     private sealed class Retention(FakeTopic topic) : IKafkaMessageDecoder
     {
-        public void Write(ConsumeResult<byte[]?, byte[]?> message) => topic.Remove(message.Partition.Value, before: 3);
+        public void Write(ConsumeResult<byte[]?, byte[]?> message) => topic.Remove(message.Partition.Value, before: 4);
     }
 
     /// <summary>A snapshot source whose settings hold a credential.</summary>
@@ -324,20 +375,33 @@ public sealed class KafkaUpdateSourceTests : IDisposable
     }
 
     /// <summary>
-    /// A topic's partitions in memory, read as librdkafka reads them: a partition's end once each time it is reached, and
-    /// an offset before the partition's first (<see cref="Remove"/>) as an offset reset.
+    /// A topic's partitions in memory, read as librdkafka reads them: a partition's end once each time it is reached; an
+    /// offset before the partition's first (<see cref="Remove"/>) as an offset reset; a transaction's control record
+    /// (<see cref="AppendControl"/>) never handed over, the consumer's position moving past it.
     /// </summary>
     private sealed class FakeTopic(int partitions) : IKafkaReader
     {
         private readonly object _gate = new();
-        private readonly List<byte[]?>[] _messages = Enumerable.Range(0, partitions).Select(_ => new List<byte[]?>()).ToArray();
-        private readonly long[] _first = new long[partitions];
         private readonly Queue<ConsumeException> _errors = new(); // as librdkafka's: an assignment does not clear them
+        private readonly HashSet<(int, long)> _control = new();
+        private List<byte[]?>[] _messages = Enumerable.Range(0, partitions).Select(_ => new List<byte[]?>()).ToArray();
+        private long[] _first = new long[partitions];
         private long[] _next = new long[partitions];
         private bool[] _atEnd = new bool[partitions];
         private TaskCompletionSource _idle = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public List<long[]> Assigned { get; } = new();
+
+        public int Assignments
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return Assigned.Count;
+                }
+            }
+        }
 
         public List<IReadOnlyList<KeyValuePair<string, string>>> Configurations { get; } = new();
 
@@ -346,10 +410,15 @@ public sealed class KafkaUpdateSourceTests : IDisposable
         /// <summary>How long before it is read each message was written.</summary>
         public TimeSpan Age { get; set; }
 
+        /// <summary>A new consumer: none of the errors of the one before.</summary>
         public IKafkaReader Open(IReadOnlyList<KeyValuePair<string, string>> configuration)
         {
-            Configurations.Add(configuration);
-            return this;
+            lock (_gate)
+            {
+                Configurations.Add(configuration);
+                _errors.Clear();
+                return this;
+            }
         }
 
         public void Append(int partition, params byte[]?[] values)
@@ -359,6 +428,24 @@ public sealed class KafkaUpdateSourceTests : IDisposable
                 _messages[partition].AddRange(values);
                 _idle = new(TaskCreationOptions.RunContinuationsAsynchronously);
                 Monitor.PulseAll(_gate);
+            }
+        }
+
+        public void AppendControl(int partition)
+        {
+            lock (_gate)
+            {
+                _control.Add((partition, _messages[partition].Count));
+                _messages[partition].Add(null);
+            }
+        }
+
+        public void AddPartition()
+        {
+            lock (_gate)
+            {
+                _messages = [.. _messages, new List<byte[]?>()];
+                _first = [.. _first, 0];
             }
         }
 
@@ -385,14 +472,19 @@ public sealed class KafkaUpdateSourceTests : IDisposable
             return WhenIdleAsync();
         }
 
-        public int Partitions(string topic, TimeSpan timeout) =>
-            Missing ? throw new KafkaException(new Error(ErrorCode.UnknownTopicOrPart)) : _messages.Length;
-
-        public long HighWatermark(string topic, int partition, TimeSpan timeout)
+        public int Partitions(string topic, TimeSpan timeout)
         {
             lock (_gate)
             {
-                return _messages[partition].Count;
+                return Missing ? throw new KafkaException(new Error(ErrorCode.UnknownTopicOrPart)) : _messages.Length;
+            }
+        }
+
+        public (long Low, long High) Watermarks(string topic, int partition, TimeSpan timeout)
+        {
+            lock (_gate)
+            {
+                return (Math.Min(_first[partition], _messages[partition].Count), _messages[partition].Count);
             }
         }
 
@@ -403,6 +495,13 @@ public sealed class KafkaUpdateSourceTests : IDisposable
                 Assigned.Add(from.ToArray());
                 _next = from.ToArray();
                 _atEnd = new bool[_next.Length];
+                for (var p = 0; p < _next.Length; p++)
+                {
+                    if (_next[p] < 0)
+                    {
+                        _next[p] = _first[p];
+                    }
+                }
             }
         }
 
@@ -412,7 +511,7 @@ public sealed class KafkaUpdateSourceTests : IDisposable
             {
                 for (var p = 0; p < _next.Length; p++)
                 {
-                    if (_next[p] > 0 && _next[p] < _first[p])
+                    if (_next[p] >= 0 && _next[p] < _first[p])
                     {
                         _errors.Enqueue(new ConsumeException(
                             new ConsumeResult<byte[], byte[]> { Topic = "items", Partition = new Partition(p), Offset = new Offset(_next[p]) },
@@ -433,15 +532,20 @@ public sealed class KafkaUpdateSourceTests : IDisposable
                         continue;
                     }
 
-                    if (_next[p] == 0 && _first[p] > 0)
-                    {
-                        _next[p] = _first[p]; // the beginning
-                    }
-
                     if (_next[p] < _messages[p].Count)
                     {
                         var offset = _next[p]++;
+                        while (_control.Contains((p, _next[p])))
+                        {
+                            _next[p]++;
+                        }
+
                         _atEnd[p] = false;
+                        if (_control.Contains((p, offset)))
+                        {
+                            continue;
+                        }
+
                         return new ConsumeResult<byte[]?, byte[]?>
                         {
                             Topic = "items",

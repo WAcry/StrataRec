@@ -254,7 +254,8 @@ public sealed class LocalFeatureTable
     internal void CountDropped(FeatureUpdateException reason)
     {
         StrataRecMetrics.LocalUpdatesDropped.Add(1, _tags);
-        Dropped?.Invoke(reason, ++_dropped);
+        var dropped = ++_dropped;
+        Dropped?.Invoke(reason, dropped);
     }
 
     internal void CountLoad(TimeSpan duration) => StrataRecMetrics.LocalLoadDuration.Record(duration.TotalSeconds, _tags);

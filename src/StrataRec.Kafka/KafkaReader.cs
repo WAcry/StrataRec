@@ -10,9 +10,10 @@ internal interface IKafkaReader : IDisposable
     /// cluster did not answer.</exception>
     int Partitions(string topic, TimeSpan timeout);
 
-    long HighWatermark(string topic, int partition, TimeSpan timeout);
+    /// <summary>The partition's first offset and the offset after its last message the consumer may read.</summary>
+    (long Low, long High) Watermarks(string topic, int partition, TimeSpan timeout);
 
-    /// <summary>Reads each partition from its offset in <paramref name="from"/>; 0 is the partition's start.</summary>
+    /// <summary>Reads each partition from its offset in <paramref name="from"/>; a negative one is the partition's first.</summary>
     void Assign(string topic, ReadOnlySpan<long> from);
 
     /// <summary>The next message or end of a partition (<see cref="ConsumeResult{TKey, TValue}.IsPartitionEOF"/>); null
@@ -45,15 +46,18 @@ internal sealed class ConfluentReader : IKafkaReader
         return found.Partitions.Count;
     }
 
-    public long HighWatermark(string topic, int partition, TimeSpan timeout) =>
-        _consumer.QueryWatermarkOffsets(new TopicPartition(topic, partition), timeout).High.Value;
+    public (long Low, long High) Watermarks(string topic, int partition, TimeSpan timeout)
+    {
+        var offsets = _consumer.QueryWatermarkOffsets(new TopicPartition(topic, partition), timeout);
+        return (offsets.Low.Value, offsets.High.Value);
+    }
 
     public void Assign(string topic, ReadOnlySpan<long> from)
     {
         var assignment = new List<TopicPartitionOffset>(from.Length);
         for (var p = 0; p < from.Length; p++)
         {
-            assignment.Add(new TopicPartitionOffset(topic, p, from[p] == 0 ? Offset.Beginning : new Offset(from[p])));
+            assignment.Add(new TopicPartitionOffset(topic, p, from[p] < 0 ? Offset.Beginning : new Offset(from[p])));
         }
 
         _consumer.Assign(assignment);

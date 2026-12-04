@@ -9,6 +9,21 @@ namespace StrataRec.UnitTests.Features.Local;
 
 public class LocalTableWriterTests
 {
+    [Fact]
+    public void ADropIsCounted_WhetherOrNotAnyoneListens_AndDiscardsTheOpenUpdate()
+    {
+        var table = Table();
+        var counts = new List<long>();
+        table.Writer.Begin(1L, 1).SetInt64(table.Schema.FieldIndex("i64"), 7);
+
+        table.Writer.Drop(new FeatureUpdateException("m1", "", "bad"));
+        table.Dropped = (_, dropped) => counts.Add(dropped);
+        table.Writer.Drop(new FeatureUpdateException("m2", "", "bad"));
+
+        Assert.Equal([2L], counts);
+        Assert.Equal(0, table.Pin().RecordCount);
+    }
+
     // The pending buffer starts at 256 bytes: 64 int32 items or 32 int64 items fill it exactly.
     [Theory]
     [InlineData(64)]

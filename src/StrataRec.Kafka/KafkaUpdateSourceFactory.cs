@@ -15,8 +15,8 @@ public sealed class KafkaUpdateSettings
     /// <summary>
     /// The consumer's librdkafka configuration, passed as written, with at least <c>bootstrap.servers</c>. A value
     /// written <c>secret://name</c> is the secret's value, resolved from the host's secret store when the source starts;
-    /// a credential (a property whose name has <c>password</c> or <c>secret</c> in it, <c>ssl.key.pem</c>,
-    /// <c>sasl.oauthbearer.config</c>) takes only such a reference. The source sets <c>enable.auto.commit</c>,
+    /// a credential (a property whose name has <c>password</c>, <c>secret</c> or <c>passphrase</c> in it, or ends in
+    /// <c>key.pem</c>; <c>sasl.oauthbearer.config</c>) takes only such a reference. The source sets <c>enable.auto.commit</c>,
     /// <c>enable.auto.offset.store</c>, <c>enable.partition.eof</c> and <c>auto.offset.reset</c> itself; it joins no
     /// consumer group and commits nothing.
     /// </summary>
@@ -25,15 +25,16 @@ public sealed class KafkaUpdateSettings
     /// <summary>
     /// The binding of the snapshot that loads the table first, e.g. <c>{ "source": "s3_snapshot@1", "uri": "s3://…" }</c>:
     /// the topic is then read from the position the snapshot covers. It is loaded once (its <c>reload</c> is not used),
-    /// and again when the topic no longer has where the table is. Without it, the topic is read from its start, which
-    /// suits a compacted topic: it keeps every key's latest update.
+    /// and again when the topic no longer has where the table is. Without it, the topic is read from its start: enough
+    /// for a compacted topic whose message key is the table's key and whose every message holds the key's whole record,
+    /// since compaction keeps only each key's latest message.
     /// </summary>
     public Dictionary<string, JsonElement>? Snapshot { get; init; }
 
     /// <summary>
     /// How messages are read: <c>json</c> (the default), a message value in the JSON form of a <c>snapshot_files@1</c>
-    /// line, a message without a value being skipped; or the name of a decoder the host registered
-    /// (<see cref="KafkaRegistration.AddKafka"/>).
+    /// line, a delete written <c>"deleted": true</c> and a message without a value (a tombstone) skipped; or the name of a
+    /// decoder the host registered (<see cref="KafkaRegistration.AddKafka"/>).
     /// </summary>
     public string? Decoder { get; init; }
 }
@@ -65,24 +66,26 @@ public sealed class KafkaUpdateSourceFactory : BindingFactory<IFeatureUpdateSour
     private readonly IReadOnlyDictionary<string, Func<IFeatureTableWriter, IKafkaMessageDecoder>> _decoders;
     private readonly Func<IReadOnlyList<KeyValuePair<string, string>>, IKafkaReader> _reader;
     private readonly TimeSpan _checkpointEvery;
+    private readonly TimeSpan _partitionsEvery;
 
     /// <param name="snapshots">The update sources a binding's <c>snapshot</c> may name: those of the registry when the
     /// binding is created.</param>
     /// <param name="decoders">The decoders a binding's <c>decoder</c> may name, besides <c>json</c>.</param>
     public KafkaUpdateSourceFactory(BindingRegistry snapshots, IReadOnlyDictionary<string, Func<IFeatureTableWriter, IKafkaMessageDecoder>>? decoders = null)
-        : this(snapshots, decoders, static configuration => new ConfluentReader(configuration), TimeSpan.FromSeconds(1))
+        : this(snapshots, decoders, static configuration => new ConfluentReader(configuration), TimeSpan.FromSeconds(1), TimeSpan.FromMinutes(5))
     {
     }
 
     internal KafkaUpdateSourceFactory(
         BindingRegistry snapshots, IReadOnlyDictionary<string, Func<IFeatureTableWriter, IKafkaMessageDecoder>>? decoders,
-        Func<IReadOnlyList<KeyValuePair<string, string>>, IKafkaReader> reader, TimeSpan checkpointEvery)
+        Func<IReadOnlyList<KeyValuePair<string, string>>, IKafkaReader> reader, TimeSpan checkpointEvery, TimeSpan partitionsEvery)
     {
         ArgumentNullException.ThrowIfNull(snapshots);
         _snapshots = snapshots;
         _decoders = decoders ?? new Dictionary<string, Func<IFeatureTableWriter, IKafkaMessageDecoder>>();
         _reader = reader;
         _checkpointEvery = checkpointEvery;
+        _partitionsEvery = partitionsEvery;
     }
 
     public override string Type => TypeName;
@@ -120,7 +123,7 @@ public sealed class KafkaUpdateSourceFactory : BindingFactory<IFeatureUpdateSour
             return reader(configuration);
         }
 
-        return new KafkaUpdateSource(settings.Topic, Open, snapshot, decoder, _checkpointEvery);
+        return new KafkaUpdateSource(settings.Topic, Open, snapshot, decoder, _checkpointEvery, _partitionsEvery);
     }
 
     private static List<(string Name, string? Value, SecretReference? Secret)> Properties(Dictionary<string, string> given, BindingContext context)
@@ -166,7 +169,8 @@ public sealed class KafkaUpdateSourceFactory : BindingFactory<IFeatureUpdateSour
     }
 
     private static bool IsCredential(string name) =>
-        name.Contains("password", StringComparison.Ordinal) || name.Contains("secret", StringComparison.Ordinal) || name is "ssl.key.pem" or "sasl.oauthbearer.config";
+        name.Contains("password", StringComparison.Ordinal) || name.Contains("secret", StringComparison.Ordinal) || name.Contains("passphrase", StringComparison.Ordinal)
+        || name.EndsWith("key.pem", StringComparison.Ordinal) || name == "sasl.oauthbearer.config";
 
     private IFeatureUpdateSource Snapshot(Dictionary<string, JsonElement> binding, BindingContext context)
     {
@@ -202,7 +206,7 @@ public sealed class KafkaUpdateSourceFactory : BindingFactory<IFeatureUpdateSour
 
         public void Write(ConsumeResult<byte[]?, byte[]?> message)
         {
-            if (message.Message.Value is { Length: > 0 } value)
+            if (message.Message.Value is { } value)
             {
                 _records.Write(value);
             }

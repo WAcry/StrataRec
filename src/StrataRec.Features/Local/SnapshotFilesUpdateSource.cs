@@ -559,6 +559,36 @@ internal sealed class JsonLinesSnapshotReader : IDisposable
             throw Error(string.Empty, $"Invalid JSON at byte {ex.BytePositionInLine?.ToString(CultureInfo.InvariantCulture) ?? "?"}: {ex.Message}",
                 "a record is one JSON object: {\"key\": …, \"version\": …, \"fields\": {…}}");
         }
+        catch (InvalidOperationException) when (NotText(record))
+        {
+            throw Error(string.Empty, "A string or a member name is not UTF-8 text: it has an invalid byte sequence, or escapes half of a surrogate pair.",
+                "write the record's text in UTF-8");
+        }
+    }
+
+    /// <summary>Whether a string or member name of the record cannot be decoded, as the reader then throws.</summary>
+    private static bool NotText(ReadOnlySpan<byte> record)
+    {
+        var reader = new Utf8JsonReader(record, Strict);
+        try
+        {
+            while (reader.Read())
+            {
+                if (reader.TokenType is JsonTokenType.String or JsonTokenType.PropertyName)
+                {
+                    reader.GetString();
+                }
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            return true;
+        }
+        catch (JsonException)
+        {
+        }
+
+        return false;
     }
 
     private void Record(ReadOnlySpan<byte> line)
