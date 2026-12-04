@@ -97,7 +97,7 @@ public sealed class S3FactAttribute : FactAttribute
 /// <summary>
 /// The S3 of the live S3 tests: <c>STRATAREC_S3</c>, an <c>s3://bucket/prefix</c> the tests write under with the client
 /// the AWS SDK configures from the environment (<c>AWS_ENDPOINT_URL_S3</c>, credentials, region). Each test writes under
-/// a location of its own, and what the tests wrote is deleted at the end. No container is started: MinIO no longer
+/// a location of its own, and every version of what the tests wrote is deleted at the end. No container is started: MinIO no longer
 /// publishes an image, so a run names the store, AWS's or a local one.
 /// </summary>
 public sealed class S3Bucket : IAsyncLifetime
@@ -125,24 +125,35 @@ public sealed class S3Bucket : IAsyncLifetime
     {
         if (Containers.Named(Variable) is { } named)
         {
-            var location = new Uri(named);
-            _bucket = location.Host;
-            _root = location.AbsolutePath.Trim('/') is { Length: > 0 } root ? root + "/" : string.Empty;
+            var location = StrataRec.S3.S3Location.Parse(named, Variable);
+            (_bucket, _root) = (location.Bucket, location.Prefix);
             _client = S3Clients.Default;
         }
 
         return ValueTask.CompletedTask;
     }
 
+    /// <remarks>By version: in a versioned bucket, a delete without one only adds a delete marker.</remarks>
     public async ValueTask DisposeAsync()
     {
-        if (_client is not null)
+        if (_client is null)
         {
-            foreach (var key in List(_root + _run))
-            {
-                await Client.DeleteObjectAsync(_bucket, key);
-            }
+            return;
         }
+
+        var request = new ListVersionsRequest { BucketName = _bucket, Prefix = _root + _run };
+        ListVersionsResponse page;
+        do
+        {
+            page = await Client.ListVersionsAsync(request);
+            foreach (var version in page.Versions ?? [])
+            {
+                await Client.DeleteObjectAsync(new DeleteObjectRequest { BucketName = _bucket, Key = version.Key, VersionId = version.VersionId });
+            }
+
+            (request.KeyMarker, request.VersionIdMarker) = (page.NextKeyMarker, page.NextVersionIdMarker);
+        }
+        while (page.IsTruncated == true);
     }
 
     private string Key(string location) => location[$"s3://{_bucket}/".Length..];

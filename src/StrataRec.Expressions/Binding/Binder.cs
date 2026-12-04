@@ -1195,13 +1195,14 @@ internal sealed class Binder
         var sources = new List<IrNode>();
         var own = CollectNullableSources(root, sources, new HashSet<IrNode>(ReferenceEqualityComparer.Instance));
         var fallback = DefaultLiteral(root.Type);
+        var whole = WholeFallback(ast, fallback ?? "<default>");
         string message;
         string hint;
         int offset = ast.Start, length = ast.Length;
         if (own is not null)
         {
             message = $"The result has type {root.Type} and this can be missing even where its arguments have values, but this site requires a value";
-            hint = $"append ' ?? {fallback ?? "<default>"}' to the expression";
+            hint = whole;
             offset = own.Start;
             length = own.Length;
         }
@@ -1221,19 +1222,24 @@ internal sealed class Binder
             message = $"The result has type {root.Type} and is missing whenever {string.Join(" or ", names)} is missing, but this site requires a value";
             hint = firstFallback is null
                 // Not "or test has(x)": has() does not narrow, so 'has(x) ? f(x) : 0.0' is still nullable and reports this again.
-                ? $"append ' ?? {fallback ?? "<default>"}' to the expression"
-                : $"write '({first.Symbol.Name} ?? {firstFallback})' at offset {first.Start}, or append ' ?? {fallback ?? "<default>"}' to the expression";
+                ? whole
+                : $"write '({first.Symbol.Name} ?? {firstFallback})' at offset {first.Start}, or {whole}";
             offset = first.Start;
             length = first.Length;
         }
         else
         {
             message = $"The result has type {root.Type} and may be missing, but this site requires a value";
-            hint = $"append ' ?? {fallback ?? "<default>"}' to the expression";
+            hint = whole;
         }
 
         Report(ExpressionErrorCodes.NullableResult, message, offset, Math.Max(1, length), hint);
     }
+
+    /// <summary>How to give the whole result a fallback: '?? x' appended to a conditional binds to its last branch alone.</summary>
+    private static string WholeFallback(AstNode ast, string fallback) => (ast is LetAst let ? let.Body : ast) is ConditionalAst
+        ? $"put the {(ast is LetAst ? "expression after the last ';'" : "expression")} in parentheses and append ' ?? {fallback}'"
+        : $"append ' ?? {fallback}' to the expression";
 
     /// <summary>
     /// Adds the names whose missing values make <paramref name="node"/> missing; returns the first operation that is

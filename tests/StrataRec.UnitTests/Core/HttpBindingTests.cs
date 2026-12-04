@@ -63,7 +63,7 @@ public sealed class HttpBindingTests
 
         var resolved = await headers.ResolveAsync(TestContext.Current.CancellationToken);
 
-        Assert.Equal([("authorization", "Bearer t0k3n"), ("x-tenant", "rec"), ("x-trace", "on")], resolved);
+        Assert.Equal([("authorization", "Bearer t0k3n"), ("x-tenant", "rec"), ("x-trace", "on")], resolved.OrderBy(h => h.Name, StringComparer.Ordinal));
     }
 
     private static BindingContext Context(params (string Name, string Value)[] secrets) =>

@@ -89,6 +89,7 @@ public sealed class ElasticsearchSearchClientTests
     [InlineData(429, """{"error": {"reason": "too many requests"}}""", "answered HTTP 429: too many requests")]
     [InlineData(403, """{"error": true, "message": "forbidden"}""", "answered HTTP 403: an error")]
     [InlineData(503, """{"timed_out": false, "hits": {"hits": [{"_id": "a", "_score": 1}]}}""", "answered HTTP 503.")]
+    [InlineData(503, """{"hits": null, "_shards": 5, "error": {"type": "unavailable_shards_exception", "reason": "no active shard"}}""", "answered HTTP 503: unavailable_shards_exception: no active shard")]
     [InlineData(300, """{"timed_out": false, "hits": {"hits": [{"_id": "a", "_score": 1}]}}""", "answered HTTP 300.")]
     [InlineData(502, """<html>bad gateway</html>""", "answered HTTP 502 with an answer that is not a search's")]
     [InlineData(200, """{"error": {"type": "illegal_argument_exception", "reason": "bad size"}, "hits": {"hits": [{"_id": "a", "_score": 1}]}}""", "answered HTTP 200: illegal_argument_exception: bad size")]

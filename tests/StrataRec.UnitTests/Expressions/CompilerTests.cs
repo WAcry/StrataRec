@@ -364,6 +364,15 @@ public class CompilerTests
         Assert.NotNull(f.Compile("1.0 + (weight_of(ctx.request.recent_item_ids, [0.5, 2.0], col.item.topic) ?? 0.0)", CompileOptions.Score));
         Assert.Contains("(col.item.topic ?? 0)", Assert.Single(f.Errors("1.0 * (col.item.topic % 7)", CompileOptions.Score)).Hint);
 
+        // '?? 0.0' appended to a conditional is its last branch's fallback alone.
+        const string Chosen = "col.entity_id > 5 ? weight_of(ctx.request.recent_item_ids, [0.5, 2.0], col.item.topic) : 1.0";
+        Assert.Equal("put the expression in parentheses and append ' ?? 0.0'", Assert.Single(f.Errors(Chosen, CompileOptions.Score)).Hint);
+        Assert.NotNull(f.Compile("(" + Chosen + ") ?? 0.0", CompileOptions.Score));
+        Assert.Equal(
+            "write '(col.item.age_hours ?? 0.0)' at offset 33, or put the expression after the last ';' in parentheses and append ' ?? 0.0'",
+            Assert.Single(f.Errors("let w = 2.0; col.entity_id > 5 ? col.item.age_hours : w", CompileOptions.Score)).Hint);
+        Assert.NotNull(f.Compile("let w = 2.0; (col.entity_id > 5 ? col.item.age_hours : w) ?? 0.0", CompileOptions.Score));
+
         Assert.NotNull(f.Compile("(col.item.age_hours ?? 0.0) / 24.0", CompileOptions.Score));
         Assert.True(f.Compile("col.item.age_hours / 24.0", new CompileOptions { ExpectedType = ColumnType.Float32, AllowNullableResult = true }).ResultType.Nullable);
     }

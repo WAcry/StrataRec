@@ -33,25 +33,31 @@ public sealed class Containers : IDisposable
         return ((IPEndPoint)listener.LocalEndpoint).Port;
     }
 
-    /// <summary>Starts <paramref name="image"/> with its <paramref name="port"/> published on the loopback, on <paramref name="hostPort"/> or a free port when 0; returns host:port.</summary>
-    public string Start(string image, int port, int hostPort = 0, IReadOnlyList<string>? environment = null, params string[] command)
+    /// <summary>Starts <paramref name="image"/> with its <paramref name="port"/> published on a free loopback port; returns host:port.</summary>
+    public string Start(string image, int port, IReadOnlyList<string>? environment = null, params string[] command)
     {
-        List<string> arguments = ["run", "-d", "--rm", "-p", hostPort == 0 ? $"127.0.0.1::{port}" : $"127.0.0.1:{hostPort}:{port}"];
-        foreach (var variable in environment ?? [])
-        {
-            arguments.Add("-e");
-            arguments.Add(variable);
-        }
+        var (endpoint, error) = TryStart(image, port, $"127.0.0.1::{port}", environment ?? [], command);
+        Assert.True(endpoint is not null, $"docker run {image} failed: {error}");
+        return endpoint;
+    }
 
-        arguments.Add(image);
-        arguments.AddRange(command);
-        var run = Docker([.. arguments]);
-        Assert.True(run.ExitCode == 0, $"docker run {image} failed: {run.Error}");
-        var container = run.Output.Trim();
-        _started.Add(container);
-        var published = Docker("port", container, port + "/tcp");
-        Assert.True(published.ExitCode == 0, "docker port failed: " + published.Error);
-        return published.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)[0];
+    /// <summary>
+    /// Starts <paramref name="image"/>, whose service listens on a free port that is the same inside the container and
+    /// out, with the <paramref name="environment"/> of that port; returns host:port. A port taken between finding it free
+    /// and docker binding it is given up for another.
+    /// </summary>
+    public string StartOnSamePort(string image, Func<int, IReadOnlyList<string>> environment)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            var port = FreePort();
+            var (endpoint, error) = TryStart(image, port, $"127.0.0.1:{port}:{port}", environment(port), []);
+            if (endpoint is not null || attempt == 3 || !error.Contains("address already in use", StringComparison.Ordinal))
+            {
+                Assert.True(endpoint is not null, $"docker run {image} failed: {error}");
+                return endpoint;
+            }
+        }
     }
 
     /// <summary>A service accepts calls a while after its container starts: retries <paramref name="attempt"/> until it succeeds, within <paramref name="within"/>.</summary>
@@ -77,6 +83,34 @@ public sealed class Containers : IDisposable
         {
             Docker("rm", "-f", container);
         }
+    }
+
+    private (string? Endpoint, string Error) TryStart(string image, int port, string publish, IReadOnlyList<string> environment, string[] command)
+    {
+        List<string> arguments = ["run", "-d", "--rm", "-p", publish];
+        foreach (var variable in environment)
+        {
+            arguments.Add("-e");
+            arguments.Add(variable);
+        }
+
+        arguments.Add(image);
+        arguments.AddRange(command);
+        var run = Docker([.. arguments]);
+        if (run.Output.Trim() is { Length: > 0 } container)
+        {
+            _started.Add(container); // created, if not started: removed at the end either way
+        }
+
+        if (run.ExitCode != 0)
+        {
+            return (null, run.Error);
+        }
+
+        var published = Docker("port", run.Output.Trim(), port + "/tcp");
+        return published.ExitCode == 0
+            ? (published.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)[0], string.Empty)
+            : (null, "docker port failed: " + published.Error);
     }
 
     private static (int ExitCode, string Output, string Error) Docker(params string[] arguments)

@@ -23,6 +23,7 @@ internal static class ElasticsearchHits
         long clusters = 0;
         long failedClusters = 0;
         bool? timedOut = null;
+        var answered = status is >= 200 and < 300;
         try
         {
             if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
@@ -36,6 +37,10 @@ internal static class ElasticsearchHits
                 {
                     reader.Read();
                     error = Error(ref reader);
+                }
+                else if (!answered)
+                {
+                    reader.Skip(); // a failure's answer is read for its error alone
                 }
                 else if (reader.ValueTextEquals("timed_out"u8))
                 {
@@ -75,7 +80,7 @@ internal static class ElasticsearchHits
             return $"answered HTTP {status} with an answer that is not a search's: {ex.Message}";
         }
 
-        if (error is not null || status is < 200 or >= 300)
+        if (error is not null || !answered)
         {
             return $"answered HTTP {status}" + (error is null ? "." : ": " + error);
         }

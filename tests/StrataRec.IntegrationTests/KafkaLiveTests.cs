@@ -306,8 +306,7 @@ public sealed class KafkaBroker : IAsyncLifetime
         {
             // The broker reaches itself at the address it gives clients (a transactional write is checked with its
             // coordinator there): the port is the same inside the container and out.
-            var port = Containers.FreePort();
-            BootstrapServers = _containers.Start(Image, port, port,
+            BootstrapServers = _containers.StartOnSamePort(Image, static port =>
             [
                 "KAFKA_NODE_ID=1", "KAFKA_PROCESS_ROLES=broker,controller", "KAFKA_CONTROLLER_QUORUM_VOTERS=1@localhost:9093",
                 $"KAFKA_LISTENERS=PLAINTEXT://:{port},CONTROLLER://:9093", $"KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://127.0.0.1:{port}",
@@ -322,23 +321,18 @@ public sealed class KafkaBroker : IAsyncLifetime
 
     public async ValueTask DisposeAsync()
     {
-        if (_admin is not null)
+        try
         {
-            if (_topics.Count > 0)
+            if (_admin is not null && _topics.Count > 0 && Containers.Named(Variable) is not null)
             {
-                try
-                {
-                    await _admin.DeleteTopicsAsync(_topics);
-                }
-                catch (KafkaException)
-                {
-                }
+                await _admin.DeleteTopicsAsync(_topics);
             }
-
-            _admin.Dispose();
         }
-
-        _containers.Dispose();
+        finally
+        {
+            _admin?.Dispose();
+            _containers.Dispose();
+        }
     }
 
     public async Task<string> CreateTopicAsync(int partitions, params (string Name, string Value)[] configuration)

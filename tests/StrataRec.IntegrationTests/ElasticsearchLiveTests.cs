@@ -12,21 +12,29 @@ namespace StrataRec.IntegrationTests;
 public sealed class ElasticsearchLiveTests(ElasticsearchCluster es) : IClassFixture<ElasticsearchCluster>
 {
     private const string Matched = """ "template": { "size": "{{size}}", "query": { "match": { "title": "{{q}}" } } } """;
+
+    /// <summary>A match scored by its popularity alone, which few documents share: the order of the hits is one order.</summary>
+    private const string ByPopularity = """
+         "template": { "size": "{{size}}", "query": { "function_score": {
+           "query": { "match": { "title": "{{q}}" } }, "field_value_factor": { "field": "popularity" }, "boost_mode": "replace" } } }
+        """;
     private static readonly NamedInput RedShoes = NamedInput.FromText("q", "red shoes");
 
     [ElasticsearchFact]
     public async Task AHitsId_IsItsId_OrAFieldOfItsSource_InTheOrderOfItsScore()
     {
-        var (byId, hits) = await SearchAsync(Matched, 5, RedShoes);
-        var (byField, items) = await SearchAsync(Matched + """, "id_field": "item_id" """, 3, RedShoes);
+        var (byId, hits) = await SearchAsync(ByPopularity, 5, RedShoes);
+        var (byField, items) = await SearchAsync(ByPopularity + """, "id_field": "item_id" """, 3, RedShoes);
 
+        var expected = Enumerable.Range(1, ElasticsearchCluster.Documents)
+            .Where(n => ElasticsearchCluster.Title(n).Split(' ') is var words && (words.Contains("red") || words.Contains("shoes")))
+            .OrderByDescending(ElasticsearchCluster.Popularity)
+            .Take(5)
+            .ToArray();
         Assert.True(byId.Succeeded && byField.Succeeded, byId.Error + byField.Error);
-        Assert.Equal(5, hits.Count);
-        Assert.All(hits, h => Assert.Equal(0, ElasticsearchCluster.Number((string)h.Id) % 20)); // red and shoes both
-        Assert.All(hits, h => Assert.True(double.IsFinite(h.Score) && h.Score > 0));
-        Assert.Equal(hits.Select(h => h.Score).OrderDescending(), hits.Select(h => h.Score));
-        Assert.Equal(3, items.Count);
-        Assert.All(items, h => Assert.Equal(0, ((long)h.Id - ElasticsearchCluster.FirstItem) % 20));
+        Assert.Equal(expected.Select(n => "doc-" + n), hits.Select(h => (string)h.Id));
+        Assert.All(hits.Zip(expected), h => Assert.Equal(ElasticsearchCluster.Popularity(h.Second), h.First.Score, 1e-6));
+        Assert.Equal(expected.Take(3).Select(n => ElasticsearchCluster.FirstItem + n), items.Select(h => (long)h.Id));
     }
 
     [ElasticsearchFact]
@@ -225,14 +233,19 @@ public sealed class ElasticsearchCluster : IAsyncLifetime
 
     public async ValueTask DisposeAsync()
     {
-        if (Endpoint.Length > 0 && Containers.Named(Variable) is not null)
+        try
         {
-            await _http.DeleteAsync(Endpoint + "/" + Index);
-            await _http.DeleteAsync(Endpoint + "/_scripts/" + TemplateId);
+            if (Endpoint.Length > 0 && Containers.Named(Variable) is not null)
+            {
+                (await _http.DeleteAsync(Endpoint + "/" + Index)).EnsureSuccessStatusCode();
+                (await _http.DeleteAsync(Endpoint + "/_scripts/" + TemplateId)).EnsureSuccessStatusCode();
+            }
         }
-
-        _http.Dispose();
-        _containers.Dispose();
+        finally
+        {
+            _http.Dispose();
+            _containers.Dispose();
+        }
     }
 
     private async Task<string> SendAsync(HttpMethod method, string path, string mediaType, string body)

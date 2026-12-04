@@ -200,6 +200,19 @@ public class SnapshotFilesUpdateSourceTests
         Assert.Equal(0, table.Pin().RecordCount);
     }
 
+    [Theory]
+    [InlineData("manifest", "store://snapshot.json")]
+    [InlineData("open", "store://part-0.jsonl")]
+    public async Task AStorageThatGivesUpOpening_NotTheCaller_IsReportedAtWhatItOpened(string failAt, string location)
+    {
+        var storage = new BreakingStorage(Lines(1, 2, version: 1), new TaskCanceledException("timed out"), failAt);
+
+        var error = await Assert.ThrowsAsync<FeatureUpdateException>(() => new SnapshotFilesUpdateSource("custom@1", storage).LoadAsync(Table().Writer, TestContext.Current.CancellationToken));
+
+        Assert.Equal(location, error.Location);
+        Assert.IsType<TaskCanceledException>(error.InnerException);
+    }
+
     [Fact]
     public async Task Reload_SwapsTheWholeTable_AndAFailedReloadKeepsTheOldOne()
     {
@@ -466,16 +479,21 @@ public class SnapshotFilesUpdateSourceTests
         Assert.False(table.Pin().Find(1L).Found);
     }
 
-    /// <summary>One data file, whose stream fails with <paramref name="failure"/> after <paramref name="content"/>, as a connection that drops.</summary>
-    private sealed class BreakingStorage(string content, Exception failure) : ISnapshotStorage
+    /// <summary>
+    /// One data file, whose stream fails with <paramref name="failure"/> after <paramref name="content"/>, as a connection
+    /// that drops; or that fails reading the manifest or opening the file, by <paramref name="failAt"/>.
+    /// </summary>
+    private sealed class BreakingStorage(string content, Exception failure, string failAt = "read") : ISnapshotStorage
     {
         public string ManifestLocation => "store://snapshot.json";
 
-        public Task<byte[]> ReadManifestAsync(CancellationToken cancellationToken) => Task.FromResult("""{"files": ["part-0.jsonl"]}"""u8.ToArray());
+        public Task<byte[]> ReadManifestAsync(CancellationToken cancellationToken) =>
+            failAt == "manifest" ? Task.FromException<byte[]>(failure) : Task.FromResult("""{"files": ["part-0.jsonl"]}"""u8.ToArray());
 
         public string Locate(string file) => "store://" + file;
 
-        public Task<Stream> OpenAsync(string location, CancellationToken cancellationToken) => Task.FromResult<Stream>(new Breaking(System.Text.Encoding.UTF8.GetBytes(content), failure));
+        public Task<Stream> OpenAsync(string location, CancellationToken cancellationToken) =>
+            failAt == "open" ? Task.FromException<Stream>(failure) : Task.FromResult<Stream>(new Breaking(System.Text.Encoding.UTF8.GetBytes(content), failure));
 
         private sealed class Breaking(byte[] content, Exception failure) : MemoryStream(content)
         {
