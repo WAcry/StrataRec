@@ -14,6 +14,7 @@ using StrataRec.Models;
 using StrataRec.Pipeline.Planning;
 using StrataRec.Pipeline.Sources;
 using StrataRec.Core.Services;
+using StrataRec.Testing;
 
 namespace StrataRec.IntegrationTests;
 
@@ -204,8 +205,8 @@ public sealed class RevokeCommandTests
         Assert.Equal(0, (await Revoke(store, "exp_mmr_diversity")).Code);
         var revocation = await Pointer(store);
         var pointers = new FileSystemReleaseStore(store);
-        await pointers.WritePointerAsync("home_feed", "prod", first, TestContext.Current.CancellationToken);
-        await pointers.WritePointerAsync("other_feed", "prod", first, TestContext.Current.CancellationToken);
+        await pointers.PointAsync("home_feed", "prod", first, TestContext.Current.CancellationToken);
+        await pointers.PointAsync("other_feed", "prod", first, TestContext.Current.CancellationToken);
 
         (code, output, errors) = await Status(store);
         Assert.Equal(1, code);

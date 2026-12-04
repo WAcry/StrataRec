@@ -16,8 +16,7 @@ namespace StrataRec.S3;
 /// <remarks>
 /// <para>A pointer is replaced by a conditional write: <c>If-Match</c> the version read, or <c>If-None-Match: *</c> when
 /// there was none. So of two publishes, on any machines, that read the same pointer, one replaces it and the other is told
-/// it changed. The store must honour conditional writes, as S3 (since 2024), MinIO and R2 do. A blob is written with
-/// <c>If-None-Match: *</c>: one that exists already holds the same content.</para>
+/// it changed. The store must honour conditional writes, as S3 (since 2024), MinIO and R2 do.</para>
 /// <para>A failure is an <see cref="IOException"/> naming the object; a denied request an
 /// <see cref="UnauthorizedAccessException"/>, a bucket that does not exist a <see cref="DirectoryNotFoundException"/>.</para>
 /// </remarks>
@@ -79,7 +78,17 @@ public sealed class S3ReleaseStore : IReleaseStore
         cancellationToken.ThrowIfCancellationRequested();
         var bytes = JsonCanonicalizer.Canonicalize(artifact);
         var contentId = ContentHash.FromCanonicalBytes(bytes);
-        await WriteAsync(_root.Key + ReleaseStoreLayout.BlobKey(contentId), bytes, ifMatch: null, cancellationToken).ConfigureAwait(false);
+        var key = _root.Key + ReleaseStoreLayout.BlobKey(contentId);
+        try
+        {
+            // Unconditional: the key names the content, so writing it again changes nothing, and replaces a damaged copy.
+            await _client().PutObjectAsync(Put(key, bytes), cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (S3Errors.Failed(ex, cancellationToken))
+        {
+            throw S3Errors.Wrap(ex, "writing", _root.Of(key));
+        }
+
         return contentId;
     }
 
@@ -107,7 +116,31 @@ public sealed class S3ReleaseStore : IReleaseStore
             return false; // read by another store: there is no version to compare with
         }
 
-        return await WriteAsync(key, content, expected.ManifestId is null ? null : expected.Version, cancellationToken).ConfigureAwait(false);
+        var request = Put(key, content);
+        if (expected.ManifestId is null)
+        {
+            request.IfNoneMatch = "*";
+        }
+        else
+        {
+            request.IfMatch = expected.Version;
+        }
+
+        try
+        {
+            await _client().PutObjectAsync(request, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (AmazonS3Exception ex) when (ex.StatusCode is HttpStatusCode.PreconditionFailed or HttpStatusCode.Conflict || S3Errors.IsNotFound(ex))
+        {
+            // Refused (or, a 404, the pointer is gone since read; a 409, another conditional write is in flight). The write that
+            // got there may be this one, retried by the SDK after its answer was lost.
+            return (await ReadPointerAsync(pipelineId, environment, cancellationToken).ConfigureAwait(false)).ManifestId == manifestId;
+        }
+        catch (Exception ex) when (S3Errors.Failed(ex, cancellationToken))
+        {
+            throw S3Errors.Wrap(ex, "writing", _root.Of(key));
+        }
     }
 
     /// <inheritdoc/>
@@ -117,7 +150,7 @@ public sealed class S3ReleaseStore : IReleaseStore
         var under = _root.Key + "pointers/";
         var prefix = environment is null ? under : _root.Key + ReleaseStoreLayout.PointerKey("pipeline", environment)[..^"pipeline.json".Length];
         var pointers = new List<PointerFile>();
-        var request = new ListObjectsV2Request { BucketName = _root.Bucket, Prefix = prefix };
+        var request = new ListObjectsV2Request { BucketName = _root.Bucket, Prefix = prefix, Encoding = EncodingType.Url };
         do
         {
             ListObjectsV2Response response;
@@ -132,10 +165,11 @@ public sealed class S3ReleaseStore : IReleaseStore
 
             foreach (var listed in response.S3Objects ?? [])
             {
-                var relative = listed.Key[under.Length..];
+                var key = WebUtility.UrlDecode(listed.Key); // listed URL-encoded: XML cannot hold every character a key may have
+                var relative = key[under.Length..];
                 var slash = relative.IndexOf('/', StringComparison.Ordinal);
                 if (slash > 0 && relative.IndexOf('/', slash + 1) < 0
-                    && ReleaseStoreLayout.ListedPointer(relative[..slash], relative[(slash + 1)..], _root.Of(listed.Key)) is { } pointer)
+                    && ReleaseStoreLayout.ListedPointer(relative[..slash], relative[(slash + 1)..], _root.Of(key)) is { } pointer)
                 {
                     pointers.Add(pointer);
                 }
@@ -173,41 +207,12 @@ public sealed class S3ReleaseStore : IReleaseStore
         }
     }
 
-    /// <summary>
-    /// Writes <paramref name="content"/> at <paramref name="key"/> if it is still at version <paramref name="ifMatch"/>,
-    /// or, when that is null, if there is nothing there; false when there was something else.
-    /// </summary>
-    private async Task<bool> WriteAsync(string key, byte[] content, string? ifMatch, CancellationToken cancellationToken)
+    private PutObjectRequest Put(string key, byte[] content) => new()
     {
-        var request = new PutObjectRequest
-        {
-            BucketName = _root.Bucket,
-            Key = key,
-            InputStream = new MemoryStream(content, writable: false),
-            ContentType = "application/json",
-            UseChunkEncoding = false,
-        };
-        if (ifMatch is null)
-        {
-            request.IfNoneMatch = "*";
-        }
-        else
-        {
-            request.IfMatch = ifMatch;
-        }
-
-        try
-        {
-            await _client().PutObjectAsync(request, cancellationToken).ConfigureAwait(false);
-            return true;
-        }
-        catch (AmazonS3Exception ex) when (ex.StatusCode is HttpStatusCode.PreconditionFailed or HttpStatusCode.Conflict)
-        {
-            return false; // Conflict: another conditional write of the key is in flight
-        }
-        catch (Exception ex) when (S3Errors.Failed(ex, cancellationToken))
-        {
-            throw S3Errors.Wrap(ex, "writing", _root.Of(key));
-        }
-    }
+        BucketName = _root.Bucket,
+        Key = key,
+        InputStream = new MemoryStream(content, writable: false),
+        ContentType = "application/json",
+        UseChunkEncoding = false,
+    };
 }

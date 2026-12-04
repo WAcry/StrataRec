@@ -83,12 +83,62 @@ public sealed class S3ReleaseStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task APointerWriteRefused_IsReadBack_ForTheWriteThatGotThereMayHaveBeenThisOne()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var store = Store();
+        var pointer = _server.PathOf("releases", "rec/pointers/prod/p.json");
+        Assert.True(await store.TryWritePointerAsync("p", "prod", IdA, default, ct));
+        var a = await store.ReadPointerAsync("p", "prod", ct);
+
+        _server.BeforePut = _ => File.WriteAllBytes(pointer, ReleaseStoreLayout.PointerContent(IdB)); // as a retry finds its own write
+        Assert.True(await store.TryWritePointerAsync("p", "prod", IdB, a, ct));
+        _server.BeforePut = _ => File.WriteAllBytes(pointer, ReleaseStoreLayout.PointerContent(IdA));
+        Assert.False(await store.TryWritePointerAsync("p", "prod", IdB, await store.ReadPointerAsync("p", "prod", ct), ct));
+        _server.BeforePut = _ => File.Delete(pointer);
+        Assert.False(await store.TryWritePointerAsync("p", "prod", IdB, a, ct));
+    }
+
+    [Fact]
+    public async Task ABlobThatIsThereAlready_IsWrittenAgain_SoADamagedCopyIsReplaced()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var store = Store();
+        var artifact = JsonNode.Parse("""{ "a": 1 }""")!;
+        var id = ContentHash.Compute(artifact);
+        var blob = _server.PathOf("releases", "rec/" + ReleaseStoreLayout.BlobKey(id));
+        Directory.CreateDirectory(Path.GetDirectoryName(blob)!);
+        File.WriteAllText(blob, """{"a":2}""");
+
+        Assert.Equal(id, await store.PutAsync(artifact, ct));
+
+        Assert.Equal(JsonCanonicalizer.Canonicalize(artifact), await store.TryGetAsync(id, ct));
+    }
+
+    [Fact]
+    public async Task Listing_ReadsKeysXmlCannotHold()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var store = Store();
+        foreach (var pipeline in new[] { "a", "b\u0001c", "%41", "x y+z" })
+        {
+            Assert.True(await store.TryWritePointerAsync(pipeline, "prod", IdA, default, ct));
+        }
+
+        var listed = await store.ListPointersAsync(null, ct);
+
+        Assert.Equal(["%41", "a", "b\u0001c", "x y+z"], listed.Select(p => p.PipelineId));
+        Assert.Equal("s3://releases/rec/pointers/prod/b\u0001c.json", listed[2].Location);
+        Assert.Equal(IdA, await store.GetManifestIdAsync(listed[2].PipelineId, "prod", ct));
+    }
+
+    [Fact]
     public async Task AStoreDirectoryCopiedToABucket_IsTheSameStore()
     {
         var ct = TestContext.Current.CancellationToken;
         var local = new FileSystemReleaseStore(Path.Combine(_root, "releases", "copied"));
         var id = await local.PutAsync(JsonNode.Parse("""{ "pipeline_id": "p" }""")!, ct);
-        await local.WritePointerAsync("p", "prod", id, ct);
+        await local.PointAsync("p", "prod", id, ct);
 
         var bucket = Store("s3://releases/copied");
 

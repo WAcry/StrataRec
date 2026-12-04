@@ -72,8 +72,18 @@ internal sealed class ReleaseFixture : IDisposable
         return id;
     }
 
-    /// <summary>Points the pipeline at a manifest, as <c>stratarec publish</c> does (without its checks).</summary>
-    public Task PublishAsync(string pipelineId, string manifestId) => Pointers.WritePointerAsync(pipelineId, "local", manifestId);
+    /// <summary>
+    /// Points the pipeline at a manifest, as <c>stratarec publish</c> does (without its checks), whatever the pointer holds
+    /// now: a pointer a test made unreadable too, as an operator repairs one.
+    /// </summary>
+    public Task PublishAsync(string pipelineId, string manifestId)
+    {
+        var path = Pointers.PointerLocation(pipelineId, "local");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllBytes(path + ".tmp", ReleaseStoreLayout.PointerContent(manifestId));
+        File.Move(path + ".tmp", path, overwrite: true); // a host polling now reads the old pointer or the new one
+        return Task.CompletedTask;
+    }
 
     public static ReleaseManifest With(ReleaseManifest manifest, long? seq = null, IEnumerable<string>? requires = null) => new()
     {

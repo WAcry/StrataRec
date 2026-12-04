@@ -44,6 +44,7 @@
     <!-- The shared helpers the unit tests need; the other files of tests/Shared are for the sample-based tests. -->
     <Compile Include="..\Shared\DisposedTokens.cs" LinkBase="Shared" />
     <Compile Include="..\Shared\TestTemp.cs" LinkBase="Shared" />
+    <Compile Include="..\Shared\ReleaseStores.cs" LinkBase="Shared" />
     <Compile Include="..\Shared\S3\*.cs" LinkBase="Shared\S3" />
   </ItemGroup>
 

@@ -98,7 +98,10 @@ internal static class CommonOptions
         Description = "Release store that 'stratarec build --store' uploaded manifests and artifacts to: a directory, or a URI such as s3://bucket/prefix.",
     };
 
-    /// <summary>The store <c>--store</c> names; null, reported, when no scheme of <paramref name="stores"/> opens it.</summary>
+    /// <summary>
+    /// The store <c>--store</c> names; null, reported, when no scheme of <paramref name="stores"/> opens it. Reported once
+    /// however many of a command's references open it.
+    /// </summary>
     public static IReleaseStore? OpenStore(ReleaseStoreRegistry stores, string location, DiagnosticBag diagnostics)
     {
         try
@@ -107,7 +110,8 @@ internal static class CommonOptions
         }
         catch (ArgumentException ex)
         {
-            diagnostics.Error("STORE_UNKNOWN", "--store", string.Empty, ex.Message, "pass a directory, or a URI of a scheme this binary opens");
+            diagnostics.AddRange([new ConfigDiagnostic(DiagnosticSeverity.Error, "STORE_UNKNOWN", "--store", string.Empty, ex.Message,
+                "pass a directory, or a URI of a scheme this binary opens")]);
             return null;
         }
     }

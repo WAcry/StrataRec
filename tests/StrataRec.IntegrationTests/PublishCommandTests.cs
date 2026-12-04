@@ -5,6 +5,7 @@ using StrataRec.CommandLine;
 using StrataRec.CommandLine.Commands;
 using StrataRec.Hosting;
 using StrataRec.Hosting.Manifests;
+using StrataRec.Testing;
 
 namespace StrataRec.IntegrationTests;
 
@@ -165,7 +166,7 @@ public sealed class PublishCommandTests
         var pointers = new FileSystemReleaseStore(store);
 
         var foreign = await ManifestStores.PutAsync(store, Renumbered(firstManifest, "prod", 50));
-        await pointers.WritePointerAsync("home_feed", "local", foreign, TestContext.Current.CancellationToken);
+        await pointers.PointAsync("home_feed", "local", foreign, TestContext.Current.CancellationToken);
         var errors = new StringWriter();
         Assert.Equal(1, await BuildCommand.RunAsync(Tool.Environment, root, "local", null, store, null, null, TextWriter.Null, CancellationToken.None, errors));
         Assert.Contains("error MANIFEST_OTHER_ENVIRONMENT", errors.ToString());

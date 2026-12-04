@@ -1,4 +1,5 @@
 using StrataRec.Hosting.Manifests;
+using StrataRec.Testing;
 
 namespace StrataRec.UnitTests.Hosting;
 
@@ -24,16 +25,16 @@ public sealed class FileSystemReleaseStoreTests : IDisposable
     {
         var source = new FileSystemReleaseStore(_root);
 
-        await source.WritePointerAsync("home_feed", "prod", IdA, TestContext.Current.CancellationToken);
+        await source.PointAsync("home_feed", "prod", IdA, TestContext.Current.CancellationToken);
         var path = Path.Combine(_root, "pointers", "prod", "home_feed.json");
         Assert.Equal(path, source.PointerLocation("home_feed", "prod"));
         Assert.Equal($"{{ \"manifest\": \"{IdA}\" }}\n", File.ReadAllText(path));
         Assert.Equal(IdA, await source.GetManifestIdAsync("home_feed", "prod", CancellationToken.None));
         Assert.Null(await source.GetManifestIdAsync("home_feed", "staging", CancellationToken.None));
 
-        await source.WritePointerAsync("home_feed", "prod", IdB, TestContext.Current.CancellationToken);
+        await source.PointAsync("home_feed", "prod", IdB, TestContext.Current.CancellationToken);
         Assert.Equal(IdB, await source.GetManifestIdAsync("home_feed", "prod", CancellationToken.None));
-        Assert.Equal(new[] { "home_feed.json" }, Directory.GetFiles(Path.GetDirectoryName(path)!).Select(Path.GetFileName));
+        Assert.Equal([".home_feed.json.lock", "home_feed.json"], Directory.GetFiles(Path.GetDirectoryName(path)!).Select(Path.GetFileName).Order(StringComparer.Ordinal));
     }
 
     [Fact]
@@ -88,7 +89,7 @@ public sealed class FileSystemReleaseStoreTests : IDisposable
         var source = new FileSystemReleaseStore(_root);
 
         var refused = Assert.Throws<ArgumentException>(() => source.PointerLocation(pipelineId, environment));
-        await Assert.ThrowsAsync<ArgumentException>(() => source.WritePointerAsync(pipelineId, environment, IdA, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<ArgumentException>(() => source.TryWritePointerAsync(pipelineId, environment, IdA, default, TestContext.Current.CancellationToken).AsTask());
         await Assert.ThrowsAsync<ArgumentException>(() => source.GetManifestIdAsync(pipelineId, environment, CancellationToken.None).AsTask());
 
         Assert.Contains("starts with '.'", refused.Message, StringComparison.Ordinal);
@@ -101,11 +102,32 @@ public sealed class FileSystemReleaseStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task OnlyAnotherWritersLock_IsAConflict_NotACancellationOrAFailure()
+    {
+        var store = new FileSystemReleaseStore(_root);
+        var ct = TestContext.Current.CancellationToken;
+        var pointer = store.PointerLocation("p", "e");
+        Directory.CreateDirectory(Path.GetDirectoryName(pointer)!);
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+        var tooLong = new string('a', 245); // a pointer file name can hold it, its lock file's cannot
+
+        using (new FileStream(Path.Combine(Path.GetDirectoryName(pointer)!, ".p.json.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+        {
+            Assert.False(await store.TryWritePointerAsync("p", "e", IdA, default, ct));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await store.TryWritePointerAsync("p", "e", IdA, default, cancelled.Token));
+        }
+
+        await Assert.ThrowsAnyAsync<IOException>(async () => await store.TryWritePointerAsync(tooLong, "e", IdA, default, ct));
+        Assert.True(await store.TryWritePointerAsync("p", "e", IdA, default, ct));
+    }
+
+    [Fact]
     public async Task OnlyContentIds_ArePointedAt()
     {
         var source = new FileSystemReleaseStore(_root);
 
-        await Assert.ThrowsAsync<ArgumentException>(() => source.WritePointerAsync("p", "e", "sha256:nope", TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<ArgumentException>(() => source.TryWritePointerAsync("p", "e", "sha256:nope", default, TestContext.Current.CancellationToken).AsTask());
         Assert.Null(await source.GetManifestIdAsync("p", "e", CancellationToken.None));
     }
 

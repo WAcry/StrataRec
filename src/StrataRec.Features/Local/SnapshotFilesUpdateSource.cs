@@ -478,7 +478,19 @@ internal sealed class JsonLinesSnapshotReader : IDisposable
                     _buffer = grown;
                 }
 
-                var read = await stream.ReadAsync(_buffer.AsMemory(end, _buffer.Length - end), cancellationToken).ConfigureAwait(false);
+                int read;
+                try
+                {
+                    read = await stream.ReadAsync(_buffer.AsMemory(end, _buffer.Length - end), cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is IOException || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+                {
+                    throw new FeatureUpdateException(path + ":" + (line + 1).ToString(CultureInfo.InvariantCulture), string.Empty,
+                        $"Cannot read the data file after line {line.ToString(CultureInfo.InvariantCulture)}: {ex.Message}",
+                        "the storage failed while the file was read; the table keeps its version", ex);
+                }
+
+
                 eof = read == 0;
                 end += read;
                 continue;

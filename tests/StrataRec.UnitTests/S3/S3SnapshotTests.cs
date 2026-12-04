@@ -62,6 +62,24 @@ public sealed class S3SnapshotTests : IDisposable
     }
 
     [Fact]
+    public async Task RelativeNames_ResolveDotSegments_AsInADirectory()
+    {
+        Put("items/v1/a.jsonl", """{"key": 1, "version": 1, "fields": {"i64": 1}}""");
+        Put("items/shared/b.jsonl", """{"key": 2, "version": 1, "fields": {"i64": 2}}""");
+        Put("items/v1/snapshot.json", """{"files": ["./a.jsonl", "../shared/b.jsonl", "../v1/./a.jsonl"]}""");
+        var source = Assert.IsType<SnapshotFilesUpdateSource>(Factory().Create(Context("""{"uri": "s3://features/items/v1"}""")));
+        var table = Table();
+
+        await source.LoadAsync(table.Writer, TestContext.Current.CancellationToken);
+        Put("items/v1/snapshot.json", """{"files": ["a.jsonl", "../../../a.jsonl"]}""");
+        var above = await Assert.ThrowsAsync<FeatureUpdateException>(() => source.LoadAsync(table.Writer, TestContext.Current.CancellationToken));
+
+        Assert.Equal(2, table.Pin().RecordCount);
+        Assert.Equal(("s3://features/items/v1/snapshot.json", "/files/1"), (above.Location, above.Pointer));
+        Assert.Contains("'../../../a.jsonl' names a key above the bucket", above.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task AMissingObject_IsReportedWhereItShouldBe_AndTheTableKeepsItsVersion()
     {
         var source = Assert.IsType<SnapshotFilesUpdateSource>(Factory().Create(Context("""{"uri": "s3://features/items"}""")));

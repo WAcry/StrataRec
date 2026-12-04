@@ -69,15 +69,16 @@ public sealed class FileSystemReleaseStore : IReleaseStore
         var content = ReleaseStoreLayout.PointerContent(manifestId);
         var path = PointerLocation(pipelineId, environment);
         var directory = Path.GetDirectoryName(path)!;
+        cancellationToken.ThrowIfCancellationRequested();
         Directory.CreateDirectory(directory);
         FileStream turn;
         try
         {
             turn = new FileStream(Path.Combine(directory, "." + Path.GetFileName(path) + ".lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         }
-        catch (IOException) when (!cancellationToken.IsCancellationRequested)
+        catch (IOException ex) when (ex.GetType() == typeof(IOException) && ex.HResult is 11 or 35 or unchecked((int)0x80070020))
         {
-            return false;
+            return false; // another writer holds the lock: EAGAIN on Linux (11) and macOS (35), a sharing violation on Windows
         }
 
         using (turn)
@@ -90,19 +91,6 @@ public sealed class FileSystemReleaseStore : IReleaseStore
             await ReplaceAsync(path, content, cancellationToken).ConfigureAwait(false);
             return true;
         }
-    }
-
-    /// <summary>
-    /// Points the pipeline in the environment at <paramref name="manifestId"/> whatever the pointer names now, replacing it
-    /// atomically; for a host or a test that sets up a store. Checks nothing about the manifest.
-    /// </summary>
-    /// <exception cref="ArgumentException"><paramref name="manifestId"/> is not a content id, or a name cannot name a pointer.</exception>
-    public Task WritePointerAsync(string pipelineId, string environment, string manifestId, CancellationToken cancellationToken = default)
-    {
-        var content = ReleaseStoreLayout.PointerContent(manifestId);
-        var path = PointerLocation(pipelineId, environment);
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        return ReplaceAsync(path, content, cancellationToken);
     }
 
     /// <inheritdoc/>

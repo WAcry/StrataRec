@@ -170,6 +170,22 @@ public class SnapshotFilesUpdateSourceTests
     }
 
     [Fact]
+    public async Task AFileThatFailsWhileRead_IsReportedAtItsLocationAndNextLine_AndTheTableKeepsItsVersion()
+    {
+        var storage = new BreakingStorage(Lines(1, 2, version: 1) + "\n" + """{"key": 3, "ver""");
+        var source = new SnapshotFilesUpdateSource("custom@1", storage);
+        var table = Table();
+
+        var error = await Assert.ThrowsAsync<FeatureUpdateException>(() => source.LoadAsync(table.Writer, TestContext.Current.CancellationToken));
+
+        Assert.Equal("store://part-0.jsonl:3", error.Location);
+        Assert.Equal("Cannot read the data file after line 2: connection reset", error.Reason);
+        Assert.IsType<IOException>(error.InnerException);
+        Assert.False(table.Writer.IsReloading);
+        Assert.Equal(0, table.Pin().RecordCount);
+    }
+
+    [Fact]
     public async Task Reload_SwapsTheWholeTable_AndAFailedReloadKeepsTheOldOne()
     {
         using var dir = new TempDirectory();
@@ -419,6 +435,24 @@ public class SnapshotFilesUpdateSourceTests
         Assert.Equal(position, table.Position);
         Assert.NotSame(loaded, table.Pin());
         Assert.False(table.Pin().Find(1L).Found);
+    }
+
+    /// <summary>One data file, whose stream fails after <paramref name="content"/>, as a connection that drops.</summary>
+    private sealed class BreakingStorage(string content) : ISnapshotStorage
+    {
+        public string ManifestLocation => "store://snapshot.json";
+
+        public Task<byte[]> ReadManifestAsync(CancellationToken cancellationToken) => Task.FromResult("""{"files": ["part-0.jsonl"]}"""u8.ToArray());
+
+        public string Locate(string file) => "store://" + file;
+
+        public Task<Stream> OpenAsync(string location, CancellationToken cancellationToken) => Task.FromResult<Stream>(new Breaking(System.Text.Encoding.UTF8.GetBytes(content)));
+
+        private sealed class Breaking(byte[] content) : MemoryStream(content)
+        {
+            public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+                Position < Length ? base.ReadAsync(buffer, cancellationToken) : ValueTask.FromException<int>(new IOException("connection reset"));
+        }
     }
 
     private sealed class CancellingWriter(IFeatureTableWriter inner, CancellationTokenSource cancel, int cancelAtBegin) : IFeatureTableWriter

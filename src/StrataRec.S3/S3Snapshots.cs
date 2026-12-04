@@ -43,8 +43,38 @@ public sealed class S3SnapshotStorage : ISnapshotStorage
         return bytes.ToArray();
     }
 
-    public string Locate(string file) =>
-        file.StartsWith(S3Location.Scheme, StringComparison.OrdinalIgnoreCase) ? S3Location.Parse(file, nameof(file)).ToString() : _manifest.Of(_directory + file);
+    /// <summary>
+    /// The object the manifest names <paramref name="file"/>: an <c>s3://</c> URI as it is, else a key relative to the
+    /// manifest's, whose <c>.</c> and <c>..</c> segments resolve as a directory's do; one starting with '/' is from the
+    /// bucket's root.
+    /// </summary>
+    public string Locate(string file)
+    {
+        if (file.StartsWith(S3Location.Scheme, StringComparison.OrdinalIgnoreCase))
+        {
+            return S3Location.Parse(file, nameof(file)).ToString();
+        }
+
+        var kept = new List<string>();
+        foreach (var segment in (file.StartsWith('/') ? file[1..] : _directory + file).Split('/'))
+        {
+            if (segment == "..")
+            {
+                if (kept.Count == 0)
+                {
+                    throw new ArgumentException($"'{file}' names a key above the bucket.");
+                }
+
+                kept.RemoveAt(kept.Count - 1);
+            }
+            else if (segment != ".")
+            {
+                kept.Add(segment);
+            }
+        }
+
+        return _manifest.Of(string.Join('/', kept));
+    }
 
     public async Task<Stream> OpenAsync(string location, CancellationToken cancellationToken) =>
         (await GetAsync(S3Location.Parse(location, nameof(location)), cancellationToken).ConfigureAwait(false)).ResponseStream;

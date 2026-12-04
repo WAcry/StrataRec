@@ -236,6 +236,12 @@ public sealed class DiffCommandTests
         error = Assert.Single(ManifestStores.Errors(errors.ToString()));
         Assert.Equal(("STORE_REQUIRED", "--to"), (error.Code, error.Artifact));
         Assert.Contains("pass --store <dir or URI>", error.Hint);
+
+        errors = new StringWriter();
+        Assert.Equal(2, await DiffCommand.RunAsync(Tool.Environment, "sha256:" + new string('a', 64), "sha256:" + new string('b', 64), "typo://bucket", "local", null,
+            Array.Empty<string>(), "json", TextWriter.Null, CancellationToken.None, errors));
+        error = Assert.Single(ManifestStores.Errors(errors.ToString()));
+        Assert.Equal(("STORE_UNKNOWN", "--store"), (error.Code, error.Artifact));
     }
 
     [Fact]
