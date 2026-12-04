@@ -44,20 +44,21 @@ public sealed class SnapshotFilesUpdateSource : IFeatureUpdateSource
     public const string ManifestFileName = "snapshot.json";
 
     /// <summary>A <c>snapshot_files@1</c> source of the manifest at <paramref name="manifestPath"/>.</summary>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="reload"/> is not positive, or longer than 49 days.</exception>
     public SnapshotFilesUpdateSource(string manifestPath, TimeSpan? reload = null)
         : this(Type, new LocalSnapshotStorage(manifestPath), reload)
     {
     }
 
     /// <summary>A source of type <paramref name="sourceType"/> that reads the snapshot from <paramref name="storage"/>.</summary>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="reload"/> is not positive.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="reload"/> is not positive, or longer than 49 days.</exception>
     public SnapshotFilesUpdateSource(string sourceType, ISnapshotStorage storage, TimeSpan? reload = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(sourceType);
         ArgumentNullException.ThrowIfNull(storage);
-        if (reload is { } period && period <= TimeSpan.Zero)
+        if (reload is { } period && (period <= TimeSpan.Zero || period > MaxReload))
         {
-            throw new ArgumentOutOfRangeException(nameof(reload), reload, "The reload period must be positive.");
+            throw new ArgumentOutOfRangeException(nameof(reload), reload, "The reload period must be positive and at most 49 days, the longest wait a timer takes.");
         }
 
         SourceType = sourceType;
@@ -172,7 +173,7 @@ public sealed class SnapshotFilesUpdateSource : IFeatureUpdateSource
                 {
                     stream = await Storage.OpenAsync(file, cancellationToken).ConfigureAwait(false);
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                 {
                     throw new FeatureUpdateException(file, string.Empty, $"Cannot read the data file: {ex.Message}",
                         "the manifest names a file that is missing; publish the data files before the manifest", ex);
@@ -304,7 +305,7 @@ internal sealed class SnapshotManifest
         {
             bytes = await storage.ReadManifestAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             throw new FeatureUpdateException(path, string.Empty, $"Cannot read the snapshot manifest: {ex.Message}",
                 "the snapshot directory must contain snapshot.json; a snapshot job writes it after the data files", ex);
@@ -439,8 +440,8 @@ internal sealed class JsonLinesSnapshotReader : IDisposable
         _parts = new EntityKey[_schema.Key.PartCount];
     }
 
-    /// <summary>Reads <paramref name="stream"/> to its end; returns the number of lines that held a record.</summary>
-    public async Task<long> LoadAsync(Stream stream, string path, CancellationToken cancellationToken)
+    /// <summary>Reads <paramref name="stream"/> to its end.</summary>
+    public async Task LoadAsync(Stream stream, string path, CancellationToken cancellationToken)
     {
         if (_buffer.Length == 0)
         {
@@ -448,7 +449,6 @@ internal sealed class JsonLinesSnapshotReader : IDisposable
         }
 
         long line = 0;
-        long records = 0;
         var start = 0;
         var end = 0;
         var eof = false;
@@ -461,10 +461,10 @@ internal sealed class JsonLinesSnapshotReader : IDisposable
                 {
                     if (end > start)
                     {
-                        records += Line(_buffer.AsSpan(start, end - start), path, ++line);
+                        Line(_buffer.AsSpan(start, end - start), path, ++line);
                     }
 
-                    return records;
+                    return;
                 }
 
                 if (start > 0)
@@ -487,20 +487,19 @@ internal sealed class JsonLinesSnapshotReader : IDisposable
                 {
                     read = await stream.ReadAsync(_buffer.AsMemory(end, _buffer.Length - end), cancellationToken).ConfigureAwait(false);
                 }
-                catch (Exception ex) when (ex is IOException || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                 {
                     throw new FeatureUpdateException(path + ":" + (line + 1).ToString(CultureInfo.InvariantCulture), string.Empty,
                         $"Cannot read the data file after line {line.ToString(CultureInfo.InvariantCulture)}: {ex.Message}",
                         "the storage failed while the file was read; the table keeps its version", ex);
                 }
 
-
                 eof = read == 0;
                 end += read;
                 continue;
             }
 
-            records += Line(_buffer.AsSpan(start, newline), path, ++line);
+            Line(_buffer.AsSpan(start, newline), path, ++line);
             start += newline + 1;
             if (line % CancellationCheckLines == 0)
             {
@@ -518,7 +517,7 @@ internal sealed class JsonLinesSnapshotReader : IDisposable
         }
     }
 
-    private int Line(ReadOnlySpan<byte> line, string path, long number)
+    private void Line(ReadOnlySpan<byte> line, string path, long number)
     {
         if (number == 1 && line.StartsWith("\uFEFF"u8))
         {
@@ -532,13 +531,12 @@ internal sealed class JsonLinesSnapshotReader : IDisposable
 
         if (line.Trim(" \t"u8).IsEmpty)
         {
-            return 0;
+            return;
         }
 
         _path = path;
         _line = number;
         Parse(line);
-        return 1;
     }
 
     /// <summary>Writes one record that is no line of a file: errors have no location.</summary>

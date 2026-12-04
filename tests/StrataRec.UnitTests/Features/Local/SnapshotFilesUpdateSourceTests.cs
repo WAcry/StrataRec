@@ -181,10 +181,13 @@ public class SnapshotFilesUpdateSourceTests
         Assert.Contains("snapshot.json", error.Hint, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task AFileThatFailsWhileRead_IsReportedAtItsLocationAndNextLine_AndTheTableKeepsItsVersion()
+    [Theory]
+    [InlineData(typeof(IOException))]
+    [InlineData(typeof(TimeoutException))]
+    [InlineData(typeof(TaskCanceledException))]
+    public async Task AFileThatFailsWhileRead_IsReportedAtItsLocationAndNextLine_AndTheTableKeepsItsVersion(Type failure)
     {
-        var storage = new BreakingStorage(Lines(1, 2, version: 1) + "\n" + """{"key": 3, "ver""");
+        var storage = new BreakingStorage(Lines(1, 2, version: 1) + "\n" + """{"key": 3, "ver""", (Exception)Activator.CreateInstance(failure, "connection reset")!);
         var source = new SnapshotFilesUpdateSource("custom@1", storage);
         var table = Table();
 
@@ -192,7 +195,7 @@ public class SnapshotFilesUpdateSourceTests
 
         Assert.Equal("store://part-0.jsonl:3", error.Location);
         Assert.Equal("Cannot read the data file after line 2: connection reset", error.Reason);
-        Assert.IsType<IOException>(error.InnerException);
+        Assert.IsType(failure, error.InnerException);
         Assert.False(table.Writer.IsReloading);
         Assert.Equal(0, table.Pin().RecordCount);
     }
@@ -306,6 +309,20 @@ public class SnapshotFilesUpdateSourceTests
         var error = Assert.Throws<BindingException>(() => new SnapshotFilesUpdateSourceFactory().Create(Context(settings)));
         Assert.Equal(pointer, error.Pointer);
         Assert.Contains(hint, error.Hint, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(-1, false)]
+    [InlineData(49 * 86400, true)]
+    [InlineData((49 * 86400) + 1, false)]
+    public void AReloadPeriod_IsPositive_AndNoLongerThanATimerWaits(int seconds, bool taken)
+    {
+        var period = TimeSpan.FromSeconds(seconds);
+
+        var made = Record.Exception(() => new SnapshotFilesUpdateSource("snapshot.json", period));
+
+        Assert.True(taken ? made is null : made is ArgumentOutOfRangeException, made?.ToString());
     }
 
     [Fact]
@@ -449,8 +466,8 @@ public class SnapshotFilesUpdateSourceTests
         Assert.False(table.Pin().Find(1L).Found);
     }
 
-    /// <summary>One data file, whose stream fails after <paramref name="content"/>, as a connection that drops.</summary>
-    private sealed class BreakingStorage(string content) : ISnapshotStorage
+    /// <summary>One data file, whose stream fails with <paramref name="failure"/> after <paramref name="content"/>, as a connection that drops.</summary>
+    private sealed class BreakingStorage(string content, Exception failure) : ISnapshotStorage
     {
         public string ManifestLocation => "store://snapshot.json";
 
@@ -458,12 +475,12 @@ public class SnapshotFilesUpdateSourceTests
 
         public string Locate(string file) => "store://" + file;
 
-        public Task<Stream> OpenAsync(string location, CancellationToken cancellationToken) => Task.FromResult<Stream>(new Breaking(System.Text.Encoding.UTF8.GetBytes(content)));
+        public Task<Stream> OpenAsync(string location, CancellationToken cancellationToken) => Task.FromResult<Stream>(new Breaking(System.Text.Encoding.UTF8.GetBytes(content), failure));
 
-        private sealed class Breaking(byte[] content) : MemoryStream(content)
+        private sealed class Breaking(byte[] content, Exception failure) : MemoryStream(content)
         {
             public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
-                Position < Length ? base.ReadAsync(buffer, cancellationToken) : ValueTask.FromException<int>(new IOException("connection reset"));
+                Position < Length ? base.ReadAsync(buffer, cancellationToken) : ValueTask.FromException<int>(failure);
         }
     }
 

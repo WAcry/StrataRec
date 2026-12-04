@@ -253,8 +253,9 @@ public static class StrataRecMetrics
     public static readonly Counter<long> LocalUpdatesDropped = Meter.CreateCounter<long>(Names.LocalUpdatesDropped, "{update}", "Updates the sources of local feature tables could not use.");
 
     /// <summary>
-    /// Time from a stream update's event time (its message's timestamp) to when the table applied it, recorded by a
-    /// stream source for each update once the table serves. Tags: <c>stratarec.source</c>, <c>stratarec.entity</c>.
+    /// Age of a stream message, from its event time (its timestamp), when the source of a local feature table has handled
+    /// it, written or skipped; recorded once the table serves, and not for a message the source dropped. Tags:
+    /// <c>stratarec.source</c>, <c>stratarec.entity</c>.
     /// </summary>
     public static readonly Histogram<double> LocalUpdateLag = Meter.CreateHistogram<double>(Names.LocalUpdateLag, "s",
         "Age of a stream message, from its event time, when the source of a local feature table has handled it (written it, or skipped it); a message it dropped is not measured.", null,
