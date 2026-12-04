@@ -416,12 +416,12 @@ internal sealed class JsonLinesSnapshotReader : IDisposable
     private readonly LocalTableSchema _schema;
     private readonly byte[][] _names;
     private readonly bool[] _seen;
-    private byte[] _buffer;
+    private byte[] _buffer = [];
     private char[] _chars = new char[256];
     private char[] _key = new char[64];
     private readonly EntityKey[] _parts;
     private readonly StringDedup _keyStrings = new();
-    private string _path = string.Empty;
+    private string? _path; // null for a record that is no line of a file
     private long _line;
     private int _cursor;
 
@@ -437,12 +437,16 @@ internal sealed class JsonLinesSnapshotReader : IDisposable
 
         _seen = new bool[_schema.FieldCount];
         _parts = new EntityKey[_schema.Key.PartCount];
-        _buffer = ArrayPool<byte>.Shared.Rent(1 << 16);
     }
 
     /// <summary>Reads <paramref name="stream"/> to its end; returns the number of lines that held a record.</summary>
     public async Task<long> LoadAsync(Stream stream, string path, CancellationToken cancellationToken)
     {
+        if (_buffer.Length == 0)
+        {
+            _buffer = ArrayPool<byte>.Shared.Rent(1 << 16);
+        }
+
         long line = 0;
         long records = 0;
         var start = 0;
@@ -533,15 +537,27 @@ internal sealed class JsonLinesSnapshotReader : IDisposable
 
         _path = path;
         _line = number;
+        Parse(line);
+        return 1;
+    }
+
+    /// <summary>Writes one record that is no line of a file: errors have no location.</summary>
+    public void Write(ReadOnlySpan<byte> record)
+    {
+        _path = null;
+        Parse(record);
+    }
+
+    private void Parse(ReadOnlySpan<byte> record)
+    {
         try
         {
-            Record(line);
-            return 1;
+            Record(record);
         }
         catch (JsonException ex)
         {
             throw Error(string.Empty, $"Invalid JSON at byte {ex.BytePositionInLine?.ToString(CultureInfo.InvariantCulture) ?? "?"}: {ex.Message}",
-                "each line of a snapshot file is one JSON object: {\"key\": …, \"version\": …, \"fields\": {…}}");
+                "a record is one JSON object: {\"key\": …, \"version\": …, \"fields\": {…}}");
         }
     }
 
@@ -550,7 +566,7 @@ internal sealed class JsonLinesSnapshotReader : IDisposable
         var reader = new Utf8JsonReader(line, Strict);
         if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
         {
-            throw Error(string.Empty, "A snapshot line must be a JSON object.", "write {\"key\": …, \"version\": …, \"fields\": {…}}");
+            throw Error(string.Empty, "A record must be a JSON object.", "write {\"key\": …, \"version\": …, \"fields\": {…}}");
         }
 
         var hasKey = false;
@@ -643,23 +659,23 @@ internal sealed class JsonLinesSnapshotReader : IDisposable
             else
             {
                 throw Error("/" + Escape(reader.GetString()!), $"Unknown member '{reader.GetString()}'.",
-                    "a snapshot line has 'key', 'version', 'fields' and, for a tombstone, \"deleted\": true");
+                    "a record has 'key', 'version', 'fields' and, for a tombstone, \"deleted\": true");
             }
         }
 
         if (reader.TokenType != JsonTokenType.EndObject || reader.CurrentDepth != 0 || reader.Read())
         {
-            throw Error(string.Empty, "The line is not one complete JSON object.", "write one JSON object per line");
+            throw Error(string.Empty, "The record is not one complete JSON object.", "write one JSON object per record");
         }
 
         if (!hasKey)
         {
-            throw Error(string.Empty, "The line has no 'key'.", "every record names its entity: \"key\": 10042");
+            throw Error(string.Empty, "The record has no 'key'.", "every record names its entity: \"key\": 10042");
         }
 
         if (version is not { } recordVersion)
         {
-            throw Error(string.Empty, "The line has no 'version'.", "every record carries its event version: \"version\": 17");
+            throw Error(string.Empty, "The record has no 'version'.", "every record carries its event version: \"version\": 17");
         }
 
         if (deleted == true)
@@ -760,7 +776,7 @@ internal sealed class JsonLinesSnapshotReader : IDisposable
 
             if (_seen[field])
             {
-                throw Error(Pointer(field), $"Field '{_schema.Fields[field].Name}' appears twice.", "write each field once per line");
+                throw Error(Pointer(field), $"Field '{_schema.Fields[field].Name}' appears twice.", "write each field once per record");
             }
 
             _seen[field] = true;
@@ -998,7 +1014,7 @@ internal sealed class JsonLinesSnapshotReader : IDisposable
     {
         if (seen)
         {
-            throw Error(pointer, $"'{pointer[1..]}' appears twice.", "write each member once per line");
+            throw Error(pointer, $"'{pointer[1..]}' appears twice.", "write each member once per record");
         }
     }
 
@@ -1007,7 +1023,7 @@ internal sealed class JsonLinesSnapshotReader : IDisposable
             element < 0 ? $"write a {type} value, or null for no value" : $"write a {type} value");
 
     private FeatureUpdateException Error(string pointer, string message, string? hint = null) =>
-        new(_path + ":" + _line.ToString(CultureInfo.InvariantCulture), pointer, message, hint);
+        new(_path is null ? string.Empty : _path + ":" + _line.ToString(CultureInfo.InvariantCulture), pointer, message, hint);
 
     private string Pointer(int field, int element = -1) =>
         "/fields/" + Escape(_schema.Fields[field].Name) + (element < 0 ? string.Empty : "/" + element.ToString(CultureInfo.InvariantCulture));

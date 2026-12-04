@@ -83,12 +83,59 @@
                   "null"
                 ],
                 "examples": [
+                  "kafka@1",
                   "s3_snapshot@1",
                   "snapshot_files@1"
                 ]
               }
             },
             "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "source": {
+                      "const": "kafka@1"
+                    }
+                  },
+                  "required": [
+                    "source"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "source": {},
+                    "topic": {
+                      "description": "The topic whose messages are the table's updates; every partition of it is read.",
+                      "type": "string"
+                    },
+                    "properties": {
+                      "description": "The consumer's librdkafka configuration, passed as written, with at least bootstrap.servers. A value written secret://name is the secret's value, resolved from the host's secret store when the source starts; a credential (a property whose name has password or secret in it, ssl.key.pem, sasl.oauthbearer.config) takes only such a reference. The source sets enable.auto.commit, enable.auto.offset.store, enable.partition.eof and auto.offset.reset itself; it joins no consumer group and commits nothing.",
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "snapshot": {
+                      "description": "The binding of the snapshot that loads the table first, e.g. { \"source\": \"s3_snapshot@1\", \"uri\": \"s3://…\" }: the topic is then read from the position the snapshot covers. It is loaded once (its reload is not used), and again when the topic no longer has where the table is. Without it, the topic is read from its start, which suits a compacted topic: it keeps every key's latest update.",
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "decoder": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "topic",
+                    "properties"
+                  ],
+                  "additionalProperties": false
+                }
+              },
               {
                 "if": {
                   "properties": {

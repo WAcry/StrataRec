@@ -62,6 +62,12 @@ public sealed class BindingContext
     internal ISecretResolver? Secrets { get; }
 
     /// <summary>
+    /// The context of a binding written inside this one's settings, such as the snapshot of <c>kafka@1</c>: its own
+    /// <paramref name="settings"/>, with this binding's name, base directory and secret store.
+    /// </summary>
+    public BindingContext Nested(IReadOnlyDictionary<string, JsonElement> settings) => new(Name, settings, BaseDirectory, Secrets);
+
+    /// <summary>
     /// The absolute directory relative paths resolve against: <paramref name="baseDirectory"/> made absolute against the
     /// current directory as it is now, or the current directory when it is null or empty. Pinned once, so a later change of
     /// the process's current directory changes neither what an instance reads nor which instances plans share.

@@ -15,6 +15,7 @@
     <PackageVersion Include="StackExchange.Redis" Version="3.4.35" />
     <PackageVersion Include="AWSSDK.S3" Version="4.1.3.1" />
     <PackageVersion Include="Grpc.Net.Client" Version="2.85.0" />
+    <PackageVersion Include="Confluent.Kafka" Version="2.16.0" />
     <PackageVersion Include="Google.Protobuf" Version="3.36.2" />
     <PackageVersion Include="Grpc.Tools" Version="2.86.0" />
     <!-- Build-time analyzers -->

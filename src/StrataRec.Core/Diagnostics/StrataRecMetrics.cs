@@ -52,6 +52,7 @@ public static class StrataRecMetrics
         public const string LocalLoadFailures = "stratarec.local.load.failures";
         public const string LocalLoadLastSuccess = "stratarec.local.load.last_success";
         public const string LocalUpdatesDropped = "stratarec.local.updates.dropped";
+        public const string LocalUpdateLag = "stratarec.local.update.lag";
         public const string CacheKeys = "stratarec.cache.keys";
         public const string CacheWrites = "stratarec.cache.writes";
         public const string CacheEvictions = "stratarec.cache.evictions";
@@ -250,6 +251,14 @@ public static class StrataRecMetrics
     /// the table keeps the key's earlier record. Tags: <c>stratarec.source</c>, <c>stratarec.entity</c>.
     /// </summary>
     public static readonly Counter<long> LocalUpdatesDropped = Meter.CreateCounter<long>(Names.LocalUpdatesDropped, "{update}", "Updates the sources of local feature tables could not use.");
+
+    /// <summary>
+    /// Time from a stream update's event time (its message's timestamp) to when the table applied it, recorded by a
+    /// stream source for each update once the table serves. Tags: <c>stratarec.source</c>, <c>stratarec.entity</c>.
+    /// </summary>
+    public static readonly Histogram<double> LocalUpdateLag = Meter.CreateHistogram<double>(Names.LocalUpdateLag, "s",
+        "Time from a stream update's event time to its write into a local feature table.", null,
+        new InstrumentAdvice<double> { HistogramBucketBoundaries = Geometric(0.001, 2, 24) });
 
     /// <summary>
     /// Keys a request read from a tier of a cached source or a service's cache (its items, or its whole call), by what the tier had. Tags: <c>stratarec.source</c>,

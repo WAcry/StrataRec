@@ -1,6 +1,7 @@
 using StrataRec.CommandLine;
 using StrataRec.Features.Cache;
 using StrataRec.Hosting.Manifests;
+using StrataRec.Kafka;
 using StrataRec.KServe;
 using StrataRec.Llm;
 using StrataRec.Pipeline.Operators;
@@ -22,12 +23,12 @@ public static class Program
     /// <summary>
     /// What the tool provides to plans: the built-in operators and binding types, <c>redis@1</c> for distributed caches,
     /// <c>s3_snapshot@1</c> for table snapshots in S3, <c>kserve_v2@1</c> for models served over the Open Inference
-    /// Protocol and the generative operators of StrataRec.Llm. <c>operators</c> and <c>schema</c> list exactly these.
+    /// Protocol, <c>kafka@1</c> for tables kept up to date from a topic and the generative operators of StrataRec.Llm. <c>operators</c> and <c>schema</c> list exactly these.
     /// </summary>
     public static PlanEnvironment CreateEnvironment() => new()
     {
         Operators = OperatorRegistry.CreateDefault().AddLlm(),
-        Bindings = PlanEnvironment.DefaultBindings().AddRedis().AddS3().AddKServe(),
+        Bindings = PlanEnvironment.DefaultBindings().AddRedis().AddS3().AddKServe().AddKafka(),
     };
 
     /// <summary>What <c>--store</c> opens: a directory, or <c>s3://bucket/prefix</c> with the AWS SDK's default configuration.</summary>
