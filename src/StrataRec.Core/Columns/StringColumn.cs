@@ -22,7 +22,7 @@ public sealed class StringColumn : ColumnBuffer
     }
 
     /// <summary>The rented array, indexed by physical row (at least <see cref="ColumnBuffer.Capacity"/> long); a writer
-    /// marks the rows it wrote valid. Replaced when the table is compacted.</summary>
+    /// marks the rows it wrote valid. Replaced when the table is compacted: one read before is not used afterwards.</summary>
     public string?[] Values => _values;
 
     /// <summary>Returns the string at <paramref name="row"/>; empty when the row was never written.</summary>

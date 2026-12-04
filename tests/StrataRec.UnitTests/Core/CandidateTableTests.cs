@@ -362,7 +362,7 @@ public class CandidateTableTests
         AssertWritten(table, [701, 4, 1_000, 42, .. Enumerable.Range(2_001, 200).Select(key => (long)key)]);
 
         memory.Release();
-        Assert.Empty(pool.Out);
+        pool.AssertEveryArrayCameBackOnce();
     }
 
     [Fact]
@@ -374,6 +374,7 @@ public class CandidateTableTests
         AppendWritten(table, 1, 64);
         var scores = ((ScalarColumn<double>)table.TryGetSlot(1)!).Values;
         var seen = scores.AsSpan(0, 64).ToArray();
+        var strings = pool.Out.OfType<string[]>().Count();
 
         memory.Hold(); // a call that may have been handed any array of the request, and reads it until it ends
         table.Rows.Truncate(2);
@@ -383,10 +384,35 @@ public class CandidateTableTests
         Assert.Equal(seen, scores.AsSpan(0, 64).ToArray());
         AssertWritten(table, [1, 2]);
 
+        // The string column has its new values beside the old; the string lists' elements were not copied beside theirs.
+        Assert.Equal(strings + 1, pool.Out.OfType<string[]>().Count());
+
         memory.Release();
         Assert.Contains(scores, pool.Out);
         memory.Release();
-        Assert.Empty(pool.Out);
+        pool.AssertEveryArrayCameBackOnce();
+    }
+
+    [Fact]
+    public void Compact_NeverLeavesAListsElementsInALongerArray()
+    {
+        var pool = new LedgerPool();
+        var memory = new RequestMemory(pool);
+        var table = new CandidateTable(new TableSchema(EntityKeyType.Int64, new[] { ColumnType.Int64, ColumnType.Parse("list<float32>") }), 128, memory);
+        var first = table.AppendRows(Enumerable.Range(1, 128).Select(key => (long)key).ToArray());
+        var vectors = (ListColumn<float>)table.GetOrCreateSlot(1);
+        var vector = Enumerable.Range(0, 16_384).Select(i => (float)i).ToArray();
+        vectors.Set(first + 100, vector);
+        var before = pool.Out.OfType<float[]>().Sum(a => a.Length);
+
+        table.Rows.Replace(new[] { first + 100 }, allowDrop: true);
+        table.Compact();
+
+        Assert.Equal(vector, vectors.Get(0).ToArray());
+        Assert.True(pool.Out.OfType<float[]>().Sum(a => a.Length) <= before);
+
+        memory.Release();
+        pool.AssertEveryArrayCameBackOnce();
     }
 
     private static CandidateTable WideTable(int capacity, RequestMemory memory) => new(
@@ -475,10 +501,19 @@ public class CandidateTableTests
         return tags;
     }
 
-    /// <summary>Knows which arrays are out, and fails when one comes back that is not (twice, or never rented).</summary>
+    /// <summary>Knows which arrays are out, and counts the ones that come back when they are not (twice, or never
+    /// rented): a request's last release swallows what its pool throws.</summary>
     private sealed class LedgerPool : IBufferPool
     {
         public HashSet<Array> Out { get; } = new(ReferenceEqualityComparer.Instance);
+
+        public int Strays { get; private set; }
+
+        public void AssertEveryArrayCameBackOnce()
+        {
+            Assert.Empty(Out);
+            Assert.Equal(0, Strays);
+        }
 
         public T[] Rent<T>(int minimumLength)
         {
@@ -489,7 +524,7 @@ public class CandidateTableTests
 
         public void Return<T>(T[] array, bool clearArray)
         {
-            Assert.True(Out.Remove(array), "an array came back twice, or one the pool never gave");
+            Strays += Out.Remove(array) ? 0 : 1;
             if (clearArray)
             {
                 Array.Clear(array);

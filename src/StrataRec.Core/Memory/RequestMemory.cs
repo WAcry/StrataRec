@@ -75,6 +75,8 @@ public sealed class RequestMemory
     private int _leaseCount;
     private int _holders = 1;
     private bool _returned;
+    private Exception? _refusal; // the first buffer the pool did not take back early, and how many
+    private int _refused;
 
     /// <param name="ended">Told once, after the last <see cref="Release"/> has returned every buffer.</param>
     /// <param name="events">Told of buffers the pool would not take back; null reports nothing.</param>
@@ -148,10 +150,24 @@ public sealed class RequestMemory
     }
 
     /// <summary>
-    /// Gives back, before the request ends, a buffer its owner has replaced and nothing of the request reads any more.
-    /// It goes back now only while no external call of the request is running: a call may have been handed any buffer
-    /// and reads it until it really ends. Otherwise, and for a buffer that is not at <paramref name="lease"/>, nothing
-    /// happens and the buffer goes back with the request.
+    /// Whether no external call of the request is running: only then does <see cref="ReturnEarly{T}"/> give a buffer back.
+    /// </summary>
+    internal bool NoCallRunning
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _holders == 1;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Gives back, before the request ends, a buffer its owner is done with and nothing of the request reads any more:
+    /// now only while no external call of the request is running (a call may have been handed any buffer and uses it
+    /// until it really ends) and the buffer is at <paramref name="lease"/>, with the request otherwise. Never throws
+    /// for the pool: a buffer it will not take back is reported with those of <see cref="Release"/>.
     /// </summary>
     internal void ReturnEarly<T>(T[] array, int lease)
     {
@@ -165,7 +181,18 @@ public sealed class RequestMemory
             _leases[lease] = default;
         }
 
-        Returner<T>.Instance.Return(_pool, array);
+        try
+        {
+            Returner<T>.Instance.Return(_pool, array);
+        }
+        catch (Exception ex)
+        {
+            lock (_gate)
+            {
+                _refusal ??= ex;
+                _refused++;
+            }
+        }
     }
 
     /// <summary>
@@ -199,6 +226,8 @@ public sealed class RequestMemory
     /// </returns>
     public int Release()
     {
+        Exception? failure;
+        int failed;
         lock (_gate)
         {
             if (_holders <= 0)
@@ -214,6 +243,8 @@ public sealed class RequestMemory
 
             _returned = true;
             RentedBytes = 0;
+            failure = _refusal;
+            failed = _refused;
         }
 
         // Once _returned is set no Rent touches the ledger (it checks under the lock and gives a late lease straight back),
@@ -222,9 +253,6 @@ public sealed class RequestMemory
         var count = _leaseCount;
         _leases = Array.Empty<Lease>();
         _leaseCount = 0;
-        Exception? failure = null;
-        var failed = 0;
-        var held = 0;
         for (var i = 0; i < count; i++)
         {
             if (leases[i].Array is not { } array)
@@ -232,7 +260,6 @@ public sealed class RequestMemory
                 continue; // given back early
             }
 
-            held++;
             try
             {
                 leases[i].Returner.Return(_pool, array);
@@ -252,7 +279,7 @@ public sealed class RequestMemory
         if (failure is not null)
         {
             _events?.Report(RequestEvent.BufferReturnFailed, _subject, _requestId,
-                $"the buffer pool did not take back {failed} of {held} buffer(s), left to the GC: {ExceptionText.Of(failure)}");
+                $"the buffer pool did not take back {failed} of {count} buffer(s), left to the GC: {ExceptionText.Of(failure)}");
         }
 
         _ended?.RequestEnded(); // also when the pool threw: what the request borrowed must not stay borrowed

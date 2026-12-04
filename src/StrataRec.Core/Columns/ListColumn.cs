@@ -75,7 +75,7 @@ public sealed class ListColumn<T> : ListColumn
             throw new ArgumentException($"{type} is not stored as {typeof(T).Name} elements.", nameof(type));
         }
 
-        _arena = memory.Rent<T>(ArenaLength(capacity), out _arenaLease);
+        _arena = memory.Rent<T>(checked((int)ArenaLength(0, capacity)), out _arenaLease);
     }
 
     public ReadOnlySpan<T> Get(int row) => _arena.AsSpan(_starts[row], _lengths[row]);
@@ -140,35 +140,51 @@ public sealed class ListColumn<T> : ListColumn
         SetValidity(row, valid);
     }
 
-    /// <summary>The elements move too, one row's after another's, into a new array for them and the rows still to come.</summary>
+    /// <summary>
+    /// The elements move too, one row's after another's, when that leaves them in a shorter array and the one they
+    /// leave goes back now; otherwise they stay where they are.
+    /// </summary>
     protected override void GatherValues(ReadOnlySpan<int> rows, int newCapacity)
     {
-        var used = 0;
+        var used = 0L;
         foreach (var row in rows)
         {
-            used = checked(used + _lengths[row]);
+            used += _lengths[row];
         }
 
-        var arena = Memory.Rent<T>(checked(used + ArenaLength(newCapacity - rows.Length)), out var arenaLease);
+        // A copy beside an array that a running call keeps rented would only add to what the request holds.
+        var length = (int)Math.Min(_arena.Length, ArenaLength(used, newCapacity - rows.Length));
+        var move = length < _arena.Length && Memory.NoCallRunning;
+        var arenaLease = _arenaLease;
+        var arena = move ? Memory.Rent<T>(length, out arenaLease) : _arena;
         var starts = Memory.RentCleared<int>(newCapacity, out var startsLease);
         var lengths = Memory.RentCleared<int>(newCapacity, out var lengthsLease);
         var next = 0;
         for (var i = 0; i < rows.Length; i++)
         {
-            var length = _lengths[rows[i]];
-            _arena.AsSpan(_starts[rows[i]], length).CopyTo(arena.AsSpan(next));
-            starts[i] = next;
-            lengths[i] = length;
-            next += length;
+            var (start, count) = (_starts[rows[i]], _lengths[rows[i]]);
+            if (move)
+            {
+                _arena.AsSpan(start, count).CopyTo(arena.AsSpan(next));
+                start = next;
+                next += count;
+            }
+
+            starts[i] = start;
+            lengths[i] = count;
         }
 
         Replace(ref _starts, ref _startsLease, starts, startsLease);
         Replace(ref _lengths, ref _lengthsLease, lengths, lengthsLease);
-        Replace(ref _arena, ref _arenaLease, arena, arenaLease);
-        _arenaUsed = next;
+        if (move)
+        {
+            Replace(ref _arena, ref _arenaLease, arena, arenaLease);
+            _arenaUsed = next;
+        }
     }
 
-    private int ArenaLength(int rows) => Math.Max(16, checked(rows * (Type.IsFixedLength ? Type.FixedLength : 4)));
+    /// <summary>Room for <paramref name="elements"/> and for the lists of <paramref name="rows"/> rows still to be written.</summary>
+    private long ArenaLength(long elements, int rows) => Math.Max(16, elements + ((long)rows * (Type.IsFixedLength ? Type.FixedLength : 4)));
 
     private static bool Stores(StorageKind element) => element switch
     {

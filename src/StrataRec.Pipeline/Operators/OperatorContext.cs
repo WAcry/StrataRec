@@ -125,6 +125,9 @@ public sealed class OperatorContext : IServiceCallScope
     internal int CallsAnswered => Volatile.Read(ref _callsAnswered);
 
     /// <summary>The committed version of a column (or its fixed slot); null when not produced in this request.</summary>
+    /// <remarks>An array or a span taken from the buffer (a column's values, a list's elements) and the row numbers
+    /// that go with it are for this node: between nodes the table may be compacted, which renumbers the rows and gives
+    /// the arrays it replaces back to the pool. What a later node needs is read again there, or copied.</remarks>
     public ColumnBuffer? Read(in ColumnRef column) => _state.ReadColumn(column.FixedSlot, column.LogicalId);
 
     /// <summary>

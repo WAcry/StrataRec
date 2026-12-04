@@ -20,7 +20,7 @@ public sealed class ScalarColumn<T> : ColumnBuffer
     }
 
     /// <summary>The value array; indices are physical rows. Length may exceed <see cref="ColumnBuffer.Capacity"/>.
-    /// Replaced when the table is compacted.</summary>
+    /// Replaced when the table is compacted: one read before is not used afterwards.</summary>
     public T[] Values => _values;
 
     public Span<T> Span => _values.AsSpan(0, Capacity);

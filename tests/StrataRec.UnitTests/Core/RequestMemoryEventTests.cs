@@ -15,11 +15,12 @@ public sealed class RequestMemoryEventTests
         var pool = new RefusingPool();
         var ended = new Ended();
         var memory = new RequestMemory(pool, ended, events, "home_feed", "req-1");
-        _ = memory.Rent<float>(16);
+        var early = memory.Rent<float>(16, out var lease);
         _ = memory.Rent<int>(16);
         _ = memory.Rent<float>(16);
 
-        Assert.Equal(0, memory.Release()); // never throws for the pool: the last release may run on a client's thread
+        memory.ReturnEarly(early, lease); // never throws for the pool: it runs in the middle of a compaction
+        Assert.Equal(0, memory.Release()); // nor does the last release, which may run on a client's thread
         Assert.Equal((1, true), (pool.Taken, memory.IsReturned));
         Assert.Equal(1, ended.Count);
 
