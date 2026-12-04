@@ -114,20 +114,13 @@ public sealed class MultiSourceRecallFactory : IOperatorFactory
             for (var i = 0; i < config.SourceOrder.Count; i++)
             {
                 var name = config.SourceOrder[i];
-                if (!byName.ContainsKey(name))
-                {
-                    context.Error($"/source_order/{i}", "RECALL_UNKNOWN_SOURCE", $"'{name}' has no entry in parameter '{config.QuotasParam}'.",
-                        Spelling.DidYouMean(name, byName.Keys) ?? $"give it a quota in '{config.QuotasParam}', or remove it from source_order");
-                    return null;
-                }
-
                 if (names.Contains(name))
                 {
                     context.Error($"/source_order/{i}", "RECALL_SOURCE_ORDER", $"'{name}' is listed twice in source_order.", "list each source once");
                     return null;
                 }
 
-                if (!context.TryParam(byName[name].Name, $"/source_order/{i}", out _))
+                if (!HasQuota(context, config, byName, name, $"/source_order/{i}"))
                 {
                     return null;
                 }
@@ -190,29 +183,8 @@ public sealed class MultiSourceRecallFactory : IOperatorFactory
         foreach (var (name, values) in config.Queries)
         {
             var at = "/queries/" + JsonPointer.Escape(name);
-            var index = -1;
-            for (var i = 0; i < sources.Length; i++)
-            {
-                if (sources[i] is not null && sources[i].Name == name)
-                {
-                    index = i;
-                }
-            }
-
-            if (index < 0)
-            {
-                // Not a source of the quotas, or one that could not be bound (reported already).
-                if (!quotas.ContainsKey(name))
-                {
-                    context.Error(at, "RECALL_UNKNOWN_SOURCE", $"'{name}' has a query but no entry in parameter '{config.QuotasParam}'.",
-                        Spelling.DidYouMean(name, quotas.Keys) ?? $"give it a quota in '{config.QuotasParam}', or remove its query");
-                }
-
-                ok = false;
-                continue;
-            }
-
-            if (!context.TryParam(quotas[name].Name, at, out _))
+            var index = SourceIndex(sources, name);
+            if (!HasQuota(context, config, quotas, name, at) || index < 0)
             {
                 ok = false;
                 continue;
@@ -281,20 +253,8 @@ public sealed class MultiSourceRecallFactory : IOperatorFactory
             var rank = columns.Rank is null ? null : TryWriteSourceColumn(context, columns.Rank, at + "/rank", ColumnType.Int64, "position");
             var score = columns.Score is null ? null : TryWriteSourceColumn(context, columns.Score, at + "/score", ColumnType.Float64, "score");
             ok &= (columns.Rank is null || rank is not null) && (columns.Score is null || score is not null);
-            var index = Array.FindIndex(sources, source => source is not null && source.Name == name);
-            if (index < 0)
-            {
-                if (!quotas.ContainsKey(name))
-                {
-                    context.Error(at, "RECALL_UNKNOWN_SOURCE", $"'{name}' has columns but no entry in parameter '{config.QuotasParam}'.",
-                        Spelling.DidYouMean(name, quotas.Keys) ?? $"give it a quota in '{config.QuotasParam}', or remove its columns");
-                }
-
-                ok = false;
-                continue;
-            }
-
-            if (!context.TryParam(quotas[name].Name, at, out _))
+            var index = SourceIndex(sources, name);
+            if (!HasQuota(context, config, quotas, name, at) || index < 0)
             {
                 ok = false;
                 continue;
@@ -304,6 +264,33 @@ public sealed class MultiSourceRecallFactory : IOperatorFactory
         }
 
         return ok;
+    }
+
+    /// <summary>Whether the source <paramref name="name"/>, named at <paramref name="at"/>, has a quota the node reads; reports it when not.</summary>
+    private static bool HasQuota(OperatorCompileContext context, MultiSourceRecallConfig config, Dictionary<string, ParamRef> quotas, string name, string at)
+    {
+        if (quotas.TryGetValue(name, out var quota))
+        {
+            return context.TryParam(quota.Name, at, out _);
+        }
+
+        context.Error(at, "RECALL_UNKNOWN_SOURCE", $"'{name}' is no source: it has no entry in parameter '{config.QuotasParam}'.",
+            Spelling.DidYouMean(name, quotas.Keys) ?? $"give it a quota in '{config.QuotasParam}', or remove '{name}' here");
+        return false;
+    }
+
+    /// <summary>Where the source <paramref name="name"/> is; -1 when it has no quota, or could not be bound (reported already).</summary>
+    private static int SourceIndex(SourceEntry[] sources, string name)
+    {
+        for (var i = 0; i < sources.Length; i++)
+        {
+            if (sources[i] is not null && sources[i].Name == name)
+            {
+                return i;
+            }
+        }
+
+        return -1;
     }
 
     private static OutputColumn? TryWriteSourceColumn(OperatorCompileContext context, string name, string at, ColumnType type, string what)

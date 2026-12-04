@@ -84,10 +84,19 @@ public sealed class BindingContext
     /// now and when the reference is resolved.</param>
     /// <exception cref="BindingException">The value is not a <c>secret://</c> reference with a name; it is
     /// <see cref="BindingException.Confidential"/>.</exception>
-    public SecretReference SecretReference(JsonElement value, string pointer)
+    public SecretReference SecretReference(JsonElement value, string pointer) =>
+        SecretReference(value.ValueKind == JsonValueKind.String ? value.GetString() : null, pointer);
+
+    /// <summary>
+    /// A setting's value, read by hand as a string (such as a value of a map of strings), as a reference to a secret: as
+    /// <see cref="SecretReference(JsonElement, string)"/>.
+    /// </summary>
+    /// <param name="pointer">The value's pointer within the binding, e.g. <c>/headers/authorization</c>.</param>
+    /// <exception cref="BindingException">The value is not a <c>secret://</c> reference with a name; it is
+    /// <see cref="BindingException.Confidential"/>.</exception>
+    public SecretReference SecretReference(string? text, string pointer)
     {
         ArgumentNullException.ThrowIfNull(pointer);
-        var text = value.ValueKind == JsonValueKind.String ? value.GetString() : null;
         if (text is null || !text.StartsWith(Bindings.SecretReference.Scheme, StringComparison.Ordinal) || text.Length == Bindings.SecretReference.Scheme.Length)
         {
             var setting = SettingName(pointer);

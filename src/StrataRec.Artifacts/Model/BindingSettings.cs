@@ -18,7 +18,7 @@ namespace StrataRec.Artifacts.Model;
 /// </summary>
 /// <remarks>
 /// <para>A member of type <see cref="LocalFile"/> or <see cref="SecretReference"/> is bound by the binding's context
-/// (<see cref="BindingContext.LocalFile"/>, <see cref="BindingContext.SecretReference"/>): a path resolved against the
+/// (<see cref="BindingContext.LocalFile"/>, <see cref="BindingContext.SecretReference(System.Text.Json.JsonElement, string)"/>): a path resolved against the
 /// pinned base directory, a reference resolved through the host's store at load, each knowing its setting's pointer for
 /// the errors of the load.</para>
 /// <para>Compile time only: factories bind when they create an instance, never on a request.</para>

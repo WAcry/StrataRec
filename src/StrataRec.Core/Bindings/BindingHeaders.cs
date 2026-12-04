@@ -1,4 +1,3 @@
-using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace StrataRec.Core.Bindings;
@@ -61,8 +60,7 @@ public sealed partial class BindingHeaders
             var value = headers[name];
             if (value.StartsWith(SecretReference.Scheme, StringComparison.Ordinal) || name == "authorization")
             {
-                using var document = JsonDocument.Parse(JsonSerializer.SerializeToUtf8Bytes(value));
-                bound[i] = (name, null, context.SecretReference(document.RootElement, pointer));
+                bound[i] = (name, null, context.SecretReference(value, pointer));
             }
             else
             {

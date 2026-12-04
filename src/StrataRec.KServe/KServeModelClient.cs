@@ -142,7 +142,8 @@ public sealed class KServeModelClient : IServiceClient, ILoadable, IDisposable
         error = null;
         var request = new ModelInferRequest { ModelName = Model, ModelVersion = call.Version ?? string.Empty, Id = call.RequestId };
 
-        // One array of the call's own: a call abandoned at its timeout may still be sending it after the inputs went back.
+        // The call's own array, not the inputs' pooled memory: UnsafeWrap does not copy, and a call abandoned at its timeout
+        // may still be sending after the inputs are reused.
         var raw = GC.AllocateUninitializedArray<byte>(total);
         var at = 0;
         foreach (var input in inputs)

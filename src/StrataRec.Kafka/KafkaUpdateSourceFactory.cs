@@ -147,8 +147,7 @@ public sealed class KafkaUpdateSourceFactory : BindingFactory<IFeatureUpdateSour
             var value = given[name];
             if (value.StartsWith(SecretReference.Scheme, StringComparison.Ordinal) || IsCredential(name))
             {
-                using var document = JsonDocument.Parse(JsonSerializer.Serialize(value));
-                properties.Add((name, null, context.SecretReference(document.RootElement, pointer)));
+                properties.Add((name, null, context.SecretReference(value, pointer)));
             }
             else
             {

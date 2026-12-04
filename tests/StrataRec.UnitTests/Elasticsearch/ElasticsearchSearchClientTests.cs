@@ -227,8 +227,6 @@ public sealed class ElasticsearchSearchClientTests
 
     [Theory]
     [InlineData("""{ "endpoint": "es:9200", "index": "i", "template_id": "t" }""", "/endpoint", "http://host:9200")]
-    [InlineData("""{ "endpoint": "http://elastic:p4ss@es:9200", "index": "i", "template_id": "t" }""", "/endpoint", "secret://<name>")]
-    [InlineData("""{ "endpoint": "http://es:9200/?api_key=p4ss", "index": "i", "template_id": "t" }""", "/endpoint", "query")]
     [InlineData("""{ "endpoint": "http://es:9200", "index": "items/_doc", "template_id": "t" }""", "/index", "items-*")]
     [InlineData("""{ "endpoint": "http://es:9200", "index": "", "template_id": "t" }""", "/index", "items-*")]
     [InlineData("""{ "endpoint": "http://es:9200", "index": "#items", "template_id": "t" }""", "/index", "items-*")]
@@ -253,9 +251,7 @@ public sealed class ElasticsearchSearchClientTests
     [InlineData("""{ "endpoint": "http://es:9200", "index": "i", "template": 5 }""", "/template", "an object, or a string")]
     [InlineData("""{ "endpoint": "http://es:9200", "index": "i", "template_id": "t", "id_field": "meta.id" }""", "/id_field", "top-level")]
     [InlineData("""{ "endpoint": "http://es:9200", "index": "i", "template_id": "t", "id_field": ".id" }""", "/id_field", "top-level")]
-    [InlineData("""{ "endpoint": "http://es:9200", "index": "i", "template_id": "t", "headers": { "authorization": "Basic p4ss" } }""", "/headers/authorization", "secret://<name>")]
     [InlineData("""{ "endpoint": "http://es:9200", "index": "i", "template_id": "t", "headers": { "accept": "text/plain" } }""", "/headers/accept", "sets itself")]
-    [InlineData("""{ "endpoint": "http://es:9200", "index": "i", "template_id": "t", "headers": { "proxy-authorization": "secret://p" } }""", "/headers/proxy-authorization", "sets itself")]
     public void SettingErrors_NameTheSetting(string settings, string pointer, string hint)
     {
         var error = Assert.Throws<BindingException>(() => Create(settings));

@@ -62,7 +62,7 @@ public interface ISecretResolver
 /// <summary>
 /// A credential named in a binding (<c>"credentials": "secret://interaction-store-token"</c>), resolved by the host's
 /// <see cref="ISecretResolver"/> when the instance loads. A member of this type in a factory's settings type takes one
-/// (<see cref="BindingContext.SecretReference"/> binds it); only the name and the setting's pointer are kept.
+/// (<see cref="BindingContext.SecretReference(System.Text.Json.JsonElement, string)"/> binds it); only the name and the setting's pointer are kept.
 /// </summary>
 public sealed class SecretReference
 {
