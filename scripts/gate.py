@@ -287,7 +287,7 @@ def names(repo):
 
 def layers(repo):
     """Project references point up the table of docs/architecture.md only; friend assemblies do not multiply."""
-    order = re.findall(r"^\| `(StrataRec\.[A-Za-z.]+)` \|", repo.read("docs/architecture.md"), re.M)
+    order = re.findall(r"^\| `(StrataRec\.[A-Za-z0-9.]+)` \|", repo.read("docs/architecture.md"), re.M)
     for path in repo.under(("src/",), (".csproj",)):
         project = os.path.basename(path)[:-len(".csproj")]
         if project not in order:
