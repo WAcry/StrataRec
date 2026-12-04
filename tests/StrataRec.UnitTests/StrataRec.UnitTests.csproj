@@ -31,6 +31,7 @@
     <ProjectReference Include="..\..\src\StrataRec.Hosting\StrataRec.Hosting.csproj" />
     <ProjectReference Include="..\..\src\StrataRec.Redis\StrataRec.Redis.csproj" />
     <ProjectReference Include="..\..\src\StrataRec.S3\StrataRec.S3.csproj" />
+    <ProjectReference Include="..\..\src\StrataRec.KServe\StrataRec.KServe.csproj" />
     <ProjectReference Include="..\..\src\StrataRec.Llm\StrataRec.Llm.csproj" />
   </ItemGroup>
 
@@ -46,6 +47,7 @@
     <Compile Include="..\Shared\TestTemp.cs" LinkBase="Shared" />
     <Compile Include="..\Shared\ReleaseStores.cs" LinkBase="Shared" />
     <Compile Include="..\Shared\S3\*.cs" LinkBase="Shared\S3" />
+    <Compile Include="..\Shared\KServe\*.cs" LinkBase="Shared\KServe" />
   </ItemGroup>
 
 </Project>

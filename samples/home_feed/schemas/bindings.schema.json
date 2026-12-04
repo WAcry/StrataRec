@@ -347,6 +347,7 @@
             "type": "string",
             "examples": [
               "fixed_text@1",
+              "kserve_v2@1",
               "linear@1",
               "memory_list@1",
               "memory_vectors@1",
@@ -530,6 +531,50 @@
               "required": [
                 "inputs",
                 "outputs"
+              ],
+              "additionalProperties": false
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "client": {
+                  "const": "kserve_v2@1"
+                }
+              },
+              "required": [
+                "client"
+              ]
+            },
+            "then": {
+              "properties": {
+                "client": {},
+                "timeout_ms": {},
+                "cache": {},
+                "endpoint": {
+                  "description": "The server's gRPC endpoint: http://host:port (HTTP/2 without TLS, as Triton's 8001) or https://host:port.",
+                  "type": "string"
+                },
+                "model": {
+                  "description": "The model's name on the server; without it, the service's name in the bindings.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "headers": {
+                  "description": "Headers of every request, e.g. { \"authorization\": \"secret://triton_token\" }: a value written secret://name is the secret's whole value, resolved from the host's secret store at load (for a bearer token, Bearer …). Names are lowercase; the protocol's own (content-type, te, grpc-…) cannot be set.",
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "endpoint"
               ],
               "additionalProperties": false
             }

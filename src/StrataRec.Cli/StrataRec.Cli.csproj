@@ -13,6 +13,7 @@
     <ProjectReference Include="..\StrataRec.CommandLine\StrataRec.CommandLine.csproj" />
     <ProjectReference Include="..\StrataRec.Redis\StrataRec.Redis.csproj" />
     <ProjectReference Include="..\StrataRec.S3\StrataRec.S3.csproj" />
+    <ProjectReference Include="..\StrataRec.KServe\StrataRec.KServe.csproj" />
     <ProjectReference Include="..\StrataRec.Llm\StrataRec.Llm.csproj" />
   </ItemGroup>
 

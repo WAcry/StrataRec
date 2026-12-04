@@ -28,7 +28,8 @@
 | `StrataRec.Redis` | `redis@1`：缓存的分布式层 | Features |
 | `StrataRec.Llm` | 大模型类算子和提示词模板 | Pipeline |
 | `StrataRec.S3` | 发布存储和本地表快照放在 S3 | Hosting |
-| `StrataRec.Cli` | 可执行文件：内置组件加三个扩展包 | CommandLine、Redis、Llm、S3 |
+| `StrataRec.KServe` | `kserve_v2@1`：经 Open Inference Protocol（gRPC）调用的模型 | Artifacts |
+| `StrataRec.Cli` | 可执行文件：内置组件加四个扩展包 | CommandLine、Redis、Llm、S3、KServe |
 
 ## 扩展点
 
