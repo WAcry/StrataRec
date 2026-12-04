@@ -374,6 +374,45 @@ public sealed class DeclarationTests
         Assert.Contains(errors, d => d.Code == "NAME_NOT_DECLARED" && d.Message.Contains("'col.probe.y'", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// b's new recall reads a request column only a declares, and its quota map has entries only from a. Compiling b
+    /// alone finds both; the release reports the first as not declared, and the second is another mistake of the same
+    /// node, reported too.
+    /// </summary>
+    [Fact]
+    public void AnotherMistakeOfAReaderWithANameAnotherArmDeclares_IsReportedToo()
+    {
+        var host = HomeFeedTestHost.Load();
+        host.Request.Pipeline.ParamSchema["probe_m"] = new ParamSpec { Type = "map<string,int64>", Min = 0, Max = 4 };
+        host.Request.Pipeline.Params["probe_m"] = new JsonObject();
+        var request = With(host.Request,
+        [
+            Treatment("a", """{ "params": { "probe_m": { "popular": 1 } }, "request_columns": { "flag": { "type": "bool?" } } }"""),
+            Treatment("b", """{ "nodes": { "more": { "order": 101, "op": "MultiSourceRecall@1", "when": "true || (req.flag ?? false)", "config": { "quotas_param": "probe_m" } } } }"""),
+        ], validateArmsIndependently: true);
+
+        var errors = PlanCompiler.Compile(request, host.Environment).Diagnostics.Where(d => d.IsError).Select(d => (d.Code, d.Artifact, d.Pointer)).ToList();
+
+        Assert.Contains(("NAME_NOT_DECLARED", "experiment:b", "/arms/t/nodes/more"), errors);
+        Assert.Contains(("PARAM_UNKNOWN", "experiment:b", "/arms/t/nodes/more/config/quotas_param"), errors);
+        Assert.DoesNotContain(errors, e => e.Code == "EXPR_UNKNOWN_NAME");
+    }
+
+    /// <summary>Where an operator binds the column, compiling b alone finds the mistake as an unknown column; it is reported once.</summary>
+    [Fact]
+    public void AColumnAnotherArmDeclares_BoundByAnOperator_IsReportedOnce()
+    {
+        var host = HomeFeedTestHost.Load();
+        var request = With(host.Request,
+        [
+            Treatment("a", """{ "columns": { "probe.c": { "type": "float64?" } } }"""),
+            Treatment("b", """{ "nodes": { "agg": { "order": 1200, "op": "GroupAggregate@1", "config": { "outputs": { "probe.s": { "fn": "sum", "value_col": "probe.c" } } } } } }"""),
+        ], validateArmsIndependently: true);
+
+        var error = Assert.Single(PlanCompiler.Compile(request, host.Environment).Diagnostics, d => d.IsError);
+        Assert.Equal(("NAME_NOT_DECLARED", "experiment:b", "/arms/t/nodes/agg"), (error.Code, error.Artifact, error.Pointer));
+    }
+
     /// <summary>Compiling each arm alone finds the same mistake, as an unknown name; it is reported once.</summary>
     [Theory]
     [InlineData(false)]

@@ -356,14 +356,17 @@ internal sealed partial class UnifiedCompilation
                 if (resolves is not null)
                 {
                     resolves.Add("PATCH_CONFLICT " + op.Path + (op.Path.Equals(placeholder) ? string.Empty : " / " + placeholder));
-                    continue;
+                }
+                else
+                {
+                    _diagnostics.Error("PATCH_CONFLICT", naming.Artifact, naming.PointerPrefix + op.Path,
+                        $"Arms '{naming.Id}' and '{deleting.Id}' (layers '{_layers[naming.LayerIndex]}' and '{_layers[deleting.LayerIndex]}') can be assigned to the same request. "
+                        + $"'{naming.Id}' sets '{placeholder}' to {{}}, which changes nothing by itself, but merged after '{deleting.Id}' "
+                        + $"{(op.Kind == PatchOpKind.Delete ? "deletes" : "replaces")} '{op.Path}', it creates an object there again, so what a request in both runs depends on the order of the layers.",
+                        $"remove '{op.Path}' from the patch of '{naming.Id}'; or let one take the other's traffic where both are assigned: {YieldHint(naming, deleting)}");
                 }
 
-                _diagnostics.Error("PATCH_CONFLICT", naming.Artifact, naming.PointerPrefix + placeholder,
-                    $"Arms '{naming.Id}' and '{deleting.Id}' (layers '{_layers[naming.LayerIndex]}' and '{_layers[deleting.LayerIndex]}') can be assigned to the same request. "
-                    + $"'{naming.Id}' sets '{placeholder}' to {{}}, which changes nothing by itself, but merged after '{deleting.Id}' "
-                    + $"{(op.Kind == PatchOpKind.Delete ? "deletes" : "replaces")} '{op.Path}', it creates '{placeholder}' again, so what a request in both runs depends on the order of the layers.",
-                    $"remove the {{}}; or let one take the other's traffic where both are assigned: {YieldHint(naming, deleting)}");
+                break;
             }
         }
     }
@@ -741,14 +744,14 @@ internal sealed partial class UnifiedCompilation
     }
 
     /// <summary>
-    /// Whether the release reports <c>NAME_NOT_DECLARED</c> at or above where <paramref name="d"/> points with only
-    /// <paramref name="arm"/> assigned, which is what compiling the arm alone sees: a name only another arm declares is
-    /// that at its reader, and an unknown name below it in that compile. Compared as found, not as attributed: the reader
-    /// and a site below it can be reported in different files.
+    /// Whether <paramref name="d"/> is an unknown name at or below a reader where the release reports
+    /// <c>NAME_NOT_DECLARED</c> with only <paramref name="arm"/> assigned, which is what compiling the arm alone sees: a
+    /// name only another arm declares is that at its reader, and an unknown name there in that compile. Compared as
+    /// found, not as attributed: the reader and a site below it can be reported in different files.
     /// </summary>
     private bool Undeclared(ConfigDiagnostic d, ArmPatch arm)
     {
-        if (d.Artifact != _pipelineLabel)
+        if (d.Artifact != _pipelineLabel || d.Code is not ("EXPR_UNKNOWN_NAME" or "COLUMN_UNKNOWN"))
         {
             return false;
         }

@@ -258,7 +258,8 @@ public sealed class ExperimentRegressionTests
 
         Assert.True(merged.Succeeded != deletionFirst, string.Join("\n", merged.Diagnostics));
         var error = Assert.Single(unified.Diagnostics, d => d.IsError);
-        Assert.Equal(("PATCH_CONFLICT", "experiment:" + naming, "/arms/t" + placeholder), (error.Code, error.Artifact, error.Pointer));
+        Assert.Equal(("PATCH_CONFLICT", "experiment:" + naming, $"/arms/t/{section}/{id}"), (error.Code, error.Artifact, error.Pointer));
+        Assert.StartsWith($"remove '/{section}/{id}' from the patch of '{naming}/t'", error.Hint, StringComparison.Ordinal);
         Assert.True(apart.Succeeded, string.Join("\n", apart.Diagnostics));
         Assert.Equal(
             [$"PATCH_CONFLICT /{section}/{id}" + (member is null ? string.Empty : " / " + placeholder)],
