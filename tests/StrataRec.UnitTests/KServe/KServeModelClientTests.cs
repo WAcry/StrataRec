@@ -4,6 +4,7 @@ using Google.Protobuf;
 using Grpc.Core;
 using Inference;
 using StrataRec.Core.Bindings;
+using StrataRec.Core.Keys;
 using StrataRec.Core.Services;
 using StrataRec.KServe;
 using StrataRec.Testing;
@@ -58,12 +59,56 @@ public sealed class KServeModelClientTests
     {
         _server.Failing = (StatusCode.NotFound, "Request for unknown model: 'ctr' is not found");
         var unknown = await Assert.ThrowsAsync<BindingException>(async () => await Create().DescribeAsync("ctr", "7", Ct));
+        _server.Failing = (StatusCode.InvalidArgument, "Request for unknown model: 'ctr' has no available versions");
+        var namespaced = await Assert.ThrowsAsync<BindingException>(async () => await Create().DescribeAsync("ctr", null, Ct));
         _server.Failing = (StatusCode.Unavailable, "connection refused");
         var down = await Assert.ThrowsAsync<IOException>(async () => await Create().DescribeAsync("ctr", null, Ct));
 
-        Assert.Equal("/model", unknown.Pointer);
+        Assert.Equal(("/model", "/model"), (unknown.Pointer, namespaced.Pointer));
         Assert.Equal("The server at http://triton:8001/ has no model 'ctr' version '7': Request for unknown model: 'ctr' is not found", unknown.Reason);
         Assert.Equal("The server at http://triton:8001/ did not give the metadata of model 'ctr': Unavailable: connection refused", down.Message);
+    }
+
+    [Fact]
+    public async Task AVersionAskedFor_IsTheVersionServed_OrTheModelFails()
+    {
+        _server.Metadata = _ => new ModelMetadataResponse { Name = "ctr", Versions = { "1", "2" } };
+        var client = Create();
+
+        var unserved = await Assert.ThrowsAsync<BindingException>(async () => await client.DescribeAsync("ctr", "9", Ct));
+        await client.DescribeAsync("ctr", "2", Ct);
+        _server.Infer = request => new ModelInferResponse { ModelName = "ctr", ModelVersion = "1" };
+        var other = await client.CallAsync(Call([], version: "9"), new Outputs(), Ct);
+        var same = await client.CallAsync(Call([], version: "1"), new Outputs(), Ct);
+        var serversDefault = await client.CallAsync(Call([]), new Outputs(), Ct);
+
+        Assert.Equal("/model", unserved.Pointer);
+        Assert.Equal("The server at http://triton:8001/ serves model 'ctr' in version 1, 2, not version '9'.", unserved.Reason);
+        Assert.Equal("Model 'ctr' version '9' at http://triton:8001/ answered from version '1'.", other.Error);
+        Assert.True(same.Succeeded, same.Error);
+        Assert.True(serversDefault.Succeeded, serversDefault.Error);
+    }
+
+    [Theory]
+    [InlineData("2,2", null)]
+    [InlineData("2", null)]
+    [InlineData("1,4", "Model 'ctr' answered output 'p' with shape [1,4] for 2 items: the first dimension of a per-item output is the number of items.")]
+    [InlineData("4", "Model 'ctr' answered output 'p' with shape [4] for 2 items: the first dimension of a per-item output is the number of items.")]
+    [InlineData("", "Model 'ctr' answered output 'p' with shape [] for 2 items: the first dimension of a per-item output is the number of items.")]
+    public async Task AnOutputPerItem_HasARowForEachItem(string shape, string? error)
+    {
+        var dimensions = shape.Length == 0 ? [] : shape.Split(',').Select(long.Parse).ToArray();
+        var elements = (int)dimensions.Aggregate(1L, (a, b) => a * b);
+        _server.Infer = _ => Answer(["p"], ("p", "FP32", dimensions, new byte[elements * 4]));
+        var call = new ServiceCall
+        {
+            Service = "ctr", BatchSize = 2, Items = new[] { EntityKey.FromInt64(1), EntityKey.FromInt64(2) },
+            Inputs = new[] { NamedInput.FromFloat32("f", [2], new[] { 1f, 2f }) }, Outputs = new[] { "p" },
+        };
+
+        var status = await Create().CallAsync(call, new Outputs(), Ct);
+
+        Assert.Equal(error is null ? ServiceStatus.Ok : ServiceStatus.Failed(error), status);
     }
 
     [Fact]
@@ -152,6 +197,12 @@ public sealed class KServeModelClientTests
         ["negative"] = (_ => Answer(["p"], ("p", "FP32", [-1], [])), "Model 'ctr' answered output 'p' with a negative dimension (-1)."),
         ["typed count"] = (_ => new ModelInferResponse { Outputs = { Output("p", "FP32", [2], c => c.Fp32Contents.Add(1f)) } },
             "Model 'ctr': Output 'p' has 1 element(s) in its contents, not the 2 its shape says (and no raw contents)."),
+        ["bytes not utf-8"] = (_ => Answer(["p"], ("p", "BYTES", [2], [1, 0, 0, 0, 65, 1, 0, 0, 0, 0xFF])),
+            "Model 'ctr': Output 'p' element 1 is not UTF-8: kserve_v2@1 reads a BYTES output as text."),
+        ["typed bytes not utf-8"] = (_ => new ModelInferResponse { Outputs = { Output("p", "BYTES", [1], c => c.BytesContents.Add(ByteString.CopyFrom(0xC3))) } },
+            "Model 'ctr': Output 'p' element 0 is not UTF-8: kserve_v2@1 reads a BYTES output as text."),
+        ["bytes too few"] = (_ => Answer(["p"], ("p", "BYTES", [1_000_000_000], [1, 0, 0, 0, 65])),
+            "Model 'ctr': Output 'p' has 5 bytes of raw contents, too few for its 1000000000 elements: a BYTES element is at least its 4-byte length."),
         ["raw count"] = (_ => new ModelInferResponse { Outputs = { Output("p", "FP32", [1], _ => { }), Output("q", "FP32", [1], _ => { }) }, RawOutputContents = { ByteString.CopyFrom(new byte[4]) } },
             "Model 'ctr' answered 2 output(s) with 1 raw contents: the protocol has one per output."),
     };
@@ -175,12 +226,14 @@ public sealed class KServeModelClientTests
         var client = Create();
         var missing = await client.CallAsync(Call(["p"], NamedInput.FromMissing("u", TensorElementType.Float32, [-1, 8])), new Outputs(), Ct);
         var text = await client.CallAsync(Call(["p"], NamedInput.FromText("prompt", "hi")), new Outputs(), Ct);
+        var unpaired = await client.CallAsync(Call(["p"], NamedInput.FromString("s", [2], new[] { "ok", "a\ud800" })), new Outputs(), Ct);
         var recall = await client.CallAsync(new ServiceCall { Service = "ctr", Limit = 10 }, new Outputs(), Ct);
         _server.Failing = (StatusCode.ResourceExhausted, "queue full");
         var refused = await client.CallAsync(Call(["p"]), new Outputs(), Ct);
 
         Assert.Equal("Input 'u' of model 'ctr' is missing: the protocol has no missing values, so the model needs a value in every call.", missing.Error);
         Assert.Equal("Input 'prompt' of model 'ctr' is a text: kserve_v2@1 sends tensors (a string tensor is BYTES).", text.Error);
+        Assert.Equal("Input 's' of model 'ctr' has an element that is not Unicode (half of a surrogate pair): BYTES are sent as UTF-8.", unpaired.Error);
         Assert.Equal("kserve_v2@1 serves model 'ctr', which adds no items: bind the recall to a client that returns items.", recall.Error);
         Assert.Equal("Model 'ctr' at http://triton:8001/: ResourceExhausted: queue full", refused.Error);
         Assert.Empty(_server.Inferred);
@@ -216,10 +269,27 @@ public sealed class KServeModelClientTests
         });
     }
 
+    [Fact]
+    public async Task AHeaderFromASecret_IsCheckedAsAWrittenOneIs()
+    {
+        var client = Create("""{ "endpoint": "http://triton:8001", "headers": { "x-key": "secret://key" } }""", ("key", "t0k3n\r\nx-admin: 1"));
+
+        var error = await Assert.ThrowsAsync<BindingException>(async () => await ((ILoadable)client).LoadAsync(Ct));
+
+        Assert.Equal("/headers/x-key", error.Pointer);
+        Assert.Contains("line break", error.Reason, StringComparison.Ordinal);
+        Assert.DoesNotContain("t0k3n", error.Message, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("""{ "endpoint": "triton:8001" }""", "/endpoint", "http://host:port")]
     [InlineData("""{ "endpoint": "grpc://triton:8001" }""", "/endpoint", "http://host:port")]
     [InlineData("""{ "endpoint": "http://triton:8001/v2" }""", "/endpoint", "without a path")]
+    [InlineData("""{ "endpoint": "http://admin:p4ss@triton:8001" }""", "/endpoint", "user name")]
+    [InlineData("""{ "endpoint": "http://triton:8001/?token=p4ss" }""", "/endpoint", "query")]
+    [InlineData("""{ "endpoint": "http://triton:8001", "headers": { "authorization": "Bearer p4ss" } }""", "/headers/authorization", "secret://<name>")]
+    [InlineData("""{ "endpoint": "http://triton:8001", "headers": { "proxy-authorization": "Basic p4ss" } }""", "/headers/proxy-authorization", "secret://<name>")]
+    [InlineData("""{ "endpoint": "http://triton:8001", "headers": { "content-language": "en" } }""", "/headers/content-language", "request header")]
     [InlineData("""{ "endpoint": "http://triton:8001", "model": "" }""", "/model", "leave 'model' out")]
     [InlineData("""{ "endpoint": "http://triton:8001", "headers": { "Authorization": "x" } }""", "/headers/Authorization", "lowercase")]
     [InlineData("""{ "endpoint": "http://triton:8001", "headers": { "grpc-timeout": "1S" } }""", "/headers/grpc-timeout", "which the protocol sets")]
@@ -234,6 +304,7 @@ public sealed class KServeModelClientTests
 
         Assert.Equal(pointer, error.Pointer);
         Assert.Contains(hint, error.Reason + " " + error.Hint, StringComparison.Ordinal);
+        Assert.DoesNotContain("p4ss", error.Message, StringComparison.Ordinal);
     }
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -250,8 +321,12 @@ public sealed class KServeModelClientTests
         return new KServeModelClientFactory(_server).Create(new BindingContext("ctr", members, BindingContext.PinBaseDirectory(null), new Secrets(secrets)));
     }
 
-    private static ServiceCall Call(string[] outputs, params NamedInput[] inputs) =>
-        new() { Service = "ctr", BatchSize = 1, Inputs = inputs.Length == 0 ? new[] { NamedInput.FromFloat32("f", [1], new[] { 1f }) } : inputs, Outputs = outputs };
+    private static ServiceCall Call(string[] outputs, params NamedInput[] inputs) => Call(outputs, null, inputs);
+
+    private static ServiceCall Call(string[] outputs, string? version, params NamedInput[] inputs) => new()
+    {
+        Service = "ctr", Version = version, BatchSize = 1, Inputs = inputs.Length == 0 ? new[] { NamedInput.FromFloat32("f", [1], new[] { 1f }) } : inputs, Outputs = outputs,
+    };
 
     private static ModelMetadataResponse Metadata(params (string Datatype, long[] Shape)[] inputs)
     {
@@ -304,6 +379,7 @@ public sealed class KServeModelClientTests
 
         public Memory<T> GetValues<T>(string name, int elementCount)
         {
+            Assert.InRange(elementCount, 0, 1 << 20);
             var buffer = new T[elementCount];
             Arrays[name] = buffer;
             return buffer;

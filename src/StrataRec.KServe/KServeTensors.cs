@@ -16,6 +16,8 @@ internal static class KServeTensors
 {
     public const string Supported = "BOOL, INT32, INT64, FP32, FP64 or BYTES";
 
+    private static readonly UTF8Encoding Utf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
     public static bool TryParse(string datatype, out TensorElementType type)
     {
         type = datatype switch
@@ -42,8 +44,8 @@ internal static class KServeTensors
         _ => throw new ArgumentOutOfRangeException(nameof(type), type, "Text is no tensor."),
     };
 
-    /// <summary>The bytes of <paramref name="values"/> in raw form.</summary>
-    public static int RawLength(TensorValues values) => values.ElementType switch
+    /// <summary>The bytes of <paramref name="values"/> in raw form; null when a string is not Unicode, which UTF-8 cannot hold.</summary>
+    public static int? RawLength(TensorValues values) => values.ElementType switch
     {
         TensorElementType.Bool => values.Length,
         TensorElementType.Int32 or TensorElementType.Float32 => values.Length * 4,
@@ -51,8 +53,9 @@ internal static class KServeTensors
         _ => StringsLength(values.String.Span),
     };
 
-    /// <summary>Writes <paramref name="values"/> in raw form at the start of <paramref name="destination"/>, which holds <see cref="RawLength"/> bytes.</summary>
-    public static void WriteRaw(TensorValues values, Span<byte> destination)
+    /// <summary>Writes <paramref name="values"/> in raw form at the start of <paramref name="destination"/>, which holds at least
+    /// <see cref="RawLength"/> bytes; returns that length.</summary>
+    public static int WriteRaw(TensorValues values, Span<byte> destination)
     {
         switch (values.ElementType)
         {
@@ -63,29 +66,31 @@ internal static class KServeTensors
                     destination[i] = bools[i] ? (byte)1 : (byte)0;
                 }
 
-                break;
+                return bools.Length;
             case TensorElementType.Int32:
-                MemoryMarshal.AsBytes(values.Int32.Span).CopyTo(destination);
-                break;
+                return Copy(MemoryMarshal.AsBytes(values.Int32.Span), destination);
             case TensorElementType.Int64:
-                MemoryMarshal.AsBytes(values.Int64.Span).CopyTo(destination);
-                break;
+                return Copy(MemoryMarshal.AsBytes(values.Int64.Span), destination);
             case TensorElementType.Float32:
-                MemoryMarshal.AsBytes(values.Float32.Span).CopyTo(destination);
-                break;
+                return Copy(MemoryMarshal.AsBytes(values.Float32.Span), destination);
             case TensorElementType.Float64:
-                MemoryMarshal.AsBytes(values.Float64.Span).CopyTo(destination);
-                break;
+                return Copy(MemoryMarshal.AsBytes(values.Float64.Span), destination);
             default:
                 var at = 0;
                 foreach (var text in values.String.Span)
                 {
-                    var length = Encoding.UTF8.GetBytes(text, destination[(at + 4)..]);
+                    var length = Utf8.GetBytes(text, destination[(at + 4)..]);
                     BinaryPrimitives.WriteInt32LittleEndian(destination[at..], length);
                     at += 4 + length;
                 }
 
-                break;
+                return at;
+        }
+
+        static int Copy(ReadOnlySpan<byte> bytes, Span<byte> destination)
+        {
+            bytes.CopyTo(destination);
+            return bytes.Length;
         }
     }
 
@@ -112,12 +117,19 @@ internal static class KServeTensors
         };
     }
 
-    private static int StringsLength(ReadOnlySpan<string> texts)
+    private static int? StringsLength(ReadOnlySpan<string> texts)
     {
         var length = 0;
         foreach (var text in texts)
         {
-            length = checked(length + 4 + Encoding.UTF8.GetByteCount(text));
+            try
+            {
+                length = checked(length + 4 + Utf8.GetByteCount(text));
+            }
+            catch (EncoderFallbackException)
+            {
+                return null;
+            }
         }
 
         return length;
@@ -154,6 +166,11 @@ internal static class KServeTensors
 
     private static string? Strings(string name, int count, ReadOnlySpan<byte> raw, IServiceResponse response)
     {
+        if (count > raw.Length / 4)
+        {
+            return $"Output '{name}' has {raw.Length} bytes of raw contents, too few for its {count} elements: a BYTES element is at least its 4-byte length.";
+        }
+
         var destination = response.GetValues<string>(name, count).Span;
         var at = 0;
         for (var i = 0; i < count; i++)
@@ -163,7 +180,12 @@ internal static class KServeTensors
                 return $"Output '{name}' ends within element {i} of its raw contents: a BYTES element is its length as 4 little-endian bytes, then its bytes.";
             }
 
-            destination[i] = Encoding.UTF8.GetString(raw.Slice(at + 4, length));
+            if (Text(raw.Slice(at + 4, length)) is not { } text)
+            {
+                return NotUtf8(name, i);
+            }
+
+            destination[i] = text;
             at += 4 + length;
         }
 
@@ -180,7 +202,12 @@ internal static class KServeTensors
         var destination = response.GetValues<string>(name, count).Span;
         for (var i = 0; i < count; i++)
         {
-            destination[i] = contents![i].ToStringUtf8();
+            if (Text(contents![i].Span) is not { } text)
+            {
+                return NotUtf8(name, i);
+            }
+
+            destination[i] = text;
         }
 
         return null;
@@ -201,6 +228,20 @@ internal static class KServeTensors
 
         return null;
     }
+
+    private static string? Text(ReadOnlySpan<byte> utf8)
+    {
+        try
+        {
+            return Utf8.GetString(utf8);
+        }
+        catch (DecoderFallbackException)
+        {
+            return null;
+        }
+    }
+
+    private static string NotUtf8(string name, int element) => $"Output '{name}' element {element} is not UTF-8: kserve_v2@1 reads a BYTES output as text.";
 
     private static string Mismatch(string name, int got, int count) =>
         $"Output '{name}' has {got} element(s) in its contents, not the {count} its shape says (and no raw contents).";

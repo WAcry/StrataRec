@@ -563,7 +563,7 @@
                   ]
                 },
                 "headers": {
-                  "description": "Headers of every request, e.g. { \"authorization\": \"secret://triton_token\" }: a value written secret://name is the secret's whole value, resolved from the host's secret store at load (for a bearer token, Bearer …). Names are lowercase; the protocol's own (content-type, te, grpc-…) cannot be set.",
+                  "description": "Headers of every request, e.g. { \"authorization\": \"secret://triton_token\" }: a value written secret://name is the secret's whole value, resolved from the host's secret store at load (for a bearer token, Bearer …); authorization and proxy-authorization take only such a reference. Names are lowercase request headers; the protocol's own (content-type, te, grpc-…) cannot be set.",
                   "type": [
                     "object",
                     "null"

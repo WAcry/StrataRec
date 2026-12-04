@@ -62,7 +62,13 @@ public sealed class KServeModelClient : IServiceClient, ILoadable, IDisposable
         for (var i = 0; i < headers.Length; i++)
         {
             var (name, value, secret) = _headerSettings[i];
-            headers[i] = (name, secret is null ? value! : (await secret.ResolveAsync(cancellationToken).ConfigureAwait(false)).Reveal());
+            if (secret is not null)
+            {
+                value = (await secret.ResolveAsync(cancellationToken).ConfigureAwait(false)).Reveal();
+                KServeModelClientFactory.CheckHeaderValue(name, value);
+            }
+
+            headers[i] = (name, value!);
         }
 
         _headers.Set(headers);
@@ -79,7 +85,7 @@ public sealed class KServeModelClient : IServiceClient, ILoadable, IDisposable
             metadata = await _server.ModelMetadataAsync(new ModelMetadataRequest { Name = Model, Version = version ?? string.Empty }, cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (RpcException ex) when (ex.StatusCode == StatusCode.NotFound || (ex.StatusCode == StatusCode.InvalidArgument && version is not null))
+        catch (RpcException ex) when (ex.StatusCode is StatusCode.NotFound or StatusCode.InvalidArgument)
         {
             throw new BindingException("/model", $"The server at {Endpoint} has no model '{Model}'{Of(version)}: {ex.Status.Detail}",
                 "set 'model' to the model's name on the server (without it, the service's name), and ask for a version the server serves, or none for its default", ex);
@@ -87,6 +93,13 @@ public sealed class KServeModelClient : IServiceClient, ILoadable, IDisposable
         catch (RpcException ex) when (!cancellationToken.IsCancellationRequested)
         {
             throw new IOException($"The server at {Endpoint} did not give the metadata of model '{Model}'{Of(version)}: {ex.StatusCode}: {ex.Status.Detail}", ex);
+        }
+
+        // A server may answer for the model whatever the version asked (KServe's Python server does).
+        if (version is not null && metadata.Versions.Count > 0 && !metadata.Versions.Contains(version))
+        {
+            throw new BindingException("/model", $"The server at {Endpoint} serves model '{Model}' in version {string.Join(", ", metadata.Versions)}, not version '{version}'.",
+                "ask for a version the server serves, or none for its default");
         }
 
         return new ServiceSignature(Specs(metadata.Inputs, "input"), Specs(metadata.Outputs, "output"));
@@ -99,9 +112,9 @@ public sealed class KServeModelClient : IServiceClient, ILoadable, IDisposable
             return ServiceStatus.Failed($"kserve_v2@1 serves model '{Model}', which adds no items: bind the recall to a client that returns items.");
         }
 
-        if (BuildRequest(call) is not { } request)
+        if (BuildRequest(call, out var inputError) is not { } request)
         {
-            return ServiceStatus.Failed(InputError(call));
+            return ServiceStatus.Failed(inputError!);
         }
 
         ModelInferResponse answer;
@@ -114,25 +127,39 @@ public sealed class KServeModelClient : IServiceClient, ILoadable, IDisposable
             return ServiceStatus.Failed($"Model '{Model}'{Of(call.Version)} at {Endpoint}: {ex.StatusCode}: {ex.Status.Detail}");
         }
 
+        if (call.Version is { } asked && answer.ModelVersion.Length > 0 && !string.Equals(answer.ModelVersion, asked, StringComparison.Ordinal))
+        {
+            return ServiceStatus.Failed($"Model '{Model}'{Of(call.Version)} at {Endpoint} answered from version '{answer.ModelVersion}'.");
+        }
+
         return Read(call, answer, response) is { } error ? ServiceStatus.Failed(error) : ServiceStatus.Ok;
     }
 
     public void Dispose() => _channel.Dispose();
 
-    private ModelInferRequest? BuildRequest(ServiceCall call)
+    private ModelInferRequest? BuildRequest(ServiceCall call, out string? error)
     {
-        var request = new ModelInferRequest { ModelName = Model, ModelVersion = call.Version ?? string.Empty, Id = call.RequestId };
         var inputs = call.Inputs.Span;
         var total = 0;
         foreach (var input in inputs)
         {
-            if (input.IsMissing || input.ElementType == TensorElementType.Text)
+            error = input.IsMissing
+                ? $"Input '{input.Name}' of model '{Model}' is missing: the protocol has no missing values, so the model needs a value in every call."
+                : input.ElementType == TensorElementType.Text
+                    ? $"Input '{input.Name}' of model '{Model}' is a text: kserve_v2@1 sends tensors (a string tensor is BYTES)."
+                    : null;
+            if (error is null && KServeTensors.RawLength(input.Values) is { } length)
             {
-                return null;
+                total = checked(total + length);
+                continue;
             }
 
-            total = checked(total + KServeTensors.RawLength(input.Values));
+            error ??= $"Input '{input.Name}' of model '{Model}' has an element that is not Unicode (half of a surrogate pair): BYTES are sent as UTF-8.";
+            return null;
         }
+
+        error = null;
+        var request = new ModelInferRequest { ModelName = Model, ModelVersion = call.Version ?? string.Empty, Id = call.RequestId };
 
         // One array of the call's own: a call abandoned at its timeout may still be sending it after the inputs went back.
         var raw = GC.AllocateUninitializedArray<byte>(total);
@@ -145,8 +172,7 @@ public sealed class KServeModelClient : IServiceClient, ILoadable, IDisposable
                 tensor.Shape.Add(dimension);
             }
 
-            var length = KServeTensors.RawLength(input.Values);
-            KServeTensors.WriteRaw(input.Values, raw.AsSpan(at, length));
+            var length = KServeTensors.WriteRaw(input.Values, raw.AsSpan(at));
             request.Inputs.Add(tensor);
             request.RawInputContents.Add(UnsafeByteOperations.UnsafeWrap(raw.AsMemory(at, length)));
             at += length;
@@ -158,24 +184,6 @@ public sealed class KServeModelClient : IServiceClient, ILoadable, IDisposable
         }
 
         return request;
-    }
-
-    private string InputError(ServiceCall call)
-    {
-        foreach (var input in call.Inputs.Span)
-        {
-            if (input.IsMissing)
-            {
-                return $"Input '{input.Name}' of model '{Model}' is missing: the protocol has no missing values, so the model needs a value in every call.";
-            }
-
-            if (input.ElementType == TensorElementType.Text)
-            {
-                return $"Input '{input.Name}' of model '{Model}' is a text: kserve_v2@1 sends tensors (a string tensor is BYTES).";
-            }
-        }
-
-        return $"Model '{Model}' was called with inputs it cannot send.";
     }
 
     private string? Read(ServiceCall call, ModelInferResponse answer, IServiceResponse response)
@@ -218,6 +226,12 @@ public sealed class KServeModelClient : IServiceClient, ILoadable, IDisposable
                 }
 
                 elements = dimension == 0 || elements == 0 ? 0 : elements > Array.MaxLength / dimension ? Array.MaxLength + 1L : elements * dimension;
+            }
+
+            if (call.Items.Length > 0 && (output.Shape.Count == 0 || output.Shape[0] != call.Items.Length))
+            {
+                return $"Model '{Model}' answered output '{name}' with shape [{string.Join(",", output.Shape)}] for {call.Items.Length} items: "
+                    + "the first dimension of a per-item output is the number of items.";
             }
 
             var raw = hasRaw ? answer.RawOutputContents[index].Span : default;
@@ -292,8 +306,8 @@ public sealed class KServeSettings
     /// <summary>
     /// Headers of every request, e.g. <c>{ "authorization": "secret://triton_token" }</c>: a value written
     /// <c>secret://name</c> is the secret's whole value, resolved from the host's secret store at load (for a bearer
-    /// token, <c>Bearer …</c>). Names are lowercase; the protocol's own (<c>content-type</c>, <c>te</c>, <c>grpc-…</c>)
-    /// cannot be set.
+    /// token, <c>Bearer …</c>); <c>authorization</c> and <c>proxy-authorization</c> take only such a reference. Names are
+    /// lowercase request headers; the protocol's own (<c>content-type</c>, <c>te</c>, <c>grpc-…</c>) cannot be set.
     /// </summary>
     public Dictionary<string, string>? Headers { get; init; }
 }
@@ -315,11 +329,22 @@ public sealed partial class KServeModelClientFactory : BindingFactory<IServiceCl
 
     protected override IServiceClient Create(KServeSettings settings, BindingContext context)
     {
-        if (!Uri.TryCreate(settings.Endpoint, UriKind.Absolute, out var endpoint) || endpoint.Scheme is not ("http" or "https")
-            || endpoint.AbsolutePath != "/" || endpoint.Query.Length > 0 || endpoint.UserInfo.Length > 0)
+        // The value is not repeated in a message: it may hold a credential.
+        const string Endpoint = "write it as http://host:port (HTTP/2 without TLS, e.g. Triton's http://triton.internal:8001) or https://host:port, without a path";
+        if (!Uri.TryCreate(settings.Endpoint, UriKind.Absolute, out var endpoint) || endpoint.Scheme is not ("http" or "https"))
         {
-            throw new BindingException("/endpoint", $"'{settings.Endpoint}' is not a gRPC endpoint.",
-                "write it as http://host:port (HTTP/2 without TLS, e.g. Triton's http://triton.internal:8001) or https://host:port, without a path");
+            throw new BindingException("/endpoint", "'endpoint' is not an http:// or https:// URI.", Endpoint);
+        }
+
+        if (endpoint.UserInfo.Length > 0 || endpoint.Query.Length > 0 || endpoint.Fragment.Length > 0)
+        {
+            throw new BindingException("/endpoint", "'endpoint' has a user name, a query or a fragment: a credential is not written in the endpoint.",
+                Endpoint + ", and send a credential as a header from the host's secret store: \"headers\": { \"authorization\": \"secret://<name>\" }");
+        }
+
+        if (endpoint.AbsolutePath != "/")
+        {
+            throw new BindingException("/endpoint", "'endpoint' has a path.", Endpoint);
         }
 
         if (settings.Model is { Length: 0 })
@@ -341,24 +366,39 @@ public sealed partial class KServeModelClientFactory : BindingFactory<IServiceCl
                         "name a header in lowercase letters, digits and '-', other than content-type, te and grpc-…, which the protocol sets");
                 }
 
+                using (var probe = new HttpRequestMessage())
+                {
+                    if (!probe.Headers.TryAddWithoutValidation(name, string.Empty))
+                    {
+                        throw new BindingException(pointer, $"'{name}' is not a request header: it describes a body, which the protocol writes.",
+                            "set a request header (e.g. authorization, x-…), not a content-… header");
+                    }
+                }
+
                 var value = given[name];
-                if (value.StartsWith(SecretReference.Scheme, StringComparison.Ordinal))
+                if (value.StartsWith(SecretReference.Scheme, StringComparison.Ordinal) || name is "authorization" or "proxy-authorization")
                 {
                     using var document = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(value));
                     headers.Add((name, null, context.SecretReference(document.RootElement, pointer)));
                 }
-                else if (value.AsSpan().IndexOfAny('\r', '\n', '\0') >= 0)
-                {
-                    throw new BindingException(pointer, $"Header '{name}' holds a line break or a NUL.", "write the value on one line");
-                }
                 else
                 {
+                    CheckHeaderValue(name, value);
                     headers.Add((name, value, null));
                 }
             }
         }
 
         return new KServeModelClient(endpoint, settings.Model ?? context.Name, headers, _transport);
+    }
+
+    /// <exception cref="BindingException">The value would end the header; the message does not repeat it.</exception>
+    internal static void CheckHeaderValue(string name, string value)
+    {
+        if (value.AsSpan().IndexOfAny('\r', '\n', '\0') >= 0)
+        {
+            throw new BindingException("/headers/" + BindingContext.EscapePointerToken(name), $"Header '{name}' holds a line break or a NUL.", "write the value on one line");
+        }
     }
 
     [GeneratedRegex("^[a-z0-9][a-z0-9-]*$")]
