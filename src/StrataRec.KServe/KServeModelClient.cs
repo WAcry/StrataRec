@@ -287,8 +287,8 @@ public sealed class KServeSettings
     /// <summary>
     /// Headers of every request, e.g. <c>{ "authorization": "secret://triton_token" }</c>: a value written
     /// <c>secret://name</c> is the secret's whole value, resolved from the host's secret store at load (for a bearer
-    /// token, <c>Bearer …</c>); <c>authorization</c> and <c>proxy-authorization</c> take only such a reference. Names are
-    /// lowercase request headers; the protocol's own (<c>content-type</c>, <c>te</c>, <c>grpc-…</c>) cannot be set.
+    /// token, <c>Bearer …</c>); <c>authorization</c> takes only such a reference. Names are lowercase request headers; the
+    /// protocol's own (<c>content-type</c>, <c>te</c>, <c>grpc-…</c>) cannot be set.
     /// </summary>
     public Dictionary<string, string>? Headers { get; init; }
 }

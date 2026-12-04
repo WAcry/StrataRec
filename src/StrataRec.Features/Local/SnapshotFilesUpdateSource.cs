@@ -559,7 +559,7 @@ internal sealed class JsonLinesSnapshotReader : IDisposable
             throw Error(string.Empty, $"Invalid JSON at byte {ex.BytePositionInLine?.ToString(CultureInfo.InvariantCulture) ?? "?"}: {ex.Message}",
                 "a record is one JSON object: {\"key\": …, \"version\": …, \"fields\": {…}}");
         }
-        catch (InvalidOperationException) when (NotText(record))
+        catch (InvalidOperationException ex) when (ex is not LocalTableFullException && NotText(record)) // the table's fault, not the record's
         {
             throw Error(string.Empty, "A string or a member name is not UTF-8 text: it has an invalid byte sequence, or escapes half of a surrogate pair.",
                 "write the record's text in UTF-8");

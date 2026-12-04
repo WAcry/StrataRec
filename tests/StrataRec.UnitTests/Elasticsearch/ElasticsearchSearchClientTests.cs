@@ -134,13 +134,14 @@ public sealed class ElasticsearchSearchClientTests
     [InlineData("""{ "endpoint": "http://es:9200", "index": "i", "template_id": "t", "id_field": "meta.id" }""", "/id_field", "top-level")]
     [InlineData("""{ "endpoint": "http://es:9200", "index": "i", "template_id": "t", "headers": { "authorization": "Basic p4ss" } }""", "/headers/authorization", "secret://<name>")]
     [InlineData("""{ "endpoint": "http://es:9200", "index": "i", "template_id": "t", "headers": { "accept": "text/plain" } }""", "/headers/accept", "sets itself")]
+    [InlineData("""{ "endpoint": "http://es:9200", "index": "i", "template_id": "t", "headers": { "accept-encoding": "gzip" } }""", "/headers/accept-encoding", "sets itself")]
     public void SettingErrors_NameTheSetting(string settings, string pointer, string hint)
     {
         var error = Assert.Throws<BindingException>(() => Create(settings));
 
         Assert.Equal(pointer, error.Pointer);
         Assert.Contains(hint, error.Reason + " " + error.Hint, StringComparison.Ordinal);
-        Assert.Equal(pointer is "/endpoint" or "/headers/authorization", error.Confidential);
+        Assert.Equal(pointer == "/endpoint" || pointer.StartsWith("/headers/", StringComparison.Ordinal), error.Confidential);
         Assert.DoesNotContain("p4ss", error.Message, StringComparison.Ordinal);
     }
 

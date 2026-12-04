@@ -90,16 +90,21 @@ public sealed class KafkaLogSinkTests
 
         var first = sink.WriteAsync([Batch("req-1")], Ct).AsTask();
         var second = sink.WriteAsync([Batch("req-1")], Ct).AsTask();
+        var third = sink.WriteAsync([Batch("req-1")], Ct).AsTask();
+        var attempted = _producer.Attempted.Select(IsSchema).ToList();
         _producer.Release();
-        await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        await Task.WhenAll(first, second, third).WaitAsync(TimeSpan.FromSeconds(30), Ct);
 
-        Assert.Equal([true, false, false], _producer.Sent.Select(IsSchema));
+        Assert.Equal([true], attempted); // no batch before its schema's record is acknowledged
+        Assert.Equal([true, false, false, false], _producer.Sent.Select(IsSchema));
     }
 
     [Theory]
     [InlineData("", null, "Topic")]
     [InlineData("logs", null, "bootstrap.servers")]
     [InlineData("logs", "acks", "acks")]
+    [InlineData("logs", "request.required.acks", "request.required.acks")]
+    [InlineData("logs", "topic.acks", "topic.acks")]
     [InlineData("logs", "enable.idempotence", "enable.idempotence")]
     [InlineData("logs", "batch.num.messages", "batch.num.messages")]
     [InlineData("logs", "dotnet.producer.enable.delivery.reports", "dotnet.producer.enable.delivery.reports")]
@@ -113,7 +118,7 @@ public sealed class KafkaLogSinkTests
 
         options.Properties[property ?? "linger.ms"] = "1";
 
-        var error = Assert.ThrowsAny<ArgumentException>(() => new KafkaLogSink(options, _ => _producer));
+        var error = Assert.ThrowsAny<ArgumentException>(() => new KafkaLogSink(options, _ => _producer, TimeSpan.FromMinutes(5)));
 
         Assert.Contains(named, error.Message, StringComparison.Ordinal);
     }
@@ -125,6 +130,7 @@ public sealed class KafkaLogSinkTests
 
         await sink.WriteAsync([Batch("r")], Ct);
         await sink.WriteAsync([Batch("s")], Ct);
+        sink.Dispose();
         sink.Dispose();
         var unused = Sink();
         unused.Dispose();
@@ -164,7 +170,18 @@ public sealed class KafkaLogSinkTests
         return !document.RootElement.TryGetProperty("request_id", out _);
     }
 
-    private KafkaLogSink Sink()
+    [Fact]
+    public async Task ASchemasRecordIsWrittenAgain_OnceItIsOlderThanTheInterval()
+    {
+        using var sink = Sink(schemaEvery: TimeSpan.Zero);
+
+        await sink.WriteAsync([Batch("req-1")], Ct);
+        await sink.WriteAsync([Batch("req-1")], Ct);
+
+        Assert.Equal([true, false, true, false], _producer.Sent.Select(IsSchema));
+    }
+
+    private KafkaLogSink Sink(TimeSpan? schemaEvery = null)
     {
         var options = new KafkaLogSinkOptions { Topic = "logs" };
         options.Properties["bootstrap.servers"] = "kafka:9092";
@@ -172,7 +189,7 @@ public sealed class KafkaLogSinkTests
         {
             _producer.Configurations.Add(configuration);
             return _producer;
-        });
+        }, schemaEvery ?? TimeSpan.FromMinutes(5));
     }
 
     private sealed class FakeProducer(int partitions) : IKafkaWriter

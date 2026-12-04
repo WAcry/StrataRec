@@ -113,6 +113,15 @@ public class SnapshotFilesUpdateSourceTests
         { "{\"key\": 1, \"\\ud800\": 1, \"version\": 1}", "", "UTF-8" },
     };
 
+    [Fact]
+    public void ATableFullFailsTheWrite_ThoughTheRecordAlsoHasTextThatIsNotUtf8()
+    {
+        var table = Table(options: new LocalFeatureTableOptions { MaxBytes = 64 * 1024, PageSize = 4096 });
+        var record = "{\"key\": 1, \"version\": 1, \"fields\": {\"s\": \"" + new string('x', 128 * 1024) + "\", \"unread\": \"\\ud800\"}}";
+
+        Assert.Throws<LocalTableFullException>(() => new JsonRecordDecoder(table.Writer).Write(System.Text.Encoding.UTF8.GetBytes(record)));
+    }
+
     [Theory]
     [MemberData(nameof(BadLines))]
     public async Task ParseErrors_NameTheFileLinePointerAndFix(string badLine, string pointer, string hint)

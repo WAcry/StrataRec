@@ -18,8 +18,8 @@ public sealed class KafkaLogSinkOptions
     /// The producer's librdkafka configuration, passed as written, with at least <c>bootstrap.servers</c>. The sink sets
     /// <c>enable.idempotence</c> (so <c>acks</c> is <c>all</c>): a batch is written once it is acknowledged by every
     /// in-sync replica, and a partition's messages stay in the order they were written; and <c>batch.num.messages</c>
-    /// to 1, so a batch the topic refuses as too large is too large alone. It refuses those, and the .NET client's
-    /// <c>dotnet.producer.…</c> options.
+    /// to 1, so a batch the topic refuses as too large is too large alone. It refuses those (and <c>acks</c> by any of
+    /// its names), and the .NET client's <c>dotnet.producer.…</c> options.
     /// </summary>
     public Dictionary<string, string> Properties { get; } = new(StringComparer.Ordinal);
 }
@@ -29,7 +29,9 @@ public sealed class KafkaLogSinkOptions
 /// by the request id; a request's batches go to one partition while the topic's partitions stay as many. Before the
 /// first batch of a schema in a partition, the partition gets the schema's record (<see cref="LogBatchJson.WriteSchema"/>),
 /// as <see cref="JsonLinesLogSink"/> writes it before the first in its file: a batch is sent once its schema's record
-/// is acknowledged.
+/// is acknowledged. The record is written again every five minutes a partition gets the schema's batches, so a reader
+/// that starts anywhere the topic still has, retention having removed the first one, finds it within five minutes of
+/// batches.
 /// </summary>
 /// <remarks>
 /// A write returns once its batches are acknowledged. A batch larger than the topic takes is rejected
@@ -46,18 +48,20 @@ public sealed class KafkaLogSink : ILogSink, IDisposable
     private readonly string _topic;
     private readonly Lazy<IKafkaWriter> _writer;
     private readonly object _gate = new();
-    private readonly Dictionary<(string Schema, int Partition), Task> _schemas = new();
+    private readonly Dictionary<(string Schema, int Partition), (Task Write, long Started)> _schemas = new();
+    private readonly TimeSpan _schemaEvery;
     private int _partitions;
     private long _partitionsRead;
-    private bool _disposed;
+    private int _disposed;
 
     public KafkaLogSink(KafkaLogSinkOptions options)
-        : this(options, static configuration => new ConfluentWriter(configuration))
+        : this(options, static configuration => new ConfluentWriter(configuration), MetadataAge)
     {
     }
 
-    internal KafkaLogSink(KafkaLogSinkOptions options, Func<IReadOnlyList<KeyValuePair<string, string>>, IKafkaWriter> writer)
+    internal KafkaLogSink(KafkaLogSinkOptions options, Func<IReadOnlyList<KeyValuePair<string, string>>, IKafkaWriter> writer, TimeSpan schemaEvery)
     {
+        _schemaEvery = schemaEvery;
         ArgumentNullException.ThrowIfNull(options);
         if (string.IsNullOrEmpty(options.Topic))
         {
@@ -71,7 +75,8 @@ public sealed class KafkaLogSink : ILogSink, IDisposable
 
         foreach (var name in options.Properties.Keys)
         {
-            if (name is "enable.idempotence" or "acks" or "batch.num.messages" || name.StartsWith("dotnet.producer.", StringComparison.Ordinal))
+            if (name is "enable.idempotence" or "acks" or "request.required.acks" or "topic.acks" or "topic.request.required.acks" or "batch.num.messages"
+                || name.StartsWith("dotnet.producer.", StringComparison.Ordinal))
             {
                 throw new ArgumentException($"Properties sets '{name}', which the sink sets itself: drop it.", nameof(options));
             }
@@ -85,7 +90,7 @@ public sealed class KafkaLogSink : ILogSink, IDisposable
     public async ValueTask WriteAsync(IReadOnlyList<LogBatch> batches, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(batches);
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed), this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         var writer = _writer.Value;
         var partitions = Partitions(writer);
         List<LogBatch>? rejected = null;
@@ -166,33 +171,33 @@ public sealed class KafkaLogSink : ILogSink, IDisposable
 
     public void Dispose()
     {
-        Volatile.Write(ref _disposed, true);
-        if (_writer.IsValueCreated)
+        if (Interlocked.Exchange(ref _disposed, 1) == 0 && _writer.IsValueCreated)
         {
             _writer.Value.Dispose();
         }
     }
 
     /// <summary>The write of the batch's schema record to the partition, one for every write that needs it; written
-    /// again after it failed.</summary>
+    /// again after it failed, or once it is older than <see cref="_schemaEvery"/>.</summary>
     private Task Schema(IKafkaWriter writer, LogBatch batch, TopicPartition partition, byte[] key)
     {
         var at = (batch.Schema.Id, partition.Partition.Value);
         lock (_gate)
         {
-            if (_schemas.TryGetValue(at, out var write) && !write.IsFaulted && !write.IsCanceled)
+            if (_schemas.TryGetValue(at, out var known) && !known.Write.IsFaulted && !known.Write.IsCanceled
+                && (!known.Write.IsCompleted || Stopwatch.GetElapsedTime(known.Started) < _schemaEvery))
             {
-                if (write.IsCompletedSuccessfully && write != Task.CompletedTask)
+                if (known.Write.IsCompletedSuccessfully && known.Write != Task.CompletedTask)
                 {
-                    _schemas[at] = Task.CompletedTask; // the delivery result holds the record
+                    _schemas[at] = (Task.CompletedTask, known.Started); // the delivery result holds the record
                 }
 
-                return write;
+                return known.Write;
             }
 
             var record = Utf8(json => LogBatchJson.WriteSchema(json, batch.Schema));
-            write = writer.ProduceAsync(partition, new Message<byte[], byte[]> { Key = key, Value = record }, CancellationToken.None);
-            _schemas[at] = write;
+            var write = writer.ProduceAsync(partition, new Message<byte[], byte[]> { Key = key, Value = record }, CancellationToken.None);
+            _schemas[at] = (write, Stopwatch.GetTimestamp());
             return write;
         }
     }

@@ -50,6 +50,7 @@ internal sealed class KafkaUpdateSource : IFeatureUpdateSource
                 if (reloading)
                 {
                     position = _snapshot is null ? Begin(writer) : await LoadSnapshotAsync(_snapshot, writer, cancellationToken).ConfigureAwait(false);
+                    partitions = Partitions(reader); // with those added while the snapshot loaded
                 }
 
                 var start = position;
@@ -141,14 +142,12 @@ internal sealed class KafkaUpdateSource : IFeatureUpdateSource
         Array.Fill(next, -1);
         foreach (var (p, offset) in start.Offsets)
         {
-            if (p < partitions)
+            if (p >= partitions)
             {
-                next[p] = offset;
+                throw NotOfTheTopic(p, string.Create(CultureInfo.InvariantCulture, $"The {(reloading ? "snapshot" : "table's position")} covers partition {p}, but the topic has {partitions}."), reloading);
             }
-            else if (reloading)
-            {
-                throw NotOfTheTopic(p, string.Create(CultureInfo.InvariantCulture, $"The snapshot covers partition {p}, but the topic has {partitions}."));
-            }
+
+            next[p] = offset;
         }
 
         var behind = 0;
@@ -159,7 +158,7 @@ internal sealed class KafkaUpdateSource : IFeatureUpdateSource
             var (low, high) = reader.Watermarks(_topic, p, MetadataTimeout);
             if (next[p] > high)
             {
-                throw NotOfTheTopic(p, string.Create(CultureInfo.InvariantCulture, $"The snapshot covers the partition up to offset {next[p]}, but the topic ends at {high}."));
+                throw NotOfTheTopic(p, string.Create(CultureInfo.InvariantCulture, $"The snapshot covers the partition up to offset {next[p]}, but the topic ends at {high}."), true);
             }
 
             if (next[p] < 0 && low >= high)
@@ -289,9 +288,10 @@ internal sealed class KafkaUpdateSource : IFeatureUpdateSource
         return new UpdatePosition(offsets);
     }
 
-    private FeatureUpdateException NotOfTheTopic(int partition, string reason) =>
+    private FeatureUpdateException NotOfTheTopic(int partition, string reason, bool snapshot) =>
         new(string.Create(CultureInfo.InvariantCulture, $"topic {_topic} partition {partition}"), string.Empty,
-            reason + " It is no snapshot of this topic (or the topic was made again).", "publish a snapshot of this topic, or correct 'snapshot' in the binding");
+            reason + (snapshot ? " It is no snapshot of this topic (or the topic was made again)." : " The topic was made again since."),
+            snapshot ? "publish a snapshot of this topic, or correct 'snapshot' in the binding" : "load the table again: restart the host, or change the binding");
 
     private FeatureUpdateException Gone(TopicPartitionOffset at, bool reloading)
     {

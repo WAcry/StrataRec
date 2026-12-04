@@ -15,6 +15,9 @@ public sealed class KafkaUpdateSourceTests : IDisposable
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(30);
     private readonly string _snapshot = Directory.CreateTempSubdirectory("stratarec-kafka-").FullName;
     private readonly FakeTopic _topic = new(2);
+    private readonly GrowingSnapshots _growing;
+
+    public KafkaUpdateSourceTests() => _growing = new GrowingSnapshots(_topic);
 
     public void Dispose() => Directory.Delete(_snapshot, recursive: true);
 
@@ -135,8 +138,9 @@ public sealed class KafkaUpdateSourceTests : IDisposable
 
     [Theory]
     [InlineData("""{"0": 9}""", 0, "topic items partition 0: The snapshot covers the partition up to offset 9, but the topic ends at 4. It is no snapshot of this topic")]
-    [InlineData("""{"7": 1}""", 0, "topic items partition 7: The snapshot covers partition 7, but the topic has 2. It is no snapshot of this topic")]
+    [InlineData("""{"2": 1}""", 0, "topic items partition 2: The snapshot covers partition 2, but the topic has 2. It is no snapshot of this topic")]
     [InlineData("""{"0": 0}""", 3, "topic items partition 0: The snapshot covers the topic up to offset 0, which the topic no longer has")]
+    [InlineData("""{"0": 0}""", 4, "topic items partition 0: The snapshot covers the topic up to offset 0, which the topic no longer has")] // all of it
     public async Task ASnapshotTheTopicCannotBeReadOnFrom_FailsTheSource_AndIsNotServed(string position, long removed, string error)
     {
         Snapshot(position, Record(1, 1, 1.0));
@@ -149,6 +153,72 @@ public sealed class KafkaUpdateSourceTests : IDisposable
         Assert.StartsWith(error, failure.Message, StringComparison.Ordinal);
         Assert.False(table.Writer.IsReloading);
         Assert.Equal(0, table.Completions);
+    }
+
+    [Theory]
+    [InlineData("""{"0": 1, "2": 0}""")]
+    [InlineData("""{"0": 1}""")]
+    public async Task APartitionAddedWhileTheSnapshotLoads_IsReadBeforeTheTableIsServed(string position)
+    {
+        _topic.Append(0, Record(1, 1, 1.0), Record(1, 2, 2.0));
+        _growing.Position = position;
+        var table = Table();
+
+        await using var run = Run(Source(""", "snapshot": { "source": "growing@1" }"""), table);
+        await table.WhenLoaded.WaitAsync(Wait, Ct);
+
+        Assert.Equal((2.0, 3.0), (Score(table, 1), Score(table, 3)));
+        Assert.Equal(Position(2, 0, 1), table.Position);
+    }
+
+    [Fact]
+    public async Task APositionOfAPartitionTheTopicNoLongerHas_FailsTheSource()
+    {
+        var table = Table();
+
+        var failure = await Assert.ThrowsAsync<FeatureUpdateException>(() => Source().RunAsync(Position(0, 0, 4), table.Writer, Ct).WaitAsync(Wait, Ct));
+
+        Assert.StartsWith("topic items partition 2: The table's position covers partition 2, but the topic has 2. The topic was made again since.", failure.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ASnapshotSourceIsWaitedFor_ThoughCancellingItThrows()
+    {
+        _topic.Append(0, Record(1, 1, 1.0));
+        var table = Table();
+
+        var failure = await Assert.ThrowsAsync<IOException>(() => Source(""", "snapshot": { "source": "stubborn@1" }""").RunAsync(UpdatePosition.Empty, table.Writer, Ct).WaitAsync(Wait, Ct));
+
+        Assert.Equal("the snapshot source's own clean-up", failure.Message); // thrown when it ended, after the cancellation's
+        Assert.False(table.Writer.IsReloading);
+    }
+
+    [Fact]
+    public async Task ASnapshotAtTheTopicsEnd_IsServedAtOnce()
+    {
+        Snapshot("""{"0": 2, "1": 0}""", Record(1, 9, 9.0));
+        _topic.Append(0, Record(1, 1, 1.0), Record(1, 2, 2.0));
+        var table = Table();
+
+        await using var run = Run(Source(Snapshotted()), table);
+        await table.WhenLoaded.WaitAsync(Wait, Ct);
+
+        Assert.Equal((9.0, 1), (Score(table, 1), table.Completions));
+        Assert.Equal(Position(2, 0), table.Position);
+    }
+
+    [Fact]
+    public async Task TheFirstLoad_IsCompleteOnEachPartitionsLastMessage_WithoutItsEndBeingReported()
+    {
+        _topic.Eof = false;
+        _topic.Append(0, Record(1, 1, 1.0), Record(2, 1, 2.0));
+        var table = Table();
+
+        await using var run = Run(Source(), table);
+        await table.WhenLoaded.WaitAsync(Wait, Ct);
+
+        Assert.Equal(Position(2, 0), table.Position); // partition 1 is empty
+        Assert.Equal((1.0, 2.0), (Score(table, 1), Score(table, 2)));
     }
 
     [Fact]
@@ -308,7 +378,8 @@ public sealed class KafkaUpdateSourceTests : IDisposable
         Factory(decoders).Create(Context(settings ?? $$"""{ "topic": "items", "properties": { "bootstrap.servers": "kafka:9092" }{{snapshot}} }"""));
 
     private KafkaUpdateSourceFactory Factory(IReadOnlyDictionary<string, Func<IFeatureTableWriter, IKafkaMessageDecoder>>? decoders = null) =>
-        new(new BindingRegistry().Add(new SnapshotFilesUpdateSourceFactory()).Add(new VaultSnapshots()), decoders, _topic.Open, TimeSpan.Zero, TimeSpan.Zero);
+        new(new BindingRegistry().Add(new SnapshotFilesUpdateSourceFactory()).Add(new VaultSnapshots()).Add(_growing).Add(new StubbornSnapshots()),
+            decoders, _topic.Open, TimeSpan.Zero, TimeSpan.Zero);
 
     private static BindingContext Context(string json)
     {
@@ -368,6 +439,57 @@ public sealed class KafkaUpdateSourceTests : IDisposable
         }
     }
 
+    /// <summary>A snapshot that covers <see cref="Position"/>, during whose load the topic gets a partition with a message.</summary>
+    private sealed class GrowingSnapshots(FakeTopic topic) : IBindingFactory<IFeatureUpdateSource>, IFeatureUpdateSource
+    {
+        public string Position { get; set; } = "{}";
+
+        public string Type => "growing@1";
+
+        public string SourceType => Type;
+
+        public Type SettingsType => typeof(NoSettings);
+
+        public IFeatureUpdateSource Create(BindingContext context) => this;
+
+        public async Task RunAsync(UpdatePosition from, IFeatureTableWriter writer, CancellationToken cancellationToken)
+        {
+            writer.BeginReload();
+            topic.AddPartition();
+            topic.Append(2, Record(3, 1, 3.0));
+            using var position = JsonDocument.Parse(Position);
+            writer.CompleteReload(UpdatePosition.FromJson(position.RootElement));
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+        }
+    }
+
+    /// <summary>A snapshot source whose cancellation throws, and which throws again when it ends.</summary>
+    private sealed class StubbornSnapshots : IBindingFactory<IFeatureUpdateSource>, IFeatureUpdateSource
+    {
+        public string Type => "stubborn@1";
+
+        public string SourceType => Type;
+
+        public Type SettingsType => typeof(NoSettings);
+
+        public IFeatureUpdateSource Create(BindingContext context) => this;
+
+        public async Task RunAsync(UpdatePosition from, IFeatureTableWriter writer, CancellationToken cancellationToken)
+        {
+            writer.BeginReload();
+            writer.CompleteReload(UpdatePosition.Empty);
+            using var registration = cancellationToken.Register(() => throw new InvalidOperationException("the snapshot source's cancellation"));
+            try
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+            finally
+            {
+                throw new IOException("the snapshot source's own clean-up");
+            }
+        }
+    }
+
     private sealed class Secrets : ISecretResolver
     {
         public ValueTask<string?> ResolveAsync(string name, CancellationToken cancellationToken) =>
@@ -409,6 +531,9 @@ public sealed class KafkaUpdateSourceTests : IDisposable
 
         /// <summary>How long before it is read each message was written.</summary>
         public TimeSpan Age { get; set; }
+
+        /// <summary>Whether reaching a partition's end is reported (<c>enable.partition.eof</c>).</summary>
+        public bool Eof { get; set; } = true;
 
         /// <summary>A new consumer: none of the errors of the one before.</summary>
         public IKafkaReader Open(IReadOnlyList<KeyValuePair<string, string>> configuration)
@@ -555,7 +680,7 @@ public sealed class KafkaUpdateSourceTests : IDisposable
                         };
                     }
 
-                    if (!_atEnd[p])
+                    if (!_atEnd[p] && Eof)
                     {
                         _atEnd[p] = true;
                         return new ConsumeResult<byte[]?, byte[]?> { Topic = "items", Partition = new Partition(p), Offset = new Offset(_next[p]), IsPartitionEOF = true };

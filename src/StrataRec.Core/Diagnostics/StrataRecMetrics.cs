@@ -257,7 +257,7 @@ public static class StrataRecMetrics
     /// stream source for each update once the table serves. Tags: <c>stratarec.source</c>, <c>stratarec.entity</c>.
     /// </summary>
     public static readonly Histogram<double> LocalUpdateLag = Meter.CreateHistogram<double>(Names.LocalUpdateLag, "s",
-        "Age of a stream message, from its event time, when its source applied it to a local feature table.", null,
+        "Age of a stream message, from its event time, when the source of a local feature table has handled it (written it, or skipped it); a message it dropped is not measured.", null,
         new InstrumentAdvice<double> { HistogramBucketBoundaries = Geometric(0.001, 2, 24) });
 
     /// <summary>
