@@ -297,15 +297,18 @@ public sealed class DeclarationTests
         Assert.StartsWith("Node 'selfdecl' reads 'col.needs_decl'", error.Message, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void AParameterAnotherArmAdds_IsNotDeclaredForAReaderWithoutIt()
+    /// <summary>Compiling each arm alone finds the same mistake, as an unknown name; it is reported once.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AParameterAnotherArmAdds_IsNotDeclaredForAReaderWithoutIt(bool eachArmAlone)
     {
         var host = HomeFeedTestHost.Load();
         var request = With(host.Request,
         [
             Treatment("a", """{ "param_schema": { "probe_p": { "type": "int64", "min": 0, "max": 10 } }, "params": { "probe_p": 3 } }"""),
             Treatment("b", """{ "nodes": { "pread": { "order": 525, "op": "ExpressionFilter@1", "config": { "predicate": "param.probe_p > 0" } } } }"""),
-        ]);
+        ], validateArmsIndependently: eachArmAlone);
         Assert.Contains(PlanCompiler.CompileMerged(request, ["b/t"], host.Environment).Diagnostics, d => d.IsError && d.Code == "EXPR_UNKNOWN_NAME");
 
         var unified = PlanCompiler.Compile(request, host.Environment);

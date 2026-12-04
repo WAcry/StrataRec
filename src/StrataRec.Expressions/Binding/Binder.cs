@@ -225,7 +225,7 @@ internal sealed class Binder
             Report(ExpressionErrorCodes.RowReferenceInRequestLevel,
                 $"'{name}' is a candidate column, but this is a request-level expression evaluated once per request",
                 n.Start, n.Length,
-                "request-level sites (when, funnel keys, context features, recall queries, a tap's context, the output's values) read ctx.*, req.* and param.*");
+                "request-level sites (when, funnel keys, context features, recall queries, a tap's context, the output's values) read per-request values, such as ctx.*");
         }
 
         return IrNode.Read(symbol, type, n.Start, n.Length);

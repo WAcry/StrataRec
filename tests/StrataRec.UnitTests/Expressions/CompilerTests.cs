@@ -392,6 +392,7 @@ public class CompilerTests
         Assert.Equal(33, d.Offset);
         Assert.Equal("col.score.final".Length, d.Length);
         Assert.Contains("ctx.*", d.Hint);
+        Assert.DoesNotContain("param.", d.Hint); // a condition reading one is WHEN_READS_PARAM
     }
 
     [Theory]

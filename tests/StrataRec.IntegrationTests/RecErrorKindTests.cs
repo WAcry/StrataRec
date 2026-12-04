@@ -71,8 +71,12 @@ public sealed class RecErrorKindTests : IDisposable
         Assert.Equal(0, provider.Calls);
     }
 
-    [Fact]
-    public async Task ForcedArmsThePlanDoesNotHave_AreAnInvalidRequest()
+    [Theory]
+    [InlineData("exp_gone/treatment", "Unknown arm 'exp_gone/treatment'. Arms are named 'experiment/arm'.")]
+    [InlineData("exp_quality_weight/stronk", "Unknown arm 'exp_quality_weight/stronk'; did you mean 'exp_quality_weight/strong'?")]
+    [InlineData("exp_quality_weight/strong,exp_quality_weight/control",
+        "Arms 'exp_quality_weight/strong' and 'exp_quality_weight/control' are in the same layer and cannot both be assigned.")]
+    public async Task ForcedArmsThePlanCannotRun_AreAnInvalidRequest_ThatSaysWhy(string forced, string error)
     {
         var host = HomeFeedTestHost.Load();
         await using var engine = new RecEngine(host.Environment);
@@ -81,11 +85,10 @@ public sealed class RecErrorKindTests : IDisposable
         var result = await engine.ExecuteAsync(new RecRequest
         {
             PipelineId = "home_feed", RequestId = "r", Inputs = HomeFeedTestHost.Inputs(1001, "home"), Deadline = HomeFeedTestHost.Deadline,
-            Debug = new DebugOptions { ForceArms = new[] { "exp_gone/treatment" } },
+            Debug = new DebugOptions { ForceArms = forced.Split(',') },
         }, TestContext.Current.CancellationToken);
 
-        Assert.Equal((false, RecErrorKind.InvalidRequest), (result.Succeeded, result.ErrorKind));
-        Assert.Contains("exp_gone/treatment", result.Error, StringComparison.Ordinal);
+        Assert.Equal((false, RecErrorKind.InvalidRequest, error), (result.Succeeded, result.ErrorKind, result.Error));
         Assert.Null(result.ErrorPointer); // a debug option, not a member of the request body
     }
 

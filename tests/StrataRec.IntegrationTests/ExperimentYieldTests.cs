@@ -355,6 +355,27 @@ public sealed class ExperimentYieldDeclarationTests
         Assert.Empty(Assert.Single(unused.Report.Yields).Resolves);
     }
 
+    /// <summary>
+    /// a moves coarse_score after the filter b adds to read score.coarse: each arm alone compiles and neither conflicts
+    /// nor interacts with the other, but the two together do not compile.
+    /// </summary>
+    [Fact]
+    public void AYieldKeepingApartTwoExperimentsThatFailTogether_IsUsed()
+    {
+        var moves = CombinationLimitTests.Treatment("a", """{ "nodes": { "coarse_score": { "order": 340 } } }""");
+        var reads = CombinationLimitTests.Treatment("b",
+            """{ "nodes": { "coarse_gate": { "order": 320, "op": "ExpressionFilter@1", "config": { "predicate": "col.score.coarse > 0.0" } } } }""");
+
+        var together = Compile(moves, reads);
+        var apart = Compile(Yields(moves, "b"), reads);
+
+        var error = Assert.Single(together.Diagnostics, d => d.IsError);
+        Assert.Equal(("COLUMN_NO_PRODUCER", "experiment:b", "/arms/t/nodes/coarse_gate"), (error.Code, error.Artifact, error.Pointer));
+        Assert.True(apart.Succeeded, string.Join("\n", apart.Diagnostics));
+        Assert.Empty(apart.Diagnostics);
+        Assert.Equal(["COLUMN_NO_PRODUCER /nodes/coarse_gate"], Assert.Single(apart.Report.Yields).Resolves);
+    }
+
     /// <summary>A yield to an experiment the compile does not have yields nothing: a revocation loads unchecked.</summary>
     [Fact]
     public void AYieldToAnExperimentNotCompiled_YieldsNothing()

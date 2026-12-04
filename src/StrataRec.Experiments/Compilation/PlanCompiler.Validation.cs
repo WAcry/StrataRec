@@ -400,11 +400,44 @@ internal sealed partial class UnifiedCompilation
 
         foreach (var (from, to, release, pointer) in _yieldDeclarations)
         {
-            if (!_yieldResolves.TryGetValue(from < to ? (from, to) : (to, from), out var resolves) || resolves.Count == 0)
+            var resolves = YieldResolves(from, to);
+            if (resolves.Count == 0)
+            {
+                ErrorsTogether(from, to, resolves);
+            }
+
+            if (resolves.Count == 0)
             {
                 _diagnostics.Warning("YIELD_UNUSED", release, pointer,
-                    $"'{_experiments[from].Id}' yields to '{_experiments[to].Id}', but their arms neither conflict nor interact: it only costs '{_experiments[from].Id}' the traffic '{_experiments[to].Id}' runs on.",
+                    $"'{_experiments[from].Id}' yields to '{_experiments[to].Id}', but their arms neither conflict nor interact, and compile together: it only costs '{_experiments[from].Id}' the traffic '{_experiments[to].Id}' runs on.",
                     "remove the entry");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Adds the errors of compiling the two experiments on their own, neither yielding: arms can fail together without
+    /// conflicting or interacting (one moves a node that a node the other adds reads).
+    /// </summary>
+    private void ErrorsTogether(int a, int b, SortedSet<string> resolves)
+    {
+        var placements = new List<ExperimentPlacement>(2);
+        foreach (var placement in _request.Experiments)
+        {
+            var id = placement.Experiment.ExperimentId;
+            if (id == _experiments[a].Id || id == _experiments[b].Id)
+            {
+                placements.Add(placement with { YieldsTo = [] });
+            }
+        }
+
+        var scratch = new DiagnosticBag();
+        new UnifiedCompilation(With(_request, placements), _environment, _view, scratch, buildPlan: false, _bindings).Run();
+        foreach (var d in scratch.Items)
+        {
+            if (d.IsError)
+            {
+                resolves.Add(d.Code + " " + InView(d).Pointer);
             }
         }
     }
@@ -615,11 +648,38 @@ internal sealed partial class UnifiedCompilation
                 new UnifiedCompilation(plain, _environment, merged, scratch, buildPlan: false, _bindings).Run();
             }
 
+            // Where the release has an error in this arm, compiling the arm alone meets the same one below it: a name only
+            // another arm declares is NAME_NOT_DECLARED at the node there and an unknown name in the node's expression here.
+            var errors = new List<string>();
+            foreach (var d in _diagnostics.Items)
+            {
+                if (d.IsError && d.Artifact == arm.Artifact && d.Pointer.StartsWith(arm.PointerPrefix + "/", StringComparison.Ordinal))
+                {
+                    errors.Add(d.Pointer[arm.PointerPrefix.Length..] + "/");
+                }
+            }
+
             foreach (var d in scratch.Items)
             {
-                Report(d, new[] { arm });
+                if (!d.IsError || !Within(InView(d).Pointer + "/", errors))
+                {
+                    Report(d, new[] { arm });
+                }
             }
         }
+    }
+
+    private static bool Within(string pointer, List<string> places)
+    {
+        foreach (var place in places)
+        {
+            if (pointer.StartsWith(place, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

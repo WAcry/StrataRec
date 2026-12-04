@@ -157,8 +157,9 @@ public sealed class PlanReport
 /// in none of its arms on a request also in an arm of <paramref name="To"/>.
 /// </summary>
 /// <param name="Resolves">What would be checked between their arms if they could run together: the conflicting paths
-/// (<c>PATCH_CONFLICT</c>) and the interactions (<c>INTERACTION_FLOW_COLUMN</c>, <c>INTERACTION_READ</c>), sorted; empty
-/// when there is neither (<c>YIELD_UNUSED</c>).</param>
+/// (<c>PATCH_CONFLICT</c>) and the interactions (<c>INTERACTION_FLOW_COLUMN</c>, <c>INTERACTION_READ</c>); without either,
+/// the errors of compiling the two together (code and pointer in the pipeline, such as <c>COLUMN_NO_PRODUCER
+/// /nodes/gate</c>). Sorted; empty when there is none of these (<c>YIELD_UNUSED</c>).</param>
 public sealed record YieldReport(string Experiment, string To, IReadOnlyList<string> Resolves);
 
 /// <param name="Layers">Layers whose arms modify the node, L(n).</param>

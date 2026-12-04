@@ -1616,16 +1616,9 @@ internal sealed partial class UnifiedCompilation
         var final = d;
         if (d.Artifact.StartsWith("experiment:", StringComparison.Ordinal))
         {
-            owner = d.Artifact;
-            foreach (var arm in _arms)
-            {
-                if (d.Artifact == arm.Artifact && (d.Pointer == arm.PointerPrefix || d.Pointer.StartsWith(arm.PointerPrefix + "/", StringComparison.Ordinal)))
-                {
-                    owner = arm.Id;
-                    viewPointer = d.Pointer[arm.PointerPrefix.Length..];
-                    break;
-                }
-            }
+            var (arm, pointer) = InView(d);
+            owner = arm?.Id ?? d.Artifact;
+            viewPointer = pointer;
         }
         else if (arms.Count > 0)
         {
@@ -1669,6 +1662,20 @@ internal sealed partial class UnifiedCompilation
         {
             _diagnostics.Add(final);
         }
+    }
+
+    /// <summary>The arm a diagnostic points into, if any, and where it points in the patchable view.</summary>
+    private (ArmPatch? Arm, string Pointer) InView(ConfigDiagnostic d)
+    {
+        foreach (var arm in _arms)
+        {
+            if (d.Artifact == arm.Artifact && (d.Pointer == arm.PointerPrefix || d.Pointer.StartsWith(arm.PointerPrefix + "/", StringComparison.Ordinal)))
+            {
+                return (arm, d.Pointer[arm.PointerPrefix.Length..]);
+            }
+        }
+
+        return (null, d.Pointer);
     }
 
     private void SettleAdditions(int start)

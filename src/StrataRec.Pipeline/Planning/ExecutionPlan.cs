@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using System.Collections.Immutable;
 using StrataRec.Artifacts.Model;
+using StrataRec.Core.Diagnostics;
 using StrataRec.Core.Tables;
 using StrataRec.Core.Types;
 using StrataRec.Core.Values;
@@ -282,12 +283,18 @@ public sealed class ExecutionPlan
         {
             if (!TryGetArm(id, out var arm))
             {
-                throw new ArgumentException($"Unknown arm '{id}'. Arms are named 'experiment/arm'.", nameof(armIds));
+                var ids = new List<string>(Arms.Length);
+                foreach (var a in Arms)
+                {
+                    ids.Add(a.Id);
+                }
+
+                throw new ArgumentException(Spelling.DidYouMean(id, ids) is { } hint ? $"Unknown arm '{id}'; {hint}" : $"Unknown arm '{id}'. Arms are named 'experiment/arm'.");
             }
 
             if (byLayer[arm.LayerIndex] >= 0 && byLayer[arm.LayerIndex] != arm.Index)
             {
-                throw new ArgumentException($"Arms '{Arms[byLayer[arm.LayerIndex]].Id}' and '{id}' are in the same layer and cannot both be assigned.", nameof(armIds));
+                throw new ArgumentException($"Arms '{Arms[byLayer[arm.LayerIndex]].Id}' and '{id}' are in the same layer and cannot both be assigned.");
             }
 
             byLayer[arm.LayerIndex] = arm.Index;
