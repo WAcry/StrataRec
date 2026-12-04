@@ -16,7 +16,7 @@ public class ExpressionBenchmarks
     public const string FusionFormula = """
         let utility    = param.w_click * col.score.p_click + param.w_like * col.score.p_like;
         let age_hours  = col.item.age_hours ?? 720.0;
-        let freshness  = exp(-age_hours / param.half_life_hours);
+        let freshness  = exp(-age_hours / param.decay_hours);
         let cold_boost = (col.creator.follower_count < 1000.0 && ctx.user.tenure_days > 30.0) ? param.cold_creator_boost : 1.0;
         utility * (1.0 + param.w_fresh * freshness) * cold_boost * (1.0 + 0.05 * log1p(col.item.clicks_7d))
         """;
@@ -74,7 +74,7 @@ public class ExpressionBenchmarks
         scope.Add(new Symbol(SymbolKind.Context, "ctx.request.seed", ColumnType.Int64, 1));
         scope.Add(new Symbol(SymbolKind.Context, "ctx.user.topics", ColumnType.List(StorageKind.Int64), 2));
         scope.Add(new Symbol(SymbolKind.Context, "ctx.user.topic_weights", ColumnType.List(StorageKind.Float64), 3));
-        string[] parameters = { "param.w_click", "param.w_like", "param.w_fresh", "param.half_life_hours", "param.cold_creator_boost", "param.explore_eps" };
+        string[] parameters = { "param.w_click", "param.w_like", "param.w_fresh", "param.decay_hours", "param.cold_creator_boost", "param.explore_eps" };
         for (var i = 0; i < parameters.Length; i++)
         {
             scope.Add(new Symbol(SymbolKind.Param, parameters[i], ColumnType.Float64, i));

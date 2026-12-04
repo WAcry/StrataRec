@@ -38,7 +38,7 @@ public class CompilerTests
             .Param("param.w_click", "float64", ScalarValue.FromFloat64(1.0))
             .Param("param.w_like", "float64", ScalarValue.FromFloat64(0.5))
             .Param("param.w_fresh", "float64", ScalarValue.FromFloat64(0.2))
-            .Param("param.half_life_hours", "float64", ScalarValue.FromFloat64(48))
+            .Param("param.decay_hours", "float64", ScalarValue.FromFloat64(48))
             .Param("param.cold_creator_boost", "float64", ScalarValue.FromFloat64(1.3))
             .Param("param.explore_eps", "float64", ScalarValue.FromFloat64(0.01))
             .Param("param.recall_quotas.cf", "int64", ScalarValue.FromInt64(200));
@@ -82,7 +82,7 @@ public class CompilerTests
     internal const string FusionFormula = """
         let utility    = param.w_click * col.score.p_click + param.w_like * col.score.p_like;
         let age_hours  = col.item.age_hours ?? 720.0;
-        let freshness  = exp(-age_hours / param.half_life_hours);
+        let freshness  = exp(-age_hours / param.decay_hours);
         let cold_boost = (col.creator.follower_count < 1000.0 && ctx.user.tenure_days > 30.0) ? param.cold_creator_boost : 1.0;
         utility * (1.0 + param.w_fresh * freshness) * cold_boost
         """;
@@ -94,7 +94,7 @@ public class CompilerTests
         { FusionFormula, "float64" },
         { "!contains(ctx.request.recent_item_ids, col.entity_id) && (col.item.is_policy_safe ?? false)", "bool" },
         { "param.w_click * col.score.p_click + param.w_like * col.score.p_like", "float64" },
-        { "1.0 + param.w_fresh * exp(-(col.item.age_hours ?? 720.0) / param.half_life_hours)", "float64" },
+        { "1.0 + param.w_fresh * exp(-(col.item.age_hours ?? 720.0) / param.decay_hours)", "float64" },
         { "col.item.report_rate > 0.05 ? 0.2 : 1.0", "float64" },
         { "param.explore_eps * hash01(ctx.request.seed, col.entity_id)", "float64" },
         { "col.score.coarse > 0.35", "bool" },
@@ -138,10 +138,10 @@ public class CompilerTests
         var reads = compiled.Reads.Select(s => s.Name).ToHashSet();
         Assert.Contains("col.score.p_click", reads);
         Assert.Contains("ctx.user.tenure_days", reads);
-        Assert.Contains("param.half_life_hours", reads);
+        Assert.Contains("param.decay_hours", reads);
         Assert.Equal(compiled.Reads.Count, reads.Count);
 
-        // ctx.user.tenure_days > 30.0 and -param.half_life_hours are evaluated once per call, not per row.
+        // ctx.user.tenure_days > 30.0 and -param.decay_hours are evaluated once per call, not per row.
         Assert.True(compiled.Program!.HoistedCount >= 8);
         Assert.DoesNotContain(compiled.Program.Instructions, i => i is ColumnInstr c && c.Symbol.Kind != SymbolKind.Column);
         Assert.InRange(compiled.Program.Instructions.Count, 10, 20);
