@@ -202,8 +202,31 @@ internal sealed partial class UnifiedCompilation
             return;
         }
 
-        // A combination with a variant that failed to compile was reported there; only how its columns are declared is
-        // still checked, since a compile error at a reader may come from a column this combination declares otherwise.
+        var assigned = new List<ArmPatch>();
+        foreach (var arm in combination)
+        {
+            if (arm >= 0)
+            {
+                assigned.Add(_arms[arm]);
+            }
+        }
+
+        var start = _diagnostics.Count;
+        if (CheckArms(combination, assigned, timeline, fallbacks, output, start))
+        {
+            report.Checked++;
+        }
+
+        Settle(start, assigned);
+    }
+
+    /// <summary>Checks the variants that <paramref name="combination"/> selects, reporting from <paramref name="start"/>.</summary>
+    /// <returns>False when one of them failed to compile: that was reported there, and only how the columns are declared
+    /// is checked, since a compile error at a reader may come from a column this combination declares otherwise.</returns>
+    private bool CheckArms(
+        int[] combination, List<ArmPatch> assigned, ImmutableArray<TimelineSlot> timeline, Dictionary<string, TimelineSlot> fallbacks, OutputPlan output,
+        int start)
+    {
         var arms = new RequestArms(combination);
         var failed = false;
         foreach (var (_, v) in _variants)
@@ -240,21 +263,10 @@ internal sealed partial class UnifiedCompilation
             }
         }
 
-        var assigned = new List<ArmPatch>();
-        foreach (var arm in combination)
-        {
-            if (arm >= 0)
-            {
-                assigned.Add(_arms[arm]);
-            }
-        }
-
-        var start = _diagnostics.Count;
         ValidateImplicitDeclarations(nodes, selectedFallbacks, assigned);
         if (failed)
         {
-            Settle(start, assigned);
-            return;
+            return false;
         }
 
         _builder.ValidateDataFlow(nodes, selectedFallbacks, output, _pipelineLabel, taps);
@@ -263,8 +275,7 @@ internal sealed partial class UnifiedCompilation
             ValidateNames(nodes, selectedFallbacks, taps, output, assigned, start); // without an arm: ValidateBaselineAlone
         }
 
-        Settle(start, assigned);
-        report.Checked++;
+        return true;
     }
 
     private void ValidatePairs()
@@ -390,10 +401,10 @@ internal sealed partial class UnifiedCompilation
         $"if the two may compose, record the review in '{a.ExperimentId}': \"reviewed_interactions\": {{ \"{b.ExperimentId}\": [\"{column}\"] }}; " +
         $"otherwise put the experiments in the same layer, or let one yield to the other where both are assigned: {YieldHint(a, b)}";
 
-    private void ValidateYields()
+    private void ValidateYields(ImmutableArray<TimelineSlot> timeline, Dictionary<string, TimelineSlot> fallbacks, OutputPlan? output)
     {
         // With an error anywhere, conflicts and interactions are not all known (as for reviewed interactions).
-        if (_diagnostics.HasErrors)
+        if (_diagnostics.HasErrors || output is null)
         {
             return;
         }
@@ -403,43 +414,75 @@ internal sealed partial class UnifiedCompilation
             var resolves = YieldResolves(from, to);
             if (resolves.Count == 0)
             {
-                ErrorsTogether(from, to, resolves);
+                foreach (var a in _experiments[from].Arms)
+                {
+                    foreach (var b in _experiments[to].Arms)
+                    {
+                        FailsTogether(_arms[a], _arms[b], resolves, timeline, fallbacks, output);
+                    }
+                }
             }
 
             if (resolves.Count == 0)
             {
                 _diagnostics.Warning("YIELD_UNUSED", release, pointer,
-                    $"'{_experiments[from].Id}' yields to '{_experiments[to].Id}', but their arms neither conflict nor interact, and compile together: it only costs '{_experiments[from].Id}' the traffic '{_experiments[to].Id}' runs on.",
+                    $"'{_experiments[from].Id}' yields to '{_experiments[to].Id}', but their arms change no node or tap in common, neither conflict nor interact, and pass the checks together: it only costs '{_experiments[from].Id}' the traffic '{_experiments[to].Id}' runs on.",
                     "remove the entry");
             }
         }
     }
 
     /// <summary>
-    /// Adds the errors of compiling the two experiments on their own, neither yielding: arms can fail together without
-    /// conflicting or interacting (one moves a node that a node the other adds reads).
+    /// Adds what fails when <paramref name="a"/> and <paramref name="b"/> run together, which the yield prevents: arms can
+    /// fail together without conflicting or interacting (one moves a node that a node the other adds reads). A node or tap
+    /// both change has no variant compiled for the two (<c>VARIANT</c>); it is not compiled here either, since compiling
+    /// one no request runs would bind and call what it names.
     /// </summary>
-    private void ErrorsTogether(int a, int b, SortedSet<string> resolves)
+    private void FailsTogether(
+        ArmPatch a, ArmPatch b, SortedSet<string> resolves, ImmutableArray<TimelineSlot> timeline, Dictionary<string, TimelineSlot> fallbacks, OutputPlan output)
     {
-        var placements = new List<ExperimentPlacement>(2);
-        foreach (var placement in _request.Experiments)
+        var both = false;
+        foreach (var (id, v) in _variants)
         {
-            var id = placement.Experiment.ExperimentId;
-            if (id == _experiments[a].Id || id == _experiments[b].Id)
+            if (Changes(v, a) && Changes(v, b))
             {
-                placements.Add(placement with { YieldsTo = [] });
+                resolves.Add("VARIANT /nodes/" + JsonPointer.Escape(id));
+                both = true;
             }
         }
 
-        var scratch = new DiagnosticBag();
-        new UnifiedCompilation(With(_request, placements), _environment, _view, scratch, buildPlan: false, _bindings).Run();
-        foreach (var d in scratch.Items)
+        foreach (var (id, t) in _taps)
+        {
+            if (Changes(t, a) && Changes(t, b))
+            {
+                resolves.Add("VARIANT /log_taps/" + JsonPointer.Escape(id));
+                both = true;
+            }
+        }
+
+        if (both)
+        {
+            return; // there the slot of the two holds the variant of the one not yielding
+        }
+
+        var pair = NewCombination();
+        pair[a.LayerIndex] = a.Index;
+        pair[b.LayerIndex] = b.Index;
+        var start = _diagnostics.Count;
+        CheckArms(pair, [a, b], timeline, fallbacks, output, start);
+        foreach (var d in _diagnostics.RemoveFrom(start))
         {
             if (d.IsError)
             {
-                resolves.Add(d.Code + " " + InView(d).Pointer);
+                resolves.Add(d.Code + " " + d.Pointer);
             }
         }
+    }
+
+    private static bool Changes(VariantSpace space, ArmPatch arm)
+    {
+        var layer = space.Layers.IndexOf(arm.LayerIndex);
+        return layer >= 0 && space.LocalIndex[layer].ContainsKey(arm.Index);
     }
 
     private List<YieldReport> YieldReports()
@@ -648,32 +691,27 @@ internal sealed partial class UnifiedCompilation
                 new UnifiedCompilation(plain, _environment, merged, scratch, buildPlan: false, _bindings).Run();
             }
 
-            // Where the release has an error in this arm, compiling the arm alone meets the same one below it: a name only
-            // another arm declares is NAME_NOT_DECLARED at the node there and an unknown name in the node's expression here.
-            var errors = new List<string>();
-            foreach (var d in _diagnostics.Items)
-            {
-                if (d.IsError && d.Artifact == arm.Artifact && d.Pointer.StartsWith(arm.PointerPrefix + "/", StringComparison.Ordinal))
-                {
-                    errors.Add(d.Pointer[arm.PointerPrefix.Length..] + "/");
-                }
-            }
-
+            var arms = new[] { arm };
             foreach (var d in scratch.Items)
             {
-                if (!d.IsError || !Within(InView(d).Pointer + "/", errors))
+                if (!d.IsError || !Undeclared(Attribute(d, arms).Final))
                 {
-                    Report(d, new[] { arm });
+                    Report(d, arms);
                 }
             }
         }
     }
 
-    private static bool Within(string pointer, List<string> places)
+    /// <summary>
+    /// Whether the release reports <c>NAME_NOT_DECLARED</c> at or above where <paramref name="d"/> points: a name only
+    /// another arm declares is that at its reader, and an unknown name below it when the arm is compiled alone.
+    /// </summary>
+    private bool Undeclared(ConfigDiagnostic d)
     {
-        foreach (var place in places)
+        foreach (var e in _diagnostics.Items)
         {
-            if (pointer.StartsWith(place, StringComparison.Ordinal))
+            if (e.Code == "NAME_NOT_DECLARED" && e.Artifact == d.Artifact
+                && (d.Pointer == e.Pointer || d.Pointer.StartsWith(e.Pointer + "/", StringComparison.Ordinal)))
             {
                 return true;
             }

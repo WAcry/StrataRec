@@ -297,6 +297,39 @@ public sealed class DeclarationTests
         Assert.StartsWith("Node 'selfdecl' reads 'col.needs_decl'", error.Message, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// b's filter reads score.coarse before coarse_score writes it, and a parameter only a declares: two mistakes. The
+    /// release reports the first at the node, which keeps it from naming the parameter there; the arm compiled alone
+    /// reports the second in the predicate.
+    /// </summary>
+    [Fact]
+    public void ANameAnotherArmDeclares_IsReported_BesideAnotherMistakeOfItsReader()
+    {
+        var host = HomeFeedTestHost.Load();
+        var request = With(host.Request,
+        [
+            Treatment("a", """{ "param_schema": { "probe_p": { "type": "int64", "min": 0, "max": 10 } }, "params": { "probe_p": 3 } }"""),
+            Treatment("b", """{ "nodes": { "gate": { "order": 250, "op": "ExpressionFilter@1", "config": { "predicate": "col.score.coarse > 0.0 && param.probe_p > 0" } } } }"""),
+        ], validateArmsIndependently: true);
+
+        var errors = PlanCompiler.Compile(request, host.Environment).Diagnostics.Where(d => d.IsError).Select(d => (d.Code, d.Artifact, d.Pointer));
+
+        Assert.Equal([("COLUMN_NO_PRODUCER", "experiment:b", "/arms/t/nodes/gate"), ("EXPR_UNKNOWN_NAME", "experiment:b", "/arms/t/nodes/gate/config/predicate")], errors);
+    }
+
+    /// <summary>b deletes author_rank, whose column the baseline's author_cap reads.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ABaselineReaderWhoseWriterAnArmDeletes_IsReportedOnce(bool eachArmAlone)
+    {
+        var host = HomeFeedTestHost.Load();
+        var request = With(host.Request, [Treatment("b", """{ "nodes": { "author_rank": null } }""")], validateArmsIndependently: eachArmAlone);
+
+        var error = Assert.Single(PlanCompiler.Compile(request, host.Environment).Diagnostics, d => d.IsError);
+        Assert.Equal(("NAME_NOT_DECLARED", "pipeline:home_feed with b/t", "/nodes/author_cap"), (error.Code, error.Artifact, error.Pointer));
+    }
+
     /// <summary>Compiling each arm alone finds the same mistake, as an unknown name; it is reported once.</summary>
     [Theory]
     [InlineData(false)]

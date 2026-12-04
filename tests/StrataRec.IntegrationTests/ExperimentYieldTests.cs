@@ -9,6 +9,8 @@ using StrataRec.Hosting.Plans;
 using StrataRec.Hosting.Replay;
 using StrataRec.Hosting.Workspace;
 using StrataRec.Pipeline.Execution;
+using StrataRec.Pipeline.Operators;
+using StrataRec.Pipeline.Planning;
 
 namespace StrataRec.IntegrationTests;
 
@@ -376,6 +378,26 @@ public sealed class ExperimentYieldDeclarationTests
         Assert.Equal(["COLUMN_NO_PRODUCER /nodes/coarse_gate"], Assert.Single(apart.Report.Yields).Resolves);
     }
 
+    /// <summary>
+    /// a and b each turn on one option of a node that, with both on, reads a feature no source is bound for. With the
+    /// yield the node is never compiled with both on: no request runs it, and compiling it would bind what it reads.
+    /// </summary>
+    [Fact]
+    public void AYieldKeepingApartTwoChangesOfOneNode_IsUsed_WithoutCompilingThemTogether()
+    {
+        var left = CombinationLimitTests.Treatment("a", """{ "nodes": { "both": { "config": { "left": true } } } }""");
+        var right = CombinationLimitTests.Treatment("b", """{ "nodes": { "both": { "config": { "right": true } } } }""");
+
+        var (together, _) = CompileBoth(left, right);
+        var (apart, compiledWithBoth) = CompileBoth(Yields(left, "b"), right);
+
+        Assert.Contains(together.Diagnostics, d => d.IsError && d.Code == "SOURCE_UNBOUND");
+        Assert.True(apart.Succeeded, string.Join("\n", apart.Diagnostics));
+        Assert.Empty(apart.Diagnostics);
+        Assert.Equal(["VARIANT /nodes/both"], Assert.Single(apart.Report.Yields).Resolves);
+        Assert.Equal(0, compiledWithBoth);
+    }
+
     /// <summary>A yield to an experiment the compile does not have yields nothing: a revocation loads unchecked.</summary>
     [Fact]
     public void AYieldToAnExperimentNotCompiled_YieldsNothing()
@@ -495,6 +517,47 @@ public sealed class ExperimentYieldDeclarationTests
     {
         var host = HomeFeedTestHost.Load();
         return PlanCompiler.Compile(CombinationLimitTests.With(host.Request, placements), host.Environment);
+    }
+
+    private static (PlanCompilation Compilation, int CompiledWithBoth) CompileBoth(params ExperimentPlacement[] placements)
+    {
+        var host = HomeFeedTestHost.Load();
+        host.Request.Catalog.Features["item.remote_only"] = new FeatureSpec { Source = "not_bound", Field = "r", Type = "float64" };
+        host.Request.Pipeline.Nodes["both"] = new NodeSpec { Order = 730, Op = "Both@1", Config = new JsonObject { ["left"] = false, ["right"] = false } };
+        var factory = new BothFactory();
+        var environment = new PlanEnvironment { BaseDirectory = host.Root, Operators = OperatorRegistry.CreateDefault().Add(factory) };
+        var compilation = PlanCompiler.Compile(CombinationLimitTests.With(host.Request, placements, validateArmsIndependently: true), environment);
+        return (compilation, factory.CompiledWithBoth);
+    }
+
+    private sealed class BothFactory : IOperatorFactory
+    {
+        public int CompiledWithBoth { get; private set; }
+
+        public OperatorDescriptor Descriptor { get; } = new("Both", 1, Effects.None, typeof(Options), "Reads item.remote_only when both options are on.");
+
+        public Operator? Compile(OperatorCompileContext context)
+        {
+            if (context.BindConfig<Options>() is { Left: true, Right: true })
+            {
+                CompiledWithBoth++;
+                context.TryReadColumn("item.remote_only", "/right", out _);
+            }
+
+            return new Nothing();
+        }
+
+        public sealed class Options
+        {
+            public bool Left { get; init; }
+
+            public bool Right { get; init; }
+        }
+
+        private sealed class Nothing : Operator
+        {
+            public override ValueTask ExecuteAsync(OperatorContext context) => ValueTask.CompletedTask;
+        }
     }
 
     private static string Scores(PipelineResult result) =>

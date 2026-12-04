@@ -158,7 +158,8 @@ public sealed class PlanReport
 /// </summary>
 /// <param name="Resolves">What would be checked between their arms if they could run together: the conflicting paths
 /// (<c>PATCH_CONFLICT</c>) and the interactions (<c>INTERACTION_FLOW_COLUMN</c>, <c>INTERACTION_READ</c>); without either,
-/// the errors of compiling the two together (code and pointer in the pipeline, such as <c>COLUMN_NO_PRODUCER
+/// the nodes and taps both change, whose variant with both changes is never compiled (<c>VARIANT /nodes/fusion</c>), or
+/// else what fails when their arms run together (a code and a pointer in the pipeline, such as <c>COLUMN_NO_PRODUCER
 /// /nodes/gate</c>). Sorted; empty when there is none of these (<c>YIELD_UNUSED</c>).</param>
 public sealed record YieldReport(string Experiment, string To, IReadOnlyList<string> Resolves);
 
