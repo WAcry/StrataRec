@@ -70,6 +70,7 @@ public sealed class LocalFeatureTable
 {
     private readonly TaskCompletionSource _loaded = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly KeyValuePair<string, object?>[] _tags;
+    private long _dropped;
     private readonly long _emptyBytes;
     private TableVersion _current;
     private long _maxBytes;
@@ -241,6 +242,19 @@ public sealed class LocalFeatureTable
         var version = Pin();
         StrataRecMetrics.LocalBytes.Record(version.Bytes, _tags);
         StrataRecMetrics.LocalRecords.Record(version.RecordCount, _tags);
+    }
+
+    /// <summary>
+    /// Called inside <see cref="IFeatureTableWriter.Drop"/>, on the writer's thread, with each update the table's source
+    /// dropped and how many it dropped so far: set by whoever runs the source, to report them. What it throws, the
+    /// source's <c>Drop</c> throws.
+    /// </summary>
+    public Action<FeatureUpdateException, long>? Dropped { get; set; }
+
+    internal void CountDropped(FeatureUpdateException reason)
+    {
+        StrataRecMetrics.LocalUpdatesDropped.Add(1, _tags);
+        Dropped?.Invoke(reason, ++_dropped);
     }
 
     internal void CountLoad(TimeSpan duration) => StrataRecMetrics.LocalLoadDuration.Record(duration.TotalSeconds, _tags);

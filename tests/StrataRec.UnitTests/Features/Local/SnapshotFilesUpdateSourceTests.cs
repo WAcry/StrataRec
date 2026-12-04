@@ -495,6 +495,8 @@ public class SnapshotFilesUpdateSourceTests
 
         public void Checkpoint(UpdatePosition position) => inner.Checkpoint(position);
 
+        public void Drop(FeatureUpdateException reason) => inner.Drop(reason);
+
         public void BeginReload() => inner.BeginReload();
 
         public void CompleteReload(UpdatePosition position) => inner.CompleteReload(position);

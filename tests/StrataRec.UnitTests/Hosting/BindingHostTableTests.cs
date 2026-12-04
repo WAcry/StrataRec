@@ -286,6 +286,51 @@ public class BindingHostTableTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UpdatesASourceDrops_AreLoggedAtTheFirstAndEveryTenfold_AndTheSourceGoesOn(bool loggerThrows)
+    {
+        var logs = new ListLoggerFactory(throwOn: loggerThrows ? 1207 : null);
+        using var host = new BindingHost(new BindingHostOptions(), logs);
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var source = new ScriptedSource((_, writer, _) =>
+        {
+            writer.BeginReload();
+            Write(writer, 1, 1.0);
+            writer.CompleteReload(UpdatePosition.Single(1));
+            for (var offset = 1; offset <= 12; offset++)
+            {
+                writer.Begin(1, 100 + offset).Set(0, ScalarValue.FromFloat64(-1)); // decoded halfway, then found bad
+                writer.Drop(new FeatureUpdateException($"items partition 0 offset {offset}", "/fields/score", "not a number"));
+            }
+
+            Write(writer, 2, 2.0);
+            writer.Checkpoint(UpdatePosition.Single(14));
+            done.SetResult();
+            return Task.CompletedTask;
+        });
+        using var lease = host.OpenLease();
+        var table = lease.Acquire(Spec(source));
+
+        Assert.Empty(await lease.WaitLoadedAsync(TestContext.Current.CancellationToken));
+        await done.Task.WaitAsync(Wait, TestContext.Current.CancellationToken);
+
+        if (loggerThrows)
+        {
+            Assert.True(logs.Thrown.Task.IsCompleted);
+        }
+        else
+        {
+            var dropped = logs.Entries.Where(e => e.EventId == 1207).ToList();
+            Assert.Equal([1L, 10L], dropped.Select(e => (long)e.Values["Dropped"]!));
+            Assert.Contains("items partition 0 offset 10 /fields/score: not a number", dropped[1].Message, StringComparison.Ordinal);
+        }
+
+        Assert.Equal((1.0, 2.0), (Read(table, 1), Read(table, 2)));
+        Assert.Equal(UpdatePosition.Single(14), table.Position);
+    }
+
+    [Theory]
     [InlineData(1201)] // loaded: the plans waiting for the table must still be released
     [InlineData(1203)] // restarting: the source must still be restarted
     public async Task ALoggerThatThrows_ChangesNeitherTheLoadNorTheRestarts(int failingEvent)

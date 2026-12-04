@@ -280,6 +280,7 @@ public sealed partial class BindingHost : IAsyncDisposable, IDisposable
             _host = host;
             Spec = spec;
             Table = table;
+            table.Dropped = Dropped;
         }
 
         public LocalTableSpec Spec { get; }
@@ -394,6 +395,26 @@ public sealed partial class BindingHost : IAsyncDisposable, IDisposable
             }
         }
 
+        private void Dropped(FeatureUpdateException reason, long dropped)
+        {
+            var tenfold = dropped;
+            while (tenfold % 10 == 0)
+            {
+                tenfold /= 10;
+            }
+
+            if (tenfold == 1)
+            {
+                try
+                {
+                    LogDropped(_host._logger, Spec.Name, dropped, reason.Message);
+                }
+                catch (Exception)
+                {
+                }
+            }
+        }
+
         private async Task RunAsync()
         {
             var token = _stop.Token;
@@ -501,4 +522,8 @@ public sealed partial class BindingHost : IAsyncDisposable, IDisposable
     [LoggerMessage(EventId = 1206, Level = LogLevel.Warning,
         Message = "A cancellation callback of the update source of local table {Table} threw; the source is stopped regardless")]
     private static partial void LogCancellationCallbacksFailed(ILogger logger, Exception exception, string table);
+
+    [LoggerMessage(EventId = 1207, Level = LogLevel.Warning,
+        Message = "The update source of local table {Table} dropped an update it could not use; {Dropped} so far (logged at the first and every tenfold): {Reason}")]
+    private static partial void LogDropped(ILogger logger, string table, long dropped, string reason);
 }

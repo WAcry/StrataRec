@@ -24,7 +24,8 @@ public interface IFeatureUpdateSource
     /// another from different threads is fine). Loading may run synchronously on the calling thread before the first
     /// await; the engine runs sources off the request path.</para>
     /// <para>A failure is thrown, preferably as <see cref="FeatureUpdateException"/> with where the bad data is and how
-    /// to fix it. The table keeps every update written before the failure and its last complete reload; the engine may
+    /// to fix it; a stream source that can go on past one bad message drops it instead
+    /// (<see cref="IFeatureTableWriter.Drop"/>). The table keeps every update written before the failure and its last complete reload; the engine may
     /// run the source again from the table's <see cref="LocalFeatureTable.Position"/>.</para>
     /// <para><b>A snapshot and a stream.</b> One source may do both. A plan is served once its tables have completed
     /// their first load (<see cref="IFeatureTableWriter.CompleteReload"/>). So a source that should not serve before it
@@ -81,6 +82,14 @@ public interface IFeatureTableWriter
 
     /// <summary>Every update before <paramref name="position"/> has been written (see <see cref="LocalFeatureTable.Position"/>).</summary>
     void Checkpoint(UpdatePosition position);
+
+    /// <summary>
+    /// Drops an update the source cannot use, such as a stream message it cannot decode, and lets the source go on: an
+    /// open builder is discarded, and the drop is counted (<c>stratarec.local.updates.dropped</c>) and reported, with
+    /// <paramref name="reason"/>, by whoever runs the source. A source throws instead when going on would be wrong, as
+    /// with a snapshot it cannot load whole.
+    /// </summary>
+    void Drop(FeatureUpdateException reason);
 
     /// <summary>
     /// Starts building a replacement of the whole table (a snapshot load or reload). Writes go to

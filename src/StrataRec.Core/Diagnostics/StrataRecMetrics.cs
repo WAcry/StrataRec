@@ -51,6 +51,7 @@ public static class StrataRecMetrics
         public const string LocalLoadDuration = "stratarec.local.load.duration";
         public const string LocalLoadFailures = "stratarec.local.load.failures";
         public const string LocalLoadLastSuccess = "stratarec.local.load.last_success";
+        public const string LocalUpdatesDropped = "stratarec.local.updates.dropped";
         public const string CacheKeys = "stratarec.cache.keys";
         public const string CacheWrites = "stratarec.cache.writes";
         public const string CacheEvictions = "stratarec.cache.evictions";
@@ -243,6 +244,12 @@ public static class StrataRecMetrics
     /// <c>stratarec.source</c>, <c>stratarec.entity</c>.
     /// </summary>
     public static readonly Gauge<double> LocalLoadLastSuccess = Meter.CreateGauge<double>(Names.LocalLoadLastSuccess, "s", "Unix time of the last complete load or checkpoint of local feature tables.");
+
+    /// <summary>
+    /// Updates the source of a local table dropped because it could not use them (a stream message it could not decode):
+    /// the table keeps the key's earlier record. Tags: <c>stratarec.source</c>, <c>stratarec.entity</c>.
+    /// </summary>
+    public static readonly Counter<long> LocalUpdatesDropped = Meter.CreateCounter<long>(Names.LocalUpdatesDropped, "{update}", "Updates the sources of local feature tables could not use.");
 
     /// <summary>
     /// Keys a request read from a tier of a cached source or a service's cache (its items, or its whole call), by what the tier had. Tags: <c>stratarec.source</c>,

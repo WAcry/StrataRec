@@ -130,6 +130,13 @@ public sealed class LocalTableWriter : IFeatureTableWriter
         _table.SetPosition(position);
     }
 
+    public void Drop(FeatureUpdateException reason)
+    {
+        ArgumentNullException.ThrowIfNull(reason);
+        Discard();
+        _table.CountDropped(reason);
+    }
+
     public void BeginReload()
     {
         Discard();

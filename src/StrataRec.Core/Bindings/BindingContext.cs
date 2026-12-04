@@ -4,8 +4,8 @@ namespace StrataRec.Core.Bindings;
 
 /// <summary>
 /// What a factory gets to create the instance one binding names: a service client, a feature connector, a distributed
-/// cache store or an update source. The update source of a <c>local</c> table is not a shared instance: its context has
-/// no secret store, and it is never loaded or disposed. For every other instance the remarks are its lifetime contract.
+/// cache store or an update source. The update source of a <c>local</c> table is not shared, never loaded or disposed,
+/// and has the host's secrets when it loads the table. For every other instance the remarks are its lifetime contract.
 /// </summary>
 /// <remarks>
 /// <para><b>Create.</b> Two plans loading at once may both create one; the extra one is disposed without being loaded
