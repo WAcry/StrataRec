@@ -62,7 +62,7 @@ internal static class ServiceInputDigest
     /// The format of service cache keys (docs/decisions/external-calls.md). A change of what a record holds or of how a key is
     /// built changes it: the records another build wrote are then misses, never misread.
     /// </summary>
-    private const string CacheFormat = "stratarec.service_cache/2026-11-21.7";
+    private const string CacheFormat = "stratarec.service_cache/2026-12-04.1";
 
     /// <param name="identity">What the binding answers with (<c>ServiceCache.AnswerIdentity</c>): another client or other settings are other answers.</param>
     public static UInt128 CacheCallKey(ServiceCall call, int[] order, string identity)

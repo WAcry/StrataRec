@@ -138,6 +138,13 @@ internal sealed class IrNode
 
     public bool IsConst => Op == IrOp.Const;
 
+    /// <summary>True when the value can be NaN or ±∞, or a float list holding one, which has no value. A column read
+    /// cannot: the executor replaces them when it commits a column, and the fetcher when it fills a feature.</summary>
+    public bool MayBeNonFinite => Type.Kind is TypeKind.Float or TypeKind.ListFloat && Op != IrOp.Column;
+
+    /// <summary>True when <c>has()</c> of this value can be false.</summary>
+    public bool MayLackValue => Type.Nullable || MayBeNonFinite;
+
     public static IrNode Const(ScalarValue value, ExprType type, int start = 0, int length = 0, object? data = null) =>
         new(IrOp.Const, type.WithNullable(false), NoArgs, value, default, data, start, length);
 

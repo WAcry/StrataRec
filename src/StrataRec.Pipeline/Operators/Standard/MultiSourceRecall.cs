@@ -65,10 +65,10 @@ public sealed class RecallSourceColumns
 /// declared source order (independent of arrival order), deduplicates by <c>entity_id</c> and appends the rows with
 /// <c>recall.sources_mask</c>, <c>recall.best_rank</c>, <c>recall.best_score</c> and <c>recall.primary_source</c>.
 /// A NaN or ±∞ score is none: <c>recall.best_score</c> is the highest of the others, and on a row no source scored, the
-/// column's default, or missing (which fails the node unless the column is declared nullable). Fails only if every
-/// called source fails; otherwise Degraded. Bit <c>i</c> of the mask is the <c>i</c>-th source in merge order among
-/// those the request has a quota for (0 included): a source only an experiment's arm gives a quota has none without
-/// that arm, and takes no bit there.
+/// column's default, or missing (on an undeclared column, which has no default, this fails the node). Every called
+/// source failing fails the node; some failing, Degraded. Bit <c>i</c> of the mask is the <c>i</c>-th source in merge
+/// order among those the request has a quota for (0 included): a source only an experiment's arm gives a quota has none
+/// without that arm, and takes no bit there.
 /// </summary>
 /// <remarks>
 /// A source sees only what its call sends: when the node gives it a query
@@ -706,7 +706,7 @@ public sealed class MultiSourceRecallFactory : IOperatorFactory
         }
 
         private static double Best(double kept, double score) =>
-            double.IsFinite(score) && !(double.IsFinite(kept) && kept >= score) ? score : kept;
+            !double.IsFinite(score) ? kept : !double.IsFinite(kept) ? score : Math.Max(kept, score);
 
         /// <summary>
         /// A source's position and score on the rows it answered, its first answer for each, as far as the merge took its

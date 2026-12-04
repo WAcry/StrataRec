@@ -187,6 +187,20 @@ public sealed class PromptTemplateTests
     }
 
     [Theory]
+    [InlineData(0.25, "0.25 off")]
+    [InlineData(double.NaN, "full price")]
+    [InlineData(double.NegativeInfinity, "full price")]
+    public async Task ASectionOnARequestNumber_TakesNaNAndInfinity_AsNoValue(double discount, string expected)
+    {
+        var models = new TextModels("[]");
+        const string Template = "{{#ctx.request.discount}}{{ctx.request.discount}} off{{/ctx.request.discount}}{{^ctx.request.discount}}full price{{/ctx.request.discount}}";
+
+        await Run(Compile(models, Retrieve(Template), op: "GenerativeRetriever@1", columns: NullableRecallColumns), Inputs().Set("discount", discount));
+
+        Assert.Equal(expected, Assert.Single(models.Calls).Prompts["user"]);
+    }
+
+    [Theory]
     [InlineData("LlmAnnotator@1", "{{#rows}}{{col.item.title}}{{/rows}}", 0, "MUSTACHE_SCOPE", "name the row's values directly")]
     [InlineData("LlmAnnotator@1", "{{rows}}", 0, "MUSTACHE_SCOPE", "name the row's values directly")]
     [InlineData("LlmAnnotator@1", "#{{rank}}", 1, "MUSTACHE_SCOPE", "leave it out: the prompt shows one row")]

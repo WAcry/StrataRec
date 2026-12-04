@@ -206,6 +206,7 @@ public sealed class RequestColumnTests
     [InlineData("mean", "3002399751580331", "3002399751580331")]
     [InlineData("mean", "col.entity_id == 1 ? 1 : 2", "1.6666666666666667")]
     [InlineData("mean", "col.entity_id == 1 ? -1 : -2", "-1.6666666666666667")]
+    [InlineData("mean", "col.entity_id == 3 ? 3002399751580332 : 3002399751580331", "3002399751580331.5")]
     public async Task IntegerSumsAndMeans_AreExact_UntilTheEnd(string fn, string of, string? expected)
     {
         var type = fn == "mean" ? "float64?" : "int64?";
@@ -228,6 +229,28 @@ public sealed class RequestColumnTests
                 ? Values(result)["x"].AsFloat64().ToString("R", System.Globalization.CultureInfo.InvariantCulture)
                 : Values(result)["x"].AsInt64().ToString(System.Globalization.CultureInfo.InvariantCulture));
         }
+    }
+
+    /// <summary>
+    /// Rows 1, 2, 3 in order: the extreme is the middle row, and every value lies on the far side of 0 from it.
+    /// </summary>
+    [Theory]
+    [InlineData("min", "int64?", "col.entity_id == 2 ? 10 : 11 + col.entity_id", "10")]
+    [InlineData("max", "int64?", "col.entity_id == 2 ? -10 : -11 - col.entity_id", "-10")]
+    [InlineData("min", "float64?", "col.entity_id == 2 ? 0.5 : 1.5", "0.5")]
+    [InlineData("max", "float64?", "col.entity_id == 2 ? -0.5 : -1.5", "-0.5")]
+    public async Task MinAndMax_AreTheExtreme_WhereverItIs(string fn, string type, string of, string expected)
+    {
+        var plan = Compile($$""" "x": { "type": "{{type}}" } """, $$"""
+            "agg": { "order": 200, "op": "RequestAggregate@1",
+                     "config": { "values": { "x": { "fn": "{{fn}}", "of": "{{of}}", "where": "col.entity_id <= 3" } } } }
+            """, values: """ "x": "req.x" """);
+
+        var value = Values(await Run(plan))["x"];
+
+        Assert.Equal(expected, type == "int64?"
+            ? value.AsInt64().ToString(System.Globalization.CultureInfo.InvariantCulture)
+            : value.AsFloat64().ToString("R", System.Globalization.CultureInfo.InvariantCulture));
     }
 
     /// <summary>

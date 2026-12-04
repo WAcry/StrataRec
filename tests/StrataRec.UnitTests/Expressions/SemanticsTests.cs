@@ -80,40 +80,69 @@ public class SemanticsTests
     public void Coalesce_And_Has_TakeNaNAndInfinity_AsNoValue_AsAColumnStoresThem()
     {
         var f = new ExprFixture(capacity: 8)
-            .Col("col.a", "float64").Col("col.b", "float64").Col("col.n", "float64?")
+            .Col("col.a", "float64").Col("col.b", "float64").Col("col.n", "float64?").Col("col.k", "bool")
             .Col("col.v", "list<float64>").Col("col.w", "list<float32>?")
             .Ctx("ctx.x", "float64", ScalarValue.FromFloat64(double.NaN))
             .Ctx("ctx.v", "list<float64>", ScalarValue.FromFloat64List(new[] { 1.0, double.PositiveInfinity }))
+            .Ctx("ctx.w", "list<float32>", ScalarValue.FromFloat32List(new[] { float.NaN }))
             .Build(4);
         f.Fill<double>("col.a", 1, 0, 1, -1);
         f.Fill<double>("col.b", 2, 0, 0, 0);
-        f.Fill<double>("col.n", 1.5, null, double.NaN, double.NegativeInfinity);
+        f.Fill<double>("col.n", 1.5, null, 3, 4);
+        f.Fill<bool>("col.k", true, false, true, false);
         var v = f.Buffer<ListColumn<double>>("col.v");
         v.Set(0, new[] { 1.0, 2 });
-        v.Set(1, new[] { double.NaN });
+        v.Set(1, new[] { 3.0 });
         v.Set(2, Array.Empty<double>());
-        v.Set(3, new[] { 1.0, double.NegativeInfinity });
+        v.Set(3, new[] { 1.0, 2, 3, 4 });
         var w = f.Buffer<ListColumn<float>>("col.w");
-        w.Set(0, new[] { float.NaN });
+        w.Set(0, new[] { 1f });
         w.SetMissing(1);
         w.Set(2, new[] { 0.5f });
         w.Set(3, Array.Empty<float>());
 
         ExprAssert.Rows(f, "(col.a / col.b) ?? 7.0", 0.5, 7.0, 7.0, 7.0);
         ExprAssert.Rows(f, "has(col.a / col.b)", true, false, false, false);
-        ExprAssert.Rows(f, "col.n ?? 7.0", 1.5, 7.0, 7.0, 7.0);
-        ExprAssert.Rows(f, "has(col.n)", true, false, false, false);
-        ExprAssert.Rows(f, "(col.a / col.b) ?? col.n", 0.5, null, double.NaN, double.NegativeInfinity);
-        ExprAssert.Rows(f, "has(col.v)", true, false, true, false);
-        ExprAssert.Rows(f, "size(col.v ?? [9.0, 9.0, 9.0])", 2, 3, 0, 3);
-        ExprAssert.Rows(f, "has(col.w)", false, false, true, true);
-        ExprAssert.Rows(f, "size(col.w ?? [9.0, 9.0, 9.0])", 3, 3, 1, 0);
+        ExprAssert.Rows(f, "(col.n / col.b) ?? 7.0", 0.75, 7.0, 7.0, 7.0);
+        ExprAssert.Rows(f, "has(col.n / col.b)", true, false, false, false);
+        ExprAssert.Rows(f, "(col.a / col.b) ?? col.n", 0.5, null, 3.0, 4.0);
+        ExprAssert.Rows(f, "has(col.k ? ctx.v : col.v)", false, true, false, true);
+        ExprAssert.Rows(f, "size((col.k ? ctx.v : col.v) ?? [9.0, 9.0, 9.0])", 3, 1, 3, 4);
+        ExprAssert.Rows(f, "has(col.k ? col.w : ctx.w)", true, false, true, false);
+        ExprAssert.Rows(f, "size((col.k ? col.w : ctx.w) ?? [9.0, 9.0, 9.0])", 1, 3, 1, 3);
         ExprAssert.Rows(f, "ctx.x ?? col.a", 1.0, 0.0, 1.0, -1.0);
         ExprAssert.Scalar(f, "ctx.x ?? 2.0", 2.0);
         ExprAssert.Scalar(f, "has(ctx.x)", false);
         ExprAssert.Scalar(f, "has(ctx.v)", false);
         ExprAssert.Scalar(f, "(0.0 / 0.0) ?? 1.0", 1.0);
         ExprAssert.Scalar(f, "has(log(0.0))", false);
+    }
+
+    [Fact]
+    public void Coalesce_Has_AndComparisons_OfFloats_HoldOnEveryWordOfAWideTable()
+    {
+        const int Rows = 200;
+        var f = new ExprFixture(capacity: Rows).Col("col.a", "float64").Col("col.b", "float64").Build(Rows);
+        var a = new double?[Rows];
+        var b = new double?[Rows];
+        for (var r = 0; r < Rows; r++)
+        {
+            (a[r], b[r]) = r switch
+            {
+                3 or 64 or 130 => (0.0, 0.0),
+                65 or 199 => (1.0, 0.0),
+                127 or 192 => (-1.0, 0.0),
+                _ => (r, 100.0),
+            };
+        }
+
+        f.Fill("col.a", a);
+        f.Fill("col.b", b);
+        var x = a.Zip(b, (p, q) => p!.Value / q!.Value).ToArray();
+
+        ExprAssert.Rows(f, "(col.a / col.b) ?? -1.0", x.Select(v => (object?)(double.IsFinite(v) ? v : -1.0)).ToArray());
+        ExprAssert.Rows(f, "has(col.a / col.b)", x.Select(v => (object?)double.IsFinite(v)).ToArray());
+        ExprAssert.Rows(f, "col.a / col.b > 0.5", x.Select(v => (object?)(v > 0.5)).ToArray());
     }
 
     [Fact]

@@ -88,7 +88,7 @@ internal static class LlmFixture
             { "pipeline_id": "p", "entity_key_type": "{{(stringKeys ? "string" : "int64")}}",
               "request_schema": {
                 "user_id": { "type": "int64" }, "query": { "type": "string" }, "budget": { "type": "float32" }, "vip": { "type": "bool" },
-                "interests": { "type": "list<string>" }, "ids": { "type": "list<int64>" }, "nickname": { "type": "string?" },
+                "interests": { "type": "list<string>" }, "ids": { "type": "list<int64>" }, "nickname": { "type": "string?" }, "discount": { "type": "float64?" },
                 "weights": { "type": "list<float32>?" }, "flags": { "type": "list<bool>?" } },
               "param_schema": {
                 "quotas": { "type": "map<string,int64>" }, "k": { "type": "int64" }, "tone": { "type": "string" }, "boost": { "type": "float64" },

@@ -28,9 +28,9 @@ public sealed class ReplayBundle
     /// <c>2026-11-14.2</c>): it says when a bundle was laid out, and sorts as text. It changes also when what a bundle
     /// records means something else for the same layout.
     /// </remarks>
-    public const string CurrentFormat = "stratarec.replay_bundle/2026-11-27.2";
+    public const string CurrentFormat = "stratarec.replay_bundle/2026-12-04.1";
 
-    [Description("Format and version: \"stratarec.replay_bundle/2026-11-27.2\" (the date the layout changed, and that day's sequence).")]
+    [Description("Format and version: \"stratarec.replay_bundle/2026-12-04.1\" (the date the layout changed, and that day's sequence).")]
     public required string Format { get; init; }
 
     public required ReplayRequestRecord Request { get; init; }

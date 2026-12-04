@@ -541,7 +541,7 @@ public sealed class PromptTemplate
             }
 
             var value = Scalar(reference);
-            return !value.IsMissing && (value.Kind != StorageKind.Bool || value.AsBool());
+            return !value.IsMissing && !ColumnValues.IsNonFinite(value) && (value.Kind != StorageKind.Bool || value.AsBool());
         }
 
         private readonly int ListLength(in Reference reference)

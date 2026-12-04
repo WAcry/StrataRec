@@ -849,14 +849,15 @@ internal sealed class NotInstr(ExprType type, Opnd operand) : Instr(type, operan
 }
 
 /// <summary>Row-level only: <c>has()</c> of a request-level value is request-level itself.</summary>
-internal sealed class HasInstr(ExprType type, Opnd operand, TypeKind operandKind) : Instr(type, operand)
+/// <param name="nonFinite">The operand's kind when it can be NaN or ±∞ (a float or a float list), which has no value.</param>
+internal sealed class HasInstr(ExprType type, Opnd operand, TypeKind? nonFinite) : Instr(type, operand)
 {
     public override void Execute(ref Frame f)
     {
         var x = Operands[0];
         var dst = OutB(ref f);
         var valid = f.Validity(x);
-        if (operandKind == TypeKind.Float)
+        if (nonFinite == TypeKind.Float)
         {
             BitKernels.Finite(f.GetF(x.Index), dst, f.N);
             for (var w = 0; w < dst.Length; w++)
@@ -872,7 +873,7 @@ internal sealed class HasInstr(ExprType type, Opnd operand, TypeKind operandKind
             dst[w] = valid[w];
         }
 
-        if (operandKind == TypeKind.ListFloat)
+        if (nonFinite == TypeKind.ListFloat)
         {
             for (var i = 0; i < f.N; i++)
             {

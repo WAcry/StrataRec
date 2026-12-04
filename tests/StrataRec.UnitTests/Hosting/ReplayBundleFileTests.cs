@@ -9,7 +9,7 @@ public sealed class ReplayBundleFileTests
 {
     private const string Minimal = """
         {
-          "format": "stratarec.replay_bundle/2026-11-27.2",
+          "format": "stratarec.replay_bundle/2026-12-04.1",
           "request": { "pipeline_id": "p", "request_id": "r", "seed": 1, "time_ms": 0, "deadline_ms": 100, "assignment": { "source": "none" } },
           "manifest": { "id": "m" },
           "runs": [
@@ -30,14 +30,14 @@ public sealed class ReplayBundleFileTests
     [Fact]
     public void ABundleOfThePreviousFormat_IsRejectedAtTheFormat()
     {
-        foreach (var previous in new[] { "2026-11-27.1", "2026-11-26.1", "2026-11-25.1", "2026-11-22.1", "2026-11-21.15", "2026-11-21.14", "2026-11-21.13", "2026-11-21.12", "2026-11-21.11", "2026-11-21.10", "2026-11-21.9", "2026-11-21.8", "2026-11-21.7", "2026-11-21.6", "2026-11-21.5", "2026-11-21.4", "2026-11-21.3", "2026-11-21.2", "2026-11-21.1", "2026-11-20.3" })
+        foreach (var previous in new[] { "2026-11-27.2", "2026-11-27.1", "2026-11-26.1", "2026-11-25.1", "2026-11-22.1", "2026-11-21.15", "2026-11-21.14", "2026-11-21.13", "2026-11-21.12", "2026-11-21.11", "2026-11-21.10", "2026-11-21.9", "2026-11-21.8", "2026-11-21.7", "2026-11-21.6", "2026-11-21.5", "2026-11-21.4", "2026-11-21.3", "2026-11-21.2", "2026-11-21.1", "2026-11-20.3" })
         {
-            var error = Assert.Throws<ReplayBundleException>(() => ReplayBundleFile.Parse(Minimal.Replace("2026-11-27.2", previous, StringComparison.Ordinal)));
+            var error = Assert.Throws<ReplayBundleException>(() => ReplayBundleFile.Parse(Minimal.Replace("2026-12-04.1", previous, StringComparison.Ordinal)));
 
             Assert.Equal("/format", error.Pointer);
         }
 
-        Assert.Equal("stratarec.replay_bundle/2026-11-27.2", ReplayBundle.CurrentFormat);
+        Assert.Equal("stratarec.replay_bundle/2026-12-04.1", ReplayBundle.CurrentFormat);
     }
 
     [Fact]
@@ -171,7 +171,7 @@ public sealed class ReplayBundleFileTests
     {
         var unpaired = "\"" + (char)92 + "uD800\"";
         var json = member == "seed"
-            ? """{"format":"stratarec.replay_bundle/2026-11-27.2","request":{"seed":""" + unpaired + "}}"
+            ? """{"format":"stratarec.replay_bundle/2026-12-04.1","request":{"seed":""" + unpaired + "}}"
             : """{"format":""" + unpaired + ""","request":{}}""";
 
         var error = Assert.Throws<ReplayBundleException>(() => ReplayBundleFile.Parse(json));

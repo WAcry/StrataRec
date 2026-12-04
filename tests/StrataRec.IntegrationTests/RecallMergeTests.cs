@@ -154,7 +154,8 @@ public sealed class RecallMergeTests
         var result = await Run(plan);
 
         Assert.True(result.Succeeded, result.Error);
-        Assert.Equal([(3L, -0.3), (9, unscored), (5, -0.5), (11, 0.1)], result.Items.Select(item => (item.Id.Int64Value, Double(item.Columns["score"]))));
+        Assert.Equal([(3L, -0.3), (9, unscored), (5, -0.5), (7, 0.0), (11, 0.1)], result.Items.Select(item => (item.Id.Int64Value, Double(item.Columns["score"]))));
+        Assert.True(double.IsPositive(result.Items[3].Columns["score"].AsFloat64()), "0.0 is higher than -0.0");
     }
 
     [Fact]
@@ -163,15 +164,15 @@ public sealed class RecallMergeTests
         var result = await Run(Compile("int64", sources: Unscored));
 
         Assert.False(result.Succeeded);
-        Assert.Equal("node 'recall' failed: left non-nullable column 'recall.best_score' without a value on 1 of 4 live rows "
+        Assert.Equal("node 'recall' failed: left non-nullable column 'recall.best_score' without a value on 1 of 5 live rows "
                      + "(1 NaN or ±∞, and no default): declare it under /columns with a \"default\", or as float64?", result.Error);
     }
 
     // "b" answers like a search sorted by a field: ids without scores.
     private const string Unscored = """
         "b": { "client": "unscored@1" },
-        "a": { "client": "memory_list@1", "items": [ { "id": 3, "score": -0.3 }, { "id": 5, "score": -0.5 } ] },
-        "c": { "client": "memory_list@1", "items": [ { "id": 11, "score": 0.1 } ] }
+        "a": { "client": "memory_list@1", "items": [ { "id": 3, "score": -0.3 }, { "id": 5, "score": -0.5 }, { "id": 7, "score": -0.0 } ] },
+        "c": { "client": "memory_list@1", "items": [ { "id": 11, "score": 0.1 }, { "id": 7, "score": 0.0 } ] }
         """;
 
     private sealed class UnscoredSearch : IBindingFactory<IServiceClient>, IServiceClient

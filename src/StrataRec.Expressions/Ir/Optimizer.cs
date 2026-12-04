@@ -65,9 +65,11 @@ internal sealed class Optimizer
 
         switch (node.Op)
         {
-            case IrOp.Coalesce when !args[0].Type.MayLackValue:
+            case IrOp.Coalesce when args[0].IsConst:
+                return ScalarOps.HasValue(args[0].Value) ? args[0] : args[1];
+            case IrOp.Coalesce when !args[0].MayLackValue:
                 return args[0];
-            case IrOp.Has when !args[0].Type.MayLackValue:
+            case IrOp.Has when !args[0].MayLackValue:
                 return IrNode.Const(ScalarValue.FromBool(true), ExprType.Bool, node.Start, node.Length);
             case IrOp.And:
                 if (IsBool(args[0], out var a))
