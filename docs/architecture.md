@@ -30,7 +30,8 @@
 | `StrataRec.S3` | 发布存储和本地表快照放在 S3 | Hosting |
 | `StrataRec.KServe` | `kserve_v2@1`：经 Open Inference Protocol（gRPC）调用的模型 | Artifacts |
 | `StrataRec.Kafka` | `kafka@1`：本地表从主题加载并保持更新；日志批次写进主题 | Features、Logging |
-| `StrataRec.Cli` | 可执行文件：内置组件加五个扩展包 | CommandLine、Redis、Llm、S3、KServe、Kafka |
+| `StrataRec.Elasticsearch` | `elasticsearch@1`：从 Elasticsearch、OpenSearch 的索引召回 | Artifacts |
+| `StrataRec.Cli` | 可执行文件：内置组件加六个扩展包 | CommandLine、Redis、Llm、S3、KServe、Kafka、Elasticsearch |
 
 ## 扩展点
 

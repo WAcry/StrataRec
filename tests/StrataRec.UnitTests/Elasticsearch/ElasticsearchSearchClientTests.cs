@@ -1,0 +1,239 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using StrataRec.Core.Bindings;
+using StrataRec.Core.Services;
+using StrataRec.Elasticsearch;
+
+namespace StrataRec.UnitTests.Elasticsearch;
+
+public sealed class ElasticsearchSearchClientTests
+{
+    private const string Settings = """
+        { "endpoint": "http://es.internal:9200/search", "index": "items-*",
+          "template": { "size": "{{size}}", "query": { "match": { "title": "{{q}}" } } },
+          "headers": { "authorization": "secret://es_key", "x-opaque-id": "feed" } }
+        """;
+
+    private readonly FakeCluster _cluster = new();
+
+    [Fact]
+    public async Task ACall_RendersTheTemplateWithItsQueryValuesAndQuota_AndAddsTheHitsInOrder()
+    {
+        var client = await LoadAsync(Settings, ("es_key", "ApiKey a2V5"));
+        _cluster.Answer = """{"timed_out": false, "_shards": {"failed": 0}, "hits": {"hits": [{"_id": "b", "_score": 2.5}, {"_id": "a", "_score": null}]}}""";
+        var call = Call(
+            NamedInput.FromText("q", "red shoes"),
+            NamedInput.FromInt64("brand", [], new long[] { 7 }),
+            NamedInput.FromFloat32("v", [2], new[] { 0.5f, -1f }),
+            NamedInput.FromString("tags", [2, 1], new[] { "a", "b" }),
+            NamedInput.FromBool("fresh", [], new[] { true }),
+            NamedInput.FromMissing("region", TensorElementType.String, []));
+        var items = new Items();
+
+        var status = await client.CallAsync(call, items, Ct);
+
+        Assert.True(status.Succeeded, status.Error);
+        Assert.Equal([("b", 2.5), ("a", double.NaN)], items.Added);
+        var request = Assert.Single(_cluster.Requests);
+        Assert.Equal(HttpMethod.Post, request.Method);
+        Assert.Equal("/search/items-%2A/_search/template", request.Uri.AbsolutePath);
+        Assert.StartsWith("?filter_path=", request.Uri.Query, StringComparison.Ordinal);
+        Assert.Equal(("ApiKey a2V5", "feed", "application/json"), (request.Headers["authorization"], request.Headers["x-opaque-id"], request.Headers["content-type"]));
+        using var body = JsonDocument.Parse(request.Body);
+        Assert.Equal("""{"size":"{{size}}","query":{"match":{"title":"{{q}}"}}}""", JsonSerializer.Serialize(body.RootElement.GetProperty("source")));
+        Assert.Equal(
+            """{"q":"red shoes","brand":7,"v":[0.5,-1],"tags":[["a"],["b"]],"fresh":true,"region":null,"size":50}""",
+            JsonSerializer.Serialize(body.RootElement.GetProperty("params")));
+    }
+
+    [Theory]
+    [InlineData("""{"hits": {"hits": [{"_id": "x", "_score": 1, "_source": {"item_id": 10042}}, {"_id": "y", "_score": 0.5, "_source": {"item_id": "s7"}}]}}""", null)]
+    [InlineData("""{"hits": {"hits": [{"_id": "x", "_score": 1, "_source": {"item_id": 1.5}}]}}""", "Hit 'x' has a number that is not an int64 as 'item_id' in its _source")]
+    [InlineData("""{"hits": {"hits": [{"_id": "x", "_score": 1, "_source": {"item_id": null}}]}}""", "Hit 'x' has a value that is no id as 'item_id'")]
+    [InlineData("""{"hits": {"hits": [{"_id": "x", "_score": 1}]}}""", "Hit 'x' has no 'item_id' in its _source")]
+    public async Task AnIdField_IsReadFromEachHitsSource_AndAHitWithoutOneFailsTheCall(string answer, string? error)
+    {
+        var client = await LoadAsync(Settings.Replace("\"index\": \"items-*\",", "\"index\": \"items\", \"id_field\": \"item_id\",", StringComparison.Ordinal), ("es_key", "k"));
+        _cluster.Answer = answer;
+        var items = new Items();
+
+        var status = await client.CallAsync(Call(NamedInput.FromText("q", "x")), items, Ct);
+
+        if (error is null)
+        {
+            Assert.True(status.Succeeded, status.Error);
+            Assert.Equal([("10042", 1.0), ("s7", 0.5)], items.Added);
+            Assert.Equal([10042L], items.Int64Ids);
+            Assert.EndsWith(",hits.hits._source.item_id", Uri.UnescapeDataString(Assert.Single(_cluster.Requests).Uri.Query), StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Contains(error, status.Error, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData(400, """{"error": {"root_cause": [{"type": "query_shard_exception", "reason": "failed to create query"}, {"type": "x"}], "type": "search_phase_execution_exception", "reason": "all shards failed"}, "status": 400}""", "answered HTTP 400: search_phase_execution_exception: all shards failed (query_shard_exception: failed to create query)")]
+    [InlineData(404, """{"error": {"root_cause": [{"type": "index_not_found_exception", "reason": "no such index [items-*]"}], "type": "index_not_found_exception", "reason": "no such index [items-*]"}, "status": 404}""", "answered HTTP 404: index_not_found_exception: no such index [items-*]")]
+    [InlineData(401, """{"error": "Unauthorized"}""", "answered HTTP 401: Unauthorized")]
+    [InlineData(502, """<html>bad gateway</html>""", "answered HTTP 502 with a body that is not JSON")]
+    [InlineData(200, """{"_shards": {"failed": 2, "failures": [{"shard": 0, "reason": {"type": "query_shard_exception", "reason": "no field"}}, {"shard": 1}]}, "hits": {"hits": [{"_id": "a", "_score": 1}]}}""", "2 shard(s) failed, so the hits are some shards' only: query_shard_exception: no field")]
+    [InlineData(200, """{"timed_out": true, "hits": {"hits": [{"_id": "a", "_score": 1}]}}""", "The search timed out")]
+    [InlineData(200, """{"hits": {"hits": [{"_score": 1}]}}""", "A hit has no _id.")]
+    public async Task AnAnswerThatIsNotEveryShardsHits_FailsTheCall(int status, string answer, string error)
+    {
+        var client = await LoadAsync(Settings, ("es_key", "k"));
+        _cluster.Status = (HttpStatusCode)status;
+        _cluster.Answer = answer;
+
+        var result = await client.CallAsync(Call(NamedInput.FromText("q", "x")), new Items(), Ct);
+
+        Assert.False(result.Succeeded);
+        Assert.StartsWith("Index 'items-*' at http://es.internal:9200/search: " + error, result.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ACallItCannotAnswer_FailsWithoutASearch()
+    {
+        var client = await LoadAsync(Settings, ("es_key", "k"));
+
+        var noQuota = await client.CallAsync(new ServiceCall { Service = "es", Inputs = new[] { NamedInput.FromText("q", "x") } }, new Items(), Ct);
+        var size = await client.CallAsync(Call(NamedInput.FromInt64("size", [], new long[] { 5 })), new Items(), Ct);
+        var infinite = await client.CallAsync(Call(NamedInput.FromFloat64("v", [2], new[] { 1, double.PositiveInfinity })), new Items(), Ct);
+
+        Assert.Contains("call it from a recall", noQuota.Error, StringComparison.Ordinal);
+        Assert.Contains("named 'size'", size.Error, StringComparison.Ordinal);
+        Assert.Equal("Query value 'v' holds Infinity, which JSON cannot write: a template parameter is a finite number.", infinite.Error);
+        Assert.Empty(_cluster.Requests);
+    }
+
+    [Fact]
+    public async Task AStoredTemplate_IsNamedByItsId()
+    {
+        var client = await LoadAsync("""{ "endpoint": "https://es:9200", "index": "items", "template_id": "feed_recall" }""");
+        _cluster.Answer = """{"hits": {"hits": []}}""";
+
+        var status = await client.CallAsync(Call(), new Items(), Ct);
+
+        Assert.True(status.Succeeded, status.Error);
+        Assert.Equal("""{"id":"feed_recall","params":{"size":50}}""", Assert.Single(_cluster.Requests).Body);
+    }
+
+    [Theory]
+    [InlineData("""{ "endpoint": "es:9200", "index": "i", "template_id": "t" }""", "/endpoint", "http://host:9200")]
+    [InlineData("""{ "endpoint": "http://elastic:p4ss@es:9200", "index": "i", "template_id": "t" }""", "/endpoint", "secret://<name>")]
+    [InlineData("""{ "endpoint": "http://es:9200/?api_key=p4ss", "index": "i", "template_id": "t" }""", "/endpoint", "query")]
+    [InlineData("""{ "endpoint": "http://es:9200", "index": "items/_doc", "template_id": "t" }""", "/index", "items-*")]
+    [InlineData("""{ "endpoint": "http://es:9200", "index": "", "template_id": "t" }""", "/index", "items-*")]
+    [InlineData("""{ "endpoint": "http://es:9200", "index": "i" }""", "", "'template_id'")]
+    [InlineData("""{ "endpoint": "http://es:9200", "index": "i", "template": { "size": "{{size}}" }, "template_id": "t" }""", "/template_id", "one of them")]
+    [InlineData("""{ "endpoint": "http://es:9200", "index": "i", "template_id": "" }""", "/template_id", "stored")]
+    [InlineData("""{ "endpoint": "http://es:9200", "index": "i", "template": { "query": { "match_all": {} } } }""", "/template", "{{size}}")]
+    [InlineData("""{ "endpoint": "http://es:9200", "index": "i", "template": 5 }""", "/template", "an object, or a string")]
+    [InlineData("""{ "endpoint": "http://es:9200", "index": "i", "template_id": "t", "id_field": "meta.id" }""", "/id_field", "top-level")]
+    [InlineData("""{ "endpoint": "http://es:9200", "index": "i", "template_id": "t", "headers": { "authorization": "Basic p4ss" } }""", "/headers/authorization", "secret://<name>")]
+    [InlineData("""{ "endpoint": "http://es:9200", "index": "i", "template_id": "t", "headers": { "accept": "text/plain" } }""", "/headers/accept", "sets itself")]
+    public void SettingErrors_NameTheSetting(string settings, string pointer, string hint)
+    {
+        var error = Assert.Throws<BindingException>(() => Create(settings));
+
+        Assert.Equal(pointer, error.Pointer);
+        Assert.Contains(hint, error.Reason + " " + error.Hint, StringComparison.Ordinal);
+        Assert.Equal(pointer is "/endpoint" or "/headers/authorization", error.Confidential);
+        Assert.DoesNotContain("p4ss", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ATemplateWrittenAsAString_MayUseSizeInAnyMustacheForm()
+    {
+        var client = Create("""{ "endpoint": "http://es:9200", "index": "i", "template": "{\"size\": {{{ size }}}, \"query\": {\"terms\": {\"id\": {{#toJson}}ids{{/toJson}} }}}" }""");
+
+        Assert.Equal("i", Assert.IsType<ElasticsearchSearchClient>(client).Index);
+    }
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private static ServiceCall Call(params NamedInput[] inputs) => new() { Service = "es", Limit = 50, Inputs = inputs };
+
+    private IServiceClient Create(string settings, params (string Name, string Value)[] secrets)
+    {
+        using var document = JsonDocument.Parse(settings);
+        var members = new Dictionary<string, JsonElement>();
+        foreach (var property in document.RootElement.EnumerateObject())
+        {
+            members[property.Name] = property.Value.Clone();
+        }
+
+        return new ElasticsearchSearchClientFactory(_cluster).Create(new BindingContext("es", members, BindingContext.PinBaseDirectory(null), new Secrets(secrets)));
+    }
+
+    private async Task<IServiceClient> LoadAsync(string settings, params (string Name, string Value)[] secrets)
+    {
+        var client = Create(settings, secrets);
+        await ((ILoadable)client).LoadAsync(Ct);
+        return client;
+    }
+
+    private sealed class Items : IServiceResponse
+    {
+        public List<(string Id, double Score)> Added { get; } = new();
+
+        public List<long> Int64Ids { get; } = new();
+
+        public Memory<T> GetValues<T>(string name, int elementCount) => throw new InvalidOperationException("a recall writes no outputs");
+
+        public void SetText(string name, string text) => throw new InvalidOperationException("a recall writes no outputs");
+
+        public void AddItem(long entityId, double score)
+        {
+            Int64Ids.Add(entityId);
+            Added.Add((entityId.ToString(System.Globalization.CultureInfo.InvariantCulture), score));
+        }
+
+        public void AddItem(string entityId, double score) => Added.Add((entityId, score));
+    }
+
+    private sealed class Secrets(params (string Name, string Value)[] secrets) : ISecretResolver
+    {
+        public ValueTask<string?> ResolveAsync(string name, CancellationToken cancellationToken)
+        {
+            foreach (var (n, v) in secrets)
+            {
+                if (n == name)
+                {
+                    return ValueTask.FromResult<string?>(v);
+                }
+            }
+
+            return ValueTask.FromResult<string?>(null);
+        }
+    }
+
+    /// <summary>The cluster's side of the client's HTTP: it records each request and answers with <see cref="Answer"/>.</summary>
+    private sealed class FakeCluster : HttpMessageHandler
+    {
+        public List<(HttpMethod Method, Uri Uri, Dictionary<string, string> Headers, string Body)> Requests { get; } = new();
+
+        public HttpStatusCode Status { get; set; } = HttpStatusCode.OK;
+
+        public string Answer { get; set; } = """{"hits": {"hits": []}}""";
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (name, values) in request.Headers)
+            {
+                headers[name] = string.Join(",", values);
+            }
+
+            foreach (var (name, values) in request.Content!.Headers)
+            {
+                headers[name] = string.Join(",", values);
+            }
+
+            Requests.Add((request.Method, request.RequestUri!, headers, await request.Content.ReadAsStringAsync(cancellationToken)));
+            return new HttpResponseMessage(Status) { Content = new StringContent(Answer, Encoding.UTF8, "application/json") };
+        }
+    }
+}

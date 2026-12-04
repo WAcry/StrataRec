@@ -51,6 +51,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "StrataRec.KServe", "src\Str
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "StrataRec.Kafka", "src\StrataRec.Kafka\StrataRec.Kafka.csproj", "{E989933A-83CB-4049-8116-6918489FEC23}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "StrataRec.Elasticsearch", "src\StrataRec.Elasticsearch\StrataRec.Elasticsearch.csproj", "{FB55609D-9375-4166-897E-917A09B5994E}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -313,6 +315,18 @@ Global
 		{E989933A-83CB-4049-8116-6918489FEC23}.Release|x64.Build.0 = Release|Any CPU
 		{E989933A-83CB-4049-8116-6918489FEC23}.Release|x86.ActiveCfg = Release|Any CPU
 		{E989933A-83CB-4049-8116-6918489FEC23}.Release|x86.Build.0 = Release|Any CPU
+		{FB55609D-9375-4166-897E-917A09B5994E}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{FB55609D-9375-4166-897E-917A09B5994E}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{FB55609D-9375-4166-897E-917A09B5994E}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{FB55609D-9375-4166-897E-917A09B5994E}.Debug|x64.Build.0 = Debug|Any CPU
+		{FB55609D-9375-4166-897E-917A09B5994E}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{FB55609D-9375-4166-897E-917A09B5994E}.Debug|x86.Build.0 = Debug|Any CPU
+		{FB55609D-9375-4166-897E-917A09B5994E}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{FB55609D-9375-4166-897E-917A09B5994E}.Release|Any CPU.Build.0 = Release|Any CPU
+		{FB55609D-9375-4166-897E-917A09B5994E}.Release|x64.ActiveCfg = Release|Any CPU
+		{FB55609D-9375-4166-897E-917A09B5994E}.Release|x64.Build.0 = Release|Any CPU
+		{FB55609D-9375-4166-897E-917A09B5994E}.Release|x86.ActiveCfg = Release|Any CPU
+		{FB55609D-9375-4166-897E-917A09B5994E}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -339,5 +353,6 @@ Global
 		{1DAAB419-3E07-48E3-9BE4-F5A3B4FDE569} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{FCDFD1F9-7FAA-405D-95A3-05D5B7DD7FB0} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{E989933A-83CB-4049-8116-6918489FEC23} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{FB55609D-9375-4166-897E-917A09B5994E} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 	EndGlobalSection
 EndGlobal

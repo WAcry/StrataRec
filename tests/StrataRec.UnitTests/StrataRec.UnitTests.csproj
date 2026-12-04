@@ -32,6 +32,7 @@
     <ProjectReference Include="..\..\src\StrataRec.Redis\StrataRec.Redis.csproj" />
     <ProjectReference Include="..\..\src\StrataRec.S3\StrataRec.S3.csproj" />
     <ProjectReference Include="..\..\src\StrataRec.KServe\StrataRec.KServe.csproj" />
+    <ProjectReference Include="..\..\src\StrataRec.Elasticsearch\StrataRec.Elasticsearch.csproj" />
     <ProjectReference Include="..\..\src\StrataRec.Kafka\StrataRec.Kafka.csproj" />
     <ProjectReference Include="..\..\src\StrataRec.Llm\StrataRec.Llm.csproj" />
   </ItemGroup>

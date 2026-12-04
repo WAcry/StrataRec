@@ -393,6 +393,7 @@
             "description": "Required: client type and version, e.g. 'linear@1' or 'random@1' for a model, 'memory_list@1' for a recall source. The other members are the client's own settings, which the schema describes for each type of the binary that wrote it.",
             "type": "string",
             "examples": [
+              "elasticsearch@1",
               "fixed_text@1",
               "kserve_v2@1",
               "linear@1",
@@ -544,6 +545,65 @@
           "client"
         ],
         "allOf": [
+          {
+            "if": {
+              "properties": {
+                "client": {
+                  "const": "elasticsearch@1"
+                }
+              },
+              "required": [
+                "client"
+              ]
+            },
+            "then": {
+              "properties": {
+                "client": {},
+                "timeout_ms": {},
+                "cache": {},
+                "endpoint": {
+                  "description": "The cluster's URL: http://host:9200 or https://host:9200, with a path when a proxy serves the cluster under one.",
+                  "type": "string"
+                },
+                "index": {
+                  "description": "The index searched, or an alias, a pattern (items-*) or a comma-separated list of them.",
+                  "type": "string"
+                },
+                "template": {
+                  "description": "The search template (a Mustache template of a search request), an object or a string, e.g. { \"size\": \"{{size}}\", \"query\": { \"match\": { \"title\": \"{{query}}\" } } }: {{size}} is the call's quota, and each query value of the call is the parameter of its name (a list as {{#toJson}}ids{{/toJson}}, in a template written as a string). Give it, or template_id."
+                },
+                "template_id": {
+                  "description": "The id of a search template stored in the cluster, instead of template; it uses {{size}} as template does.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "id_field": {
+                  "description": "Where a hit's id is: _id (the default), a string; or a top-level field of the document's _source, an integer for a pipeline keyed by int64 or a string for one keyed by string.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "headers": {
+                  "description": "Headers of every request, e.g. { \"authorization\": \"secret://es_api_key\" } with the secret ApiKey … (or Basic … for OpenSearch): a value written secret://name is the secret's whole value, resolved from the host's secret store at load; authorization takes only such a reference. Names are lowercase request headers.",
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "endpoint",
+                "index"
+              ],
+              "additionalProperties": false
+            }
+          },
           {
             "if": {
               "properties": {

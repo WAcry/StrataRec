@@ -310,26 +310,8 @@ public sealed class KServeModelClientFactory : BindingFactory<IServiceClient, KS
 
     protected override IServiceClient Create(KServeSettings settings, BindingContext context)
     {
-        // The value is not repeated in a message: it may hold a credential.
-        const string Endpoint = "write it as http://host:port (HTTP/2 without TLS, e.g. Triton's http://triton.internal:8001) or https://host:port, without a path";
-        if (!Uri.TryCreate(settings.Endpoint, UriKind.Absolute, out var endpoint) || endpoint.Scheme is not ("http" or "https"))
-        {
-            throw new BindingException("/endpoint", "'endpoint' is not an http:// or https:// URI.", Endpoint) { Confidential = true };
-        }
-
-        if (endpoint.UserInfo.Length > 0 || endpoint.Query.Length > 0 || endpoint.Fragment.Length > 0)
-        {
-            throw new BindingException("/endpoint", "'endpoint' has a user name, a query or a fragment: a credential is not written in the endpoint.",
-                Endpoint + ", and send a credential as a header from the host's secret store: \"headers\": { \"authorization\": \"secret://<name>\" }")
-            {
-                Confidential = true,
-            };
-        }
-
-        if (endpoint.AbsolutePath != "/")
-        {
-            throw new BindingException("/endpoint", "'endpoint' has a path.", Endpoint) { Confidential = true };
-        }
+        var endpoint = HttpEndpoint.Bind(settings.Endpoint,
+            "write it as http://host:port (HTTP/2 without TLS, e.g. Triton's http://triton.internal:8001) or https://host:port, without a path", path: false);
 
         if (settings.Model is { Length: 0 })
         {
