@@ -24,6 +24,7 @@ namespace StrataRec.Elasticsearch;
 public sealed class ElasticsearchSearchClient : IServiceClient, ILoadable, IDisposable
 {
     private static readonly MediaTypeHeaderValue Json = new("application/json");
+    private static readonly MediaTypeWithQualityHeaderValue AcceptJson = new("application/json");
 
     private readonly HttpClient _http;
     private readonly Uri _search;
@@ -80,6 +81,7 @@ public sealed class ElasticsearchSearchClient : IServiceClient, ILoadable, IDisp
 
         using var request = new HttpRequestMessage(HttpMethod.Post, _search) { Content = new ReadOnlyMemoryContent(body.WrittenMemory) };
         request.Content.Headers.ContentType = Json;
+        request.Headers.Accept.Add(AcceptJson);
         foreach (var (name, value) in Volatile.Read(ref _resolved))
         {
             request.Headers.TryAddWithoutValidation(name, value);

@@ -25,6 +25,8 @@ public sealed class ElasticsearchSearchClientTests
         var call = Call(
             NamedInput.FromText("q", "red shoes"),
             NamedInput.FromInt64("brand", [], new long[] { 7 }),
+            NamedInput.FromInt32("n", [], new[] { 3 }),
+            NamedInput.FromFloat64("w", [], new[] { 0.25 }),
             NamedInput.FromFloat32("v", [2], new[] { 0.5f, -1f }),
             NamedInput.FromString("tags", [2, 1], new[] { "a", "b" }),
             NamedInput.FromBool("fresh", [], new[] { true }),
@@ -39,13 +41,14 @@ public sealed class ElasticsearchSearchClientTests
         Assert.Equal(HttpMethod.Post, request.Method);
         Assert.Equal("/search/items-%2A/_search/template", request.Uri.AbsolutePath);
         Assert.StartsWith("?filter_path=", request.Uri.Query, StringComparison.Ordinal);
+        Assert.DoesNotContain("_source", request.Uri.Query, StringComparison.Ordinal);
         Assert.Equal(
-            ("ApiKey a2V5", "feed", "identity", "application/json"),
-            (request.Headers["authorization"], request.Headers["x-opaque-id"], request.Headers["accept-encoding"], request.Headers["content-type"]));
+            ("ApiKey a2V5", "feed", "identity", "application/json", "application/json"),
+            (request.Headers["authorization"], request.Headers["x-opaque-id"], request.Headers["accept-encoding"], request.Headers["content-type"], request.Headers["accept"]));
         using var body = JsonDocument.Parse(request.Body);
         Assert.Equal("""{"size":"{{size}}","query":{"match":{"title":"{{q}}"}}}""", JsonSerializer.Serialize(body.RootElement.GetProperty("source")));
         Assert.Equal(
-            """{"q":"red shoes","brand":7,"v":[0.5,-1],"tags":[["a"],["b"]],"fresh":true,"region":null,"size":50}""",
+            """{"q":"red shoes","brand":7,"n":3,"w":0.25,"v":[0.5,-1],"tags":[["a"],["b"]],"fresh":true,"region":null,"size":50}""",
             JsonSerializer.Serialize(body.RootElement.GetProperty("params")));
     }
 
@@ -53,6 +56,8 @@ public sealed class ElasticsearchSearchClientTests
     [InlineData("""{"timed_out": false, "hits": {"hits": [{"_id": "x", "_score": 1, "_source": {"item_id": 10042}}, {"_id": "y", "_score": 0.5, "_source": {"item_id": "s7"}}]}}""", null)]
     [InlineData("""{"timed_out": false, "hits": {"hits": [{"_id": "x", "_score": 1, "_source": {"item_id": 1.5}}]}}""", "Hit 'x' has a number that is not an int64 as 'item_id' in its _source")]
     [InlineData("""{"timed_out": false, "hits": {"hits": [{"_id": "x", "_score": 1, "_source": {"item_id": null}}]}}""", "Hit 'x' has a value that is no id as 'item_id'")]
+    [InlineData("""{"timed_out": false, "hits": {"hits": [{"_id": "x", "_score": 1, "_source": {"item_id": {"id": 7}, "title": "t"}}]}}""", "Hit 'x' has a value that is no id as 'item_id'")]
+    [InlineData("""{"timed_out": false, "hits": {"hits": [{"_id": "x", "_score": 1, "_source": 7}]}}""", "a hit's '_source' is not an object.")]
     [InlineData("""{"timed_out": false, "hits": {"hits": [{"_id": "x", "_score": 1}]}}""", "Hit 'x' has no 'item_id' in its _source")]
     [InlineData("""{"timed_out": false, "hits": {"hits": [{"_id": "x", "_score": 1}, {"_id": "y", "_score": 1, "_source": {"item_id": 7}}]}}""", "Hit 'x' has no 'item_id' in its _source")]
     public async Task AnIdField_IsReadFromEachHitsSource_AndAHitWithoutOneFailsTheCall(string answer, string? error)
@@ -78,8 +83,13 @@ public sealed class ElasticsearchSearchClientTests
 
     [Theory]
     [InlineData(400, """{"error": {"root_cause": [{"type": "query_shard_exception", "reason": "failed to create query"}, {"type": "x"}], "type": "search_phase_execution_exception", "reason": "all shards failed"}, "status": 400}""", "answered HTTP 400: search_phase_execution_exception: all shards failed (query_shard_exception: failed to create query)")]
-    [InlineData(404, """{"error": {"root_cause": [{"type": "index_not_found_exception", "reason": "no such index [items-*]"}], "type": "index_not_found_exception", "reason": "no such index [items-*]"}, "status": 404}""", "answered HTTP 404: index_not_found_exception: no such index [items-*]")]
+    [InlineData(404, """{"error": {"root_cause": [{"type": "index_not_found_exception", "reason": "no such index [items-*]", "resource.type": "index_or_alias", "index": "items-*"}], "type": "index_not_found_exception", "reason": "no such index [items-*]", "resource.type": "index_or_alias", "resource.id": "items-*", "index_uuid": "_na_", "index": "items-*"}, "status": 404}""", "answered HTTP 404: index_not_found_exception: no such index [items-*]")]
     [InlineData(401, """{"error": "Unauthorized"}""", "answered HTTP 401: Unauthorized")]
+    [InlineData(429, """{"error": {"type": "es_rejected_execution_exception"}}""", "answered HTTP 429: es_rejected_execution_exception")]
+    [InlineData(429, """{"error": {"reason": "too many requests"}}""", "answered HTTP 429: too many requests")]
+    [InlineData(403, """{"error": true, "message": "forbidden"}""", "answered HTTP 403: an error")]
+    [InlineData(503, """{"timed_out": false, "hits": {"hits": [{"_id": "a", "_score": 1}]}}""", "answered HTTP 503.")]
+    [InlineData(300, """{"timed_out": false, "hits": {"hits": [{"_id": "a", "_score": 1}]}}""", "answered HTTP 300.")]
     [InlineData(502, """<html>bad gateway</html>""", "answered HTTP 502 with an answer that is not a search's")]
     [InlineData(200, """{"error": {"type": "illegal_argument_exception", "reason": "bad size"}, "hits": {"hits": [{"_id": "a", "_score": 1}]}}""", "answered HTTP 200: illegal_argument_exception: bad size")]
     [InlineData(200, """{"timed_out": false, "_clusters": {"total": 3, "skipped": 1, "partial": 0, "failed": 0}, "hits": {"hits": [{"_id": "a", "_score": 1}]}}""", "1 of 3 clusters were skipped or answered in part")]
@@ -89,10 +99,15 @@ public sealed class ElasticsearchSearchClientTests
     [InlineData(200, """{"hits": {"hits": [{"_id": 7, "_score": 1}]}}""", "answered HTTP 200 with an answer that is not a search's: a hit's '_id' is not a string.")]
     [InlineData(200, """{"hits": {"hits": [{"_id": "a", "_score": "1"}]}}""", "answered HTTP 200 with an answer that is not a search's: a hit's '_score' is not a finite number.")]
     [InlineData(200, """{"_shards": {"failed": "2"}, "hits": {"hits": []}}""", "answered HTTP 200 with an answer that is not a search's: '_shards.failed' is not a count.")]
+    [InlineData(200, """{"timed_out": false, "_shards": 5, "hits": {"hits": []}}""", "answered HTTP 200 with an answer that is not a search's: '_shards' is not an object.")]
+    [InlineData(200, """{"timed_out": false, "_shards": {"failed": 1, "failures": {"reason": "r"}}, "hits": {"hits": []}}""", "answered HTTP 200 with an answer that is not a search's: '_shards.failures' is not an array.")]
+    [InlineData(200, """{"timed_out": false, "_clusters": [], "hits": {"hits": []}}""", "answered HTTP 200 with an answer that is not a search's: '_clusters' is not an object.")]
+    [InlineData(200, """{"timed_out": false, "hits": []}""", "answered HTTP 200 with an answer that is not a search's: 'hits' is not an object.")]
     [InlineData(200, """{"timed_out": "true", "hits": {"hits": []}}""", "answered HTTP 200 with an answer that is not a search's: 'timed_out' is not true or false.")]
     [InlineData(200, """{"hits": {"hits": [{"_id": "a", "_score": 1}]}} {"hits": {"hits": []}}""", "answered HTTP 200 with an answer that is not a search's")]
     [InlineData(200, """[{"_id": "a"}]""", "answered HTTP 200 with an answer that is not a search's: it is not a JSON object.")]
     [InlineData(200, """{"timed_out": false, "_shards": {"failed": 2, "failures": [{"shard": 0, "reason": {"type": "query_shard_exception", "reason": "no field"}}, {"shard": 1}]}, "hits": {"hits": [{"_id": "a", "_score": 1}]}}""", "2 shard(s) failed, so the hits are some shards' only: query_shard_exception: no field")]
+    [InlineData(200, """{"timed_out": false, "_shards": {"failed": 1}, "hits": {"hits": [{"_id": "a", "_score": 1}]}}""", "1 shard(s) failed, so the hits are some shards' only.")]
     [InlineData(200, """{"timed_out": true, "hits": {"hits": [{"_id": "a", "_score": 1}]}}""", "The search timed out")]
     [InlineData(200, """{"timed_out": false, "hits": {"hits": [{"_score": 1}]}}""", "A hit has no _id.")]
     [InlineData(200, """{"message": "down for maintenance"}""", "answered HTTP 200 with an answer that is not a search's: it has no 'timed_out', which every search answers.")]
@@ -107,6 +122,22 @@ public sealed class ElasticsearchSearchClientTests
 
         Assert.False(result.Succeeded);
         Assert.StartsWith("Index 'items-*' at http://es.internal:9200/search: " + error, result.Error, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("_id", Whole, "b:2.5,a:1")]
+    [InlineData("item_id", Whole, "7:2.5,8:1")]
+    [InlineData("_id", """{"timed_out": false, "x": {"error": {"type": "x"}, "_shards": {"failed": 1}, "hits": {"hits": [{"_id": "z", "_score": 9}]}}, "hits": {"hits": [{"_id": "a", "_score": 1}]}}""", "a:1")]
+    public async Task AnAnswerWithMoreThanTheFilterKeeps_IsReadForItsHitsAlone(string idField, string answer, string hits)
+    {
+        var client = await LoadAsync(Settings.Replace("\"index\": \"items-*\",", $"\"index\": \"items-*\", \"id_field\": \"{idField}\",", StringComparison.Ordinal), ("es_key", "k"));
+        _cluster.Answer = answer;
+        var items = new Items();
+
+        var status = await client.CallAsync(Call(NamedInput.FromText("q", "x")), items, Ct);
+
+        Assert.True(status.Succeeded, status.Error);
+        Assert.Equal(hits, string.Join(",", items.Added.Select(i => FormattableString.Invariant($"{i.Id}:{i.Score}"))));
     }
 
     [Theory]
@@ -126,36 +157,36 @@ public sealed class ElasticsearchSearchClientTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AnAnswerLongerThanTheCallsHitsCanTake_FailsTheCall_WhetherItsLengthIsSaidOrNot(bool unsaid)
+    [InlineData(false, 0)]
+    [InlineData(true, 0)]
+    [InlineData(false, 1)]
+    [InlineData(true, 1)]
+    [InlineData(false, 40000)]
+    [InlineData(true, 40000)]
+    public async Task AnAnswerIsReadWhole_UpToTheBoundOfTheCallsHits_WhetherItsLengthIsSaidOrNot(bool unsaid, int over)
     {
+        const int Bound = (64 << 10) + (50 << 12);
         var client = await LoadAsync(Settings, ("es_key", "k"));
         _cluster.UnsaidLength = unsaid;
-        _cluster.Answer = "{\"hits\": {\"hits\": []}, \"pad\": \"" + new string('x', 300 << 10) + "\"}";
-
-        var status = await client.CallAsync(Call(NamedInput.FromText("q", "x")), new Items(), Ct);
-
-        Assert.Equal(
-            "Index 'items-*' at http://es.internal:9200/search: answered more than 270336 bytes, the most an answer of 50 hits is read to (4 KiB a hit): use ids shorter than that.",
-            status.Error);
-        Assert.InRange(_cluster.Served, 0, 270337);
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AnAnswerWithinTheBound_IsReadWhole_WhetherItsLengthIsSaidOrNot(bool unsaid)
-    {
-        var client = await LoadAsync(Settings, ("es_key", "k"));
-        _cluster.UnsaidLength = unsaid;
-        _cluster.Answer = "{\"pad\": \"" + new string('x', 200 << 10) + "\", \"timed_out\": false, \"hits\": {\"hits\": [{\"_id\": \"a\", \"_score\": 1}]}}";
+        var id = Guid.NewGuid().ToString("N");
+        var head = "{\"timed_out\": false, \"hits\": {\"hits\": [{\"_id\": \"" + id + "\", \"_score\": 1}]}, \"pad\": \"";
+        _cluster.Answer = head + new string('x', Bound + over - head.Length - 2) + "\"}";
         var items = new Items();
 
         var status = await client.CallAsync(Call(NamedInput.FromText("q", "x")), items, Ct);
 
-        Assert.True(status.Succeeded, status.Error);
-        Assert.Equal([("a", 1.0)], items.Added);
+        if (over == 0)
+        {
+            Assert.True(status.Succeeded, status.Error);
+            Assert.Equal([(id, 1.0)], items.Added);
+        }
+        else
+        {
+            Assert.Equal(
+                "Index 'items-*' at http://es.internal:9200/search: answered more than 270336 bytes, the most an answer of 50 hits is read to (4 KiB a hit): use ids shorter than that.",
+                status.Error);
+            Assert.Equal(unsaid ? Bound + 1 : 0, _cluster.Served);
+        }
     }
 
     [Fact]
@@ -200,6 +231,7 @@ public sealed class ElasticsearchSearchClientTests
     [InlineData("""{ "endpoint": "http://es:9200/?api_key=p4ss", "index": "i", "template_id": "t" }""", "/endpoint", "query")]
     [InlineData("""{ "endpoint": "http://es:9200", "index": "items/_doc", "template_id": "t" }""", "/index", "items-*")]
     [InlineData("""{ "endpoint": "http://es:9200", "index": "", "template_id": "t" }""", "/index", "items-*")]
+    [InlineData("""{ "endpoint": "http://es:9200", "index": "#items", "template_id": "t" }""", "/index", "items-*")]
     [InlineData("""{ "endpoint": "http://es:9200", "index": ".", "template_id": "t" }""", "/index", "items-*")]
     [InlineData("""{ "endpoint": "http://es:9200", "index": "..", "template_id": "t" }""", "/index", "items-*")]
     [InlineData("""{ "endpoint": "http://es:9200", "index": "i" }""", "", "'template_id'")]
@@ -216,8 +248,11 @@ public sealed class ElasticsearchSearchClientTests
     [InlineData("""{ "endpoint": "http://es:9200", "index": "i", "template": "{\"size\": {{size}}0}" }""", "/template", "{{size}}")]
     [InlineData("""{ "endpoint": "http://es:9200", "index": "i", "template": "{\"q\": \"{\\\"size\\\": {{size}}}\"}" }""", "/template", "{{size}}")]
     [InlineData("""{ "endpoint": "http://es:9200", "index": "i", "template": { "size": "{{#toJson}} size {{/toJson}}" } }""", "/template", "{{size}}")]
+    [InlineData("""{ "endpoint": "http://es:9200", "index": "i", "template": "{\"q\": {{q}" }""", "/template", "{{size}}")]
+    [InlineData("""{ "endpoint": "http://es:9200", "index": "i", "template": "{\"q\": \"abc" }""", "/template", "{{size}}")]
     [InlineData("""{ "endpoint": "http://es:9200", "index": "i", "template": 5 }""", "/template", "an object, or a string")]
     [InlineData("""{ "endpoint": "http://es:9200", "index": "i", "template_id": "t", "id_field": "meta.id" }""", "/id_field", "top-level")]
+    [InlineData("""{ "endpoint": "http://es:9200", "index": "i", "template_id": "t", "id_field": ".id" }""", "/id_field", "top-level")]
     [InlineData("""{ "endpoint": "http://es:9200", "index": "i", "template_id": "t", "headers": { "authorization": "Basic p4ss" } }""", "/headers/authorization", "secret://<name>")]
     [InlineData("""{ "endpoint": "http://es:9200", "index": "i", "template_id": "t", "headers": { "accept": "text/plain" } }""", "/headers/accept", "sets itself")]
     [InlineData("""{ "endpoint": "http://es:9200", "index": "i", "template_id": "t", "headers": { "proxy-authorization": "secret://p" } }""", "/headers/proxy-authorization", "sets itself")]
@@ -239,6 +274,9 @@ public sealed class ElasticsearchSearchClientTests
     [InlineData("""{ "size": "{{#toJson}}size{{/toJson}}" }""", false)]
     [InlineData("""{"size": {{{ size }}}, "query": {"terms": {"id": {{#toJson}}ids{{/toJson}} }}}""", true)]
     [InlineData("""{"size": "{{size}}"}""", true)]
+    [InlineData("""{"q": {{{q}}}, "size": {{size}}}""", true)]
+    [InlineData("""{"query": {"ids": {"values": {{#toJson}}ids{{/toJson}}}}, "size": {{size}}}""", true)]
+    [InlineData("""{ {{#size}}"size": {{size}}, {{/size}}"query": {"match_all": {}}}""", true)]
     [InlineData("""{"size":{{#toJson}}size{{/toJson}}}""", true)]
     [InlineData("""{"query": {"terms": {"tags": {{#toJson}}tags{{/toJson}}, "boost": "{x"}}, "size": {{size}}}""", true)]
     [InlineData("""{"query": {"match": {"title": "say \"}\" {{q}}"}}, "size": "{{size}}" }""", true)]
@@ -248,6 +286,17 @@ public sealed class ElasticsearchSearchClientTests
 
         Assert.Equal("i", Assert.IsType<ElasticsearchSearchClient>(client).Index);
     }
+
+    /// <summary>A search's answer as a cluster writes it when no <c>filter_path</c> cuts it.</summary>
+    private const string Whole = """
+        {"took": 5, "timed_out": false,
+         "_shards": {"total": 2, "successful": 2, "skipped": 0, "failed": 0},
+         "_clusters": {"total": 1, "successful": 1, "skipped": 0, "running": 0, "partial": 0, "failed": 0, "details": {"(local)": {"status": "successful"}}},
+         "hits": {"total": {"value": 2, "relation": "eq"}, "max_score": 2.5,
+                  "hits": [{"_index": "items", "_id": "b", "_score": 2.5, "_source": {"title": "t", "item_id": 7, "tags": ["x"]}},
+                           {"_index": "items", "_id": "a", "_score": 1, "_ignored": ["f"], "_source": {"item_id": 8}}]},
+         "aggregations": {"top": {"hits": {"total": {"value": 1}, "hits": [{"_id": "z", "_score": 9}]}}}}
+        """;
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -308,7 +357,7 @@ public sealed class ElasticsearchSearchClientTests
     }
 
     /// <summary>An answer read as it arrives, a thousand bytes at a time, counting what is read.</summary>
-    private sealed class UnsaidLengthContent(byte[] bytes) : HttpContent
+    private sealed class CountingContent(byte[] bytes, bool sayLength) : HttpContent
     {
         private readonly Trickle _stream = new(bytes);
 
@@ -320,8 +369,8 @@ public sealed class ElasticsearchSearchClientTests
 
         protected override bool TryComputeLength(out long length)
         {
-            length = 0;
-            return false;
+            length = bytes.Length;
+            return sayLength;
         }
     }
 
@@ -368,10 +417,10 @@ public sealed class ElasticsearchSearchClientTests
         /// <summary>Answers without a <c>content-length</c>, as a chunked answer does.</summary>
         public bool UnsaidLength { get; set; }
 
-        /// <summary>How many bytes of the last answer without a length the client read.</summary>
-        public long Served => _unsaid?.Served ?? 0;
+        /// <summary>How many bytes of the last answer the client read.</summary>
+        public long Served => _content?.Served ?? 0;
 
-        private UnsaidLengthContent? _unsaid;
+        private CountingContent? _content;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -389,7 +438,7 @@ public sealed class ElasticsearchSearchClientTests
             Requests.Add((request.Method, request.RequestUri!, headers, await request.Content.ReadAsStringAsync(cancellationToken)));
             return new HttpResponseMessage(Status)
             {
-                Content = UnsaidLength ? _unsaid = new UnsaidLengthContent(Encoding.UTF8.GetBytes(Answer)) : new StringContent(Answer, Encoding.UTF8, "application/json"),
+                Content = _content = new CountingContent(Encoding.UTF8.GetBytes(Answer), sayLength: !UnsaidLength),
             };
         }
     }

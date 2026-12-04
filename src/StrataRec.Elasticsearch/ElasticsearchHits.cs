@@ -57,22 +57,18 @@ internal static class ElasticsearchHits
                     reader.Read();
                     (clusters, failedClusters) = Clusters(ref reader);
                 }
-                else if (reader.ValueTextEquals("hits"u8) && status is >= 200 and < 300)
+                else if (reader.ValueTextEquals("hits"u8))
                 {
                     reader.Read();
                     hit = Hits(ref reader, idField, response);
                 }
                 else
                 {
-                    reader.Read();
                     reader.Skip();
                 }
             }
 
-            if (reader.Read())
-            {
-                throw new JsonException("there is more after its JSON object.");
-            }
+            reader.Read(); // throws on anything but white space after the object
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
@@ -192,7 +188,6 @@ internal static class ElasticsearchHits
             }
             else
             {
-                reader.Read();
                 reader.Skip();
             }
         }
@@ -264,7 +259,6 @@ internal static class ElasticsearchHits
         {
             if (!reader.ValueTextEquals("hits"u8))
             {
-                reader.Read();
                 reader.Skip();
                 continue;
             }
@@ -314,7 +308,6 @@ internal static class ElasticsearchHits
             }
             else
             {
-                reader.Read();
                 reader.Skip();
             }
         }
