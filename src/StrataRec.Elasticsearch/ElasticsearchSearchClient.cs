@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Globalization;
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 using StrataRec.Core.Bindings;
 using StrataRec.Core.Services;
@@ -18,7 +19,7 @@ namespace StrataRec.Elasticsearch;
 /// none.</para>
 /// <para>A hit's id is its <c>_id</c>, a string, or a field of its <c>_source</c>: a number for a pipeline keyed by
 /// int64, a string for one keyed by string. A hit without a score (a sort without <c>track_scores</c>) scores 0. An
-/// answer with failed shards fails the call: its hits are what the other shards had.</para>
+/// answer with an error, failed shards or skipped clusters fails the call: its hits are what the others had.</para>
 /// </remarks>
 public sealed class ElasticsearchSearchClient : IServiceClient, ILoadable, IDisposable
 {
@@ -28,7 +29,7 @@ public sealed class ElasticsearchSearchClient : IServiceClient, ILoadable, IDisp
     private readonly Uri _search;
     private readonly string _templateMember;
     private readonly byte[] _template;
-    private readonly string _idField;
+    private readonly byte[] _idField;
     private readonly BindingHeaders _headers;
     private (string Name, string Value)[] _resolved = [];
 
@@ -39,12 +40,16 @@ public sealed class ElasticsearchSearchClient : IServiceClient, ILoadable, IDisp
         Endpoint = endpoint;
         Index = index;
         (_templateMember, _template) = template;
-        _idField = idField;
+        _idField = idField == "_id" ? [] : Encoding.UTF8.GetBytes(idField);
         _headers = headers;
-        var filter = "timed_out,_shards.failed,_shards.failures.reason,error.type,error.reason,error.root_cause.type,error.root_cause.reason,hits.hits._id,hits.hits._score"
+        var filter = "timed_out,_shards.failed,_shards.failures.reason,_clusters.total,_clusters.skipped,_clusters.partial,_clusters.failed,"
+            + "error.type,error.reason,error.root_cause.type,error.root_cause.reason,hits.hits._id,hits.hits._score"
             + (idField == "_id" ? string.Empty : ",hits.hits._source." + idField);
-        _search = new Uri(endpoint, $"{endpoint.AbsolutePath.TrimEnd('/')}/{Uri.EscapeDataString(index)}/_search/template?filter_path={Uri.EscapeDataString(filter)}");
-        _http = new HttpClient(transport ?? new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(5) }, disposeHandler: true)
+
+        // Absolute, from the endpoint's own scheme, host and port: a path is never read as another host.
+        _search = new Uri(endpoint.GetLeftPart(UriPartial.Authority) + endpoint.AbsolutePath.TrimEnd('/') + "/" + Uri.EscapeDataString(index)
+            + "/_search/template?filter_path=" + Uri.EscapeDataString(filter));
+        _http = new HttpClient(transport ?? new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(5), AllowAutoRedirect = false }, disposeHandler: true)
         {
             Timeout = Timeout.InfiniteTimeSpan,
         };
@@ -87,7 +92,7 @@ public sealed class ElasticsearchSearchClient : IServiceClient, ILoadable, IDisp
         {
             using var reply = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
             status = (int)reply.StatusCode;
-            (answer, length) = await ReadAsync(reply.Content, cancellationToken).ConfigureAwait(false);
+            (answer, length) = await ReadAsync(reply.Content, Bound(call.Limit), cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException)
         {
@@ -136,32 +141,48 @@ public sealed class ElasticsearchSearchClient : IServiceClient, ILoadable, IDisp
         return null;
     }
 
-    private static async Task<(byte[] Bytes, int Length)> ReadAsync(HttpContent content, CancellationToken cancellationToken)
+    /// <summary>The most bytes an answer of <paramref name="limit"/> hits is read to: its ids and scores, never this much.</summary>
+    private static int Bound(int limit) => (int)Math.Min(Array.MaxLength - 1, (64L << 10) + ((long)limit << 12));
+
+    /// <summary>The whole answer, in a pooled array the caller returns.</summary>
+    /// <exception cref="IOException">It is longer than <paramref name="bound"/>.</exception>
+    private static async Task<(byte[] Bytes, int Length)> ReadAsync(HttpContent content, int bound, CancellationToken cancellationToken)
     {
         var known = content.Headers.ContentLength;
-        var bytes = ArrayPool<byte>.Shared.Rent(known is > 0 and < 1 << 30 ? (int)known : 4096);
+        if (known > bound)
+        {
+            throw TooLong(bound);
+        }
+
+        var bytes = ArrayPool<byte>.Shared.Rent(known is > 0 ? (int)known : 4096);
         var length = 0;
         try
         {
             await using var stream = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-            while (true)
+            while (length != known)
             {
                 if (length == bytes.Length)
                 {
-                    var grown = ArrayPool<byte>.Shared.Rent(bytes.Length * 2);
+                    var grown = ArrayPool<byte>.Shared.Rent((int)Math.Min((long)length * 2, bound + 1));
                     bytes.AsSpan(0, length).CopyTo(grown);
                     ArrayPool<byte>.Shared.Return(bytes);
                     bytes = grown;
                 }
 
-                var read = await stream.ReadAsync(bytes.AsMemory(length), cancellationToken).ConfigureAwait(false);
+                var read = await stream.ReadAsync(bytes.AsMemory(length, Math.Min(bytes.Length, bound + 1) - length), cancellationToken).ConfigureAwait(false);
                 if (read == 0)
                 {
-                    return (bytes, length);
+                    break;
                 }
 
                 length += read;
+                if (length > bound)
+                {
+                    throw TooLong(bound);
+                }
             }
+
+            return (bytes, length);
         }
         catch
         {
@@ -169,6 +190,9 @@ public sealed class ElasticsearchSearchClient : IServiceClient, ILoadable, IDisp
             throw;
         }
     }
+
+    private static IOException TooLong(int bound) =>
+        new(string.Create(CultureInfo.InvariantCulture, $"answered more than {bound} bytes, more than the call's hits can take: the answer is not of this search."));
 }
 
 internal static class ElasticsearchParams

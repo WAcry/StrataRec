@@ -63,7 +63,7 @@ public sealed partial class ElasticsearchSearchClientFactory : BindingFactory<IS
     protected override IServiceClient Create(ElasticsearchSettings settings, BindingContext context)
     {
         var endpoint = HttpEndpoint.Bind(settings.Endpoint, "write it as http://host:9200 or https://host:9200", path: true);
-        if (settings.Index.Length == 0 || settings.Index.AsSpan().IndexOfAny(" \t\r\n\"\\/?#<>|") >= 0)
+        if (settings.Index is "" or "." or ".." || settings.Index.AsSpan().IndexOfAny(" \t\r\n\"\\/?#<>|") >= 0)
         {
             throw new BindingException("/index", $"'{settings.Index}' is not an index name.",
                 "name an index, an alias, a pattern such as items-* or a comma-separated list, without spaces or \\ / ? # \" < > |");
@@ -96,24 +96,32 @@ public sealed partial class ElasticsearchSearchClientFactory : BindingFactory<IS
         }
 
         var source = settings.Template!.Value;
-        var text = source.ValueKind switch
+        var sized = source.ValueKind switch
         {
-            JsonValueKind.Object => source.GetRawText(),
-            JsonValueKind.String => source.GetString()!,
+            JsonValueKind.Object => source.TryGetProperty("size", out var size) && size.ValueKind == JsonValueKind.String && SizeValue().IsMatch(size.GetString()!),
+            JsonValueKind.String => SizeMember().IsMatch(source.GetString()!),
             _ => throw new BindingException("/template", "'template' is a search request: an object, or a string.", "write it as { \"size\": \"{{size}}\", \"query\": … }"),
         };
 
-        if (!Size().IsMatch(text))
+        if (!sized)
         {
-            throw new BindingException("/template", "The template does not use {{size}}, the call's quota: the search would return its default of 10 hits.",
-                "write \"size\": \"{{size}}\" in it");
+            throw new BindingException("/template", "The template's 'size' is not {{size}}, the call's quota, so the search returns its own number of hits.",
+                "write \"size\": \"{{size}}\" at its top level");
         }
 
         return ("source", Encoding.UTF8.GetBytes(source.GetRawText()));
     }
 
-    [GeneratedRegex(@"\{\{\{?\s*size\s*\}\}")]
-    private static partial Regex Size();
+    /// <summary>A whole string that is the parameter <c>size</c>, written any way Mustache writes it.</summary>
+    [GeneratedRegex("^" + SizeReference + "$")]
+    private static partial Regex SizeValue();
+
+    /// <summary>The member <c>size</c> of a template written as a string, whose value is the parameter <c>size</c>.</summary>
+    [GeneratedRegex(@"""size""\s*:\s*""?" + SizeReference)]
+    private static partial Regex SizeMember();
+
+    private const string SizeReference =
+        @"(\{\{\s*size\s*\}\}|\{\{\{\s*size\s*\}\}\}|\{\{&\s*size\s*\}\}|\{\{#\s*toJson\s*\}\}\s*size\s*\{\{/\s*toJson\s*\}\})";
 }
 
 /// <summary>Registers <c>elasticsearch@1</c>.</summary>
