@@ -135,7 +135,7 @@ public sealed class ReleaseHostTests : IDisposable
 
         var thrown = await Assert.ThrowsAsync<InvalidOperationException>(() => host.StartAsync(TestContext.Current.CancellationToken));
         Assert.Contains("no IManifestSource", thrown.Message);
-        Assert.Contains("new FileSystemManifestSource(", thrown.Message);
+        Assert.Contains("FileSystemReleaseStore(", thrown.Message);
     }
 
     [Fact]
@@ -240,7 +240,7 @@ public sealed class ReleaseHostTests : IDisposable
         await host.StartAsync(TestContext.Current.CancellationToken);
         await _clock.WhenScheduledAsync(1).WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
 
-        File.WriteAllText(_fixture.Pointers.GetPointerPath("p", "local"), "{ not json");
+        File.WriteAllText(_fixture.Pointers.PointerLocation("p", "local"), "{ not json");
         for (var i = 0; i < 8; i++)
         {
             await _clock.AdvanceAsync(Poll);
@@ -298,7 +298,7 @@ public sealed class ReleaseHostTests : IDisposable
         log.Fails = true;
 
         // 1 s: the pointer is unreadable (event 1009).
-        File.WriteAllText(_fixture.Pointers.GetPointerPath("p", "local"), "{ not json");
+        File.WriteAllText(_fixture.Pointers.PointerLocation("p", "local"), "{ not json");
         await _clock.AdvanceAsync(Poll);
 
         // 2 s: a manifest whose pipeline artifact is not in the store yet (events 1008 and 1012); 3 s: uploaded, applied (1001).
@@ -440,8 +440,8 @@ public sealed class ReleaseHostTests : IDisposable
 
         var error = Assert.Single(thrown.Diagnostics);
         Assert.Equal(("RELEASE_POINTER_UNREADABLE", "pipeline:p"), (error.Code, error.Artifact));
-        Assert.Contains("'.preview' cannot name a pointer file: it starts with '.'", error.Message);
-        Assert.Equal(FileSystemManifestSource.NameHint, error.Hint);
+        Assert.Contains("'.preview' cannot name a pointer: it starts with '.'", error.Message);
+        Assert.Equal(ReleaseStoreLayout.NameHint, error.Hint);
         Assert.Contains("choose a new environment name nothing uses yet", error.Hint);
         Assert.Contains("copy releases/<pipeline>.<old name>.jsonc to releases/<pipeline>.<new name>.jsonc with its \"environment\" set to the new name " +
             "and bindings for that environment", error.Hint);

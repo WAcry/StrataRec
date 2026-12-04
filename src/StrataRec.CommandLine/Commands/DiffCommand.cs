@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using StrataRec.Artifacts.Json;
 using StrataRec.Artifacts.Model;
+using StrataRec.Hosting.Manifests;
 using StrataRec.Hosting.Plans;
 using StrataRec.Pipeline.Planning;
 
@@ -21,7 +22,7 @@ internal static class DiffCommand
         "A pointer is RFC 6901 into the combination's plan: /nodes/<id>/..., /params/<leaf>, /taps/<id>/..., /funnel_groups/<group>/..., /output/... " +
         "(explain-plan --arms --format json shows the same members). Only combinations that differ are listed; 'compared' names every one compared.";
 
-    public static Command Create(PlanEnvironment provided)
+    public static Command Create(PlanEnvironment provided, ReleaseStoreRegistry stores)
     {
         var from = new Option<string?>("--from")
         {
@@ -44,21 +45,22 @@ internal static class DiffCommand
         var command = new Command("diff", Description) { from, to, store, environment, pipeline, format, arms };
         command.SetAction((parse, cancellationToken) => RunAsync(provided, parse.GetValue(from), parse.GetValue(to)!, parse.GetValue(store),
             parse.GetValue(environment)!, parse.GetValue(pipeline), parse.GetValue(arms) ?? Array.Empty<string>(), parse.GetValue(format)!,
-            parse.InvocationConfiguration.Output, cancellationToken, parse.InvocationConfiguration.Error));
+            parse.InvocationConfiguration.Output, cancellationToken, parse.InvocationConfiguration.Error, stores));
         return command;
     }
 
     internal static async Task<int> RunAsync(
         PlanEnvironment provided, string? from, string to, string? store, string environment, string? pipeline, string[] armArgs, string format, TextWriter output,
-        CancellationToken cancellationToken, TextWriter? errors = null)
+        CancellationToken cancellationToken, TextWriter? errors = null, ReleaseStoreRegistry? stores = null)
     {
         errors ??= Console.Error;
         var diagnostics = new DiagnosticBag();
-        var toRef = ConfigRef.Parse(to, store, "--to", diagnostics, provided);
-        var fromRef = from is null ? null : ConfigRef.Parse(from, store, "--from", diagnostics, provided);
+        stores ??= ReleaseStoreRegistry.CreateDefault();
+        var toRef = ConfigRef.Parse(to, store, "--to", diagnostics, provided, stores);
+        var fromRef = from is null ? null : ConfigRef.Parse(from, store, "--from", diagnostics, provided, stores);
         if (toRef is not null && from is null)
         {
-            fromRef = await PreviousAsync(provided, toRef, store, diagnostics, cancellationToken).ConfigureAwait(false);
+            fromRef = await PreviousAsync(provided, toRef, store, stores, diagnostics, cancellationToken).ConfigureAwait(false);
         }
 
         if (toRef is null || fromRef is null || diagnostics.HasErrors)
@@ -126,7 +128,8 @@ internal static class DiffCommand
         return diff.HasDifferences ? 1 : 0;
     }
 
-    private static async Task<ConfigRef?> PreviousAsync(PlanEnvironment provided, ConfigRef to, string? store, DiagnosticBag diagnostics, CancellationToken cancellationToken)
+    private static async Task<ConfigRef?> PreviousAsync(
+        PlanEnvironment provided, ConfigRef to, string? store, ReleaseStoreRegistry stores, DiagnosticBag diagnostics, CancellationToken cancellationToken)
     {
         if (!to.IsManifest)
         {
@@ -154,7 +157,7 @@ internal static class DiffCommand
             return null;
         }
 
-        return ConfigRef.Parse(previous, store, "/previous", diagnostics, provided);
+        return ConfigRef.Parse(previous, store, "/previous", diagnostics, provided, stores);
     }
 
     private static async Task<ExecutionPlan?> CompileAsync(

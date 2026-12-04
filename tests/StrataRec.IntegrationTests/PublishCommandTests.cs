@@ -26,7 +26,7 @@ public sealed class PublishCommandTests
         Assert.Equal($"home_feed (local): (none) -> {id} (seq 1)\npointer {pointer}\n", output.ReplaceLineEndings("\n"));
         Assert.True(File.Exists(blobs.GetBlobPath(id)));
 
-        var named = await new FileSystemManifestSource(store).GetManifestIdAsync("home_feed", "local", CancellationToken.None);
+        var named = await new FileSystemReleaseStore(store).GetManifestIdAsync("home_feed", "local", CancellationToken.None);
         Assert.Equal(id, named);
         var diagnostics = new DiagnosticBag();
         var manifest = await ManifestBuilder.ReadAsync(blobs, named!, diagnostics, TestContext.Current.CancellationToken);
@@ -74,7 +74,7 @@ public sealed class PublishCommandTests
         Assert.Equal((first, 1, second, 2),
             (report.RootElement.GetProperty("previous").GetProperty("manifest").GetString(), report.RootElement.GetProperty("previous").GetProperty("seq").GetInt32(),
              report.RootElement.GetProperty("manifest").GetString(), report.RootElement.GetProperty("seq").GetInt32()));
-        Assert.Equal(second, await new FileSystemManifestSource(store).GetManifestIdAsync("home_feed", "local", CancellationToken.None));
+        Assert.Equal(second, await new FileSystemReleaseStore(store).GetManifestIdAsync("home_feed", "local", CancellationToken.None));
     }
 
     [Fact]
@@ -162,7 +162,7 @@ public sealed class PublishCommandTests
         var root = ManifestStores.Workspace();
         var store = ManifestStores.NewStore();
         var (_, firstManifest) = await BuildNext(root, store);
-        var pointers = new FileSystemManifestSource(store);
+        var pointers = new FileSystemReleaseStore(store);
 
         var foreign = await ManifestStores.PutAsync(store, Renumbered(firstManifest, "prod", 50));
         await pointers.WritePointerAsync("home_feed", "local", foreign, TestContext.Current.CancellationToken);
@@ -178,7 +178,7 @@ public sealed class PublishCommandTests
         Assert.Contains("error POINTER_MANIFEST_FOREIGN", publishErrors);
         Assert.Contains("hint: fix the pointer, or delete the pointer to publish without comparing with the manifest it names", publishErrors);
         Assert.Equal(foreign, await pointers.GetManifestIdAsync("home_feed", "local", CancellationToken.None));
-        File.Delete(pointers.GetPointerPath("home_feed", "local"));
+        File.Delete(pointers.PointerLocation("home_feed", "local"));
         Assert.Equal(0, (await Publish(store, second)).Code);
 
         Assert.Equal(0, (await Publish(store, await ManifestStores.PutAsync(store, Renumbered(firstManifest, "local", BuildCommand.MaxSeq)))).Code);
@@ -212,7 +212,7 @@ public sealed class PublishCommandTests
         var errors = new StringWriter();
         Assert.Equal(1, await BuildCommand.RunAsync(Tool.Environment, root, ".preview", null, store, null, null, TextWriter.Null, CancellationToken.None, errors));
         Assert.Contains("error POINTER_UNREADABLE", errors.ToString());
-        Assert.Contains("'.preview' cannot name a pointer file: it starts with '.'", errors.ToString());
+        Assert.Contains("'.preview' cannot name a pointer: it starts with '.'", errors.ToString());
         Assert.Contains(Hint, errors.ToString());
         Assert.Contains("hint: pass --seq to build without reading the pointer; pipeline ids and environment names", errors.ToString());
 

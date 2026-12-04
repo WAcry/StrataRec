@@ -235,7 +235,7 @@ public sealed class DiffCommandTests
             TextWriter.Null, CancellationToken.None, errors));
         error = Assert.Single(ManifestStores.Errors(errors.ToString()));
         Assert.Equal(("STORE_REQUIRED", "--to"), (error.Code, error.Artifact));
-        Assert.Contains("pass --store <dir>", error.Hint);
+        Assert.Contains("pass --store <dir or URI>", error.Hint);
     }
 
     [Fact]

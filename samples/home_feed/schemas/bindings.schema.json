@@ -83,11 +83,44 @@
                   "null"
                 ],
                 "examples": [
+                  "s3_snapshot@1",
                   "snapshot_files@1"
                 ]
               }
             },
             "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "source": {
+                      "const": "s3_snapshot@1"
+                    }
+                  },
+                  "required": [
+                    "source"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "source": {},
+                    "uri": {
+                      "description": "The snapshot's prefix (holding snapshot.json) or its manifest, as s3://bucket/key. The snapshot is in the format of snapshot_files@1, its data files named relative to the manifest.",
+                      "type": "string"
+                    },
+                    "reload": {
+                      "description": "How often to look for a new snapshot, as an ISO 8601 duration such as PT1H, at most P49D; without it, the snapshot is loaded once.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "uri"
+                  ],
+                  "additionalProperties": false
+                }
+              },
               {
                 "if": {
                   "properties": {

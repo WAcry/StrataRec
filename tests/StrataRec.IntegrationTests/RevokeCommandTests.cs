@@ -187,7 +187,7 @@ public sealed class RevokeCommandTests
             TestContext.Current.CancellationToken));
 
         var moved = await ReadAsync(new FileSystemArtifactStore(store),
-            (await new FileSystemManifestSource(store).GetManifestIdAsync("home_feed", "preview", TestContext.Current.CancellationToken))!);
+            (await new FileSystemReleaseStore(store).GetManifestIdAsync("home_feed", "preview", TestContext.Current.CancellationToken))!);
         Assert.Equal(released.Select(m => m.Key).Order(StringComparer.Ordinal), moved.Experiments.Keys.Order(StringComparer.Ordinal));
     }
 
@@ -203,14 +203,14 @@ public sealed class RevokeCommandTests
         var first = await BuildAndPublishAsync(root, store);
         Assert.Equal(0, (await Revoke(store, "exp_mmr_diversity")).Code);
         var revocation = await Pointer(store);
-        var pointers = new FileSystemManifestSource(store);
+        var pointers = new FileSystemReleaseStore(store);
         await pointers.WritePointerAsync("home_feed", "prod", first, TestContext.Current.CancellationToken);
         await pointers.WritePointerAsync("other_feed", "prod", first, TestContext.Current.CancellationToken);
 
         (code, output, errors) = await Status(store);
         Assert.Equal(1, code);
         Assert.Contains("error MANIFEST_OTHER_PIPELINE", errors);
-        Assert.Contains($"error POINTER_MANIFEST_FOREIGN {pointers.GetPointerPath("other_feed", "prod")}", errors);
+        Assert.Contains($"error POINTER_MANIFEST_FOREIGN {pointers.PointerLocation("other_feed", "prod")}", errors);
         Assert.Contains("error MANIFEST_OTHER_ENVIRONMENT", errors);
         Assert.Equal(
             $"home_feed (local): {revocation}\n" +
@@ -218,7 +218,7 @@ public sealed class RevokeCommandTests
             $"  previous     {first}\n" +
             "  experiments  exp_freshness_calibration (layer fusion), exp_quality_weight (layer params)\n" +
             "  revoked      exp_mmr_diversity (by seq 2): 'stratarec build' keeps them out until they change\n" +
-            $"  pointer      {pointers.GetPointerPath("home_feed", "local")}\n",
+            $"  pointer      {pointers.PointerLocation("home_feed", "local")}\n",
             output.ReplaceLineEndings("\n"));
 
         (code, output, errors) = await Status(store, "-e", "local", "-f", "json");
@@ -261,7 +261,7 @@ public sealed class RevokeCommandTests
             return;
         }
 
-        Assert.Contains("cannot name a pointer file", errors);
+        Assert.Contains("cannot name a pointer", errors);
         var locked = Directory.CreateDirectory(Path.Combine(store, "pointers", "z_locked")).FullName;
         File.SetUnixFileMode(locked, UnixFileMode.None);
         try
@@ -414,13 +414,13 @@ public sealed class RevokeCommandTests
         var root = ManifestStores.Workspace();
         var store = ManifestStores.NewStore();
         var first = await BuildAndPublishAsync(root, store);
-        var pointers = new FileSystemManifestSource(store);
+        var pointers = new FileSystemReleaseStore(store);
         var lockPath = Path.Combine(store, "pointers", "local", ".home_feed.json.lock");
         using (new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
         {
             var (busy, _, busyErrors) = await Revoke(store, "exp_mmr_diversity");
             Assert.Equal(1, busy);
-            Assert.Contains("error PUBLISH_BUSY", busyErrors);
+            Assert.Contains("error POINTER_CONFLICT", busyErrors);
             Assert.Equal(first, await Pointer(store));
         }
 
@@ -477,7 +477,7 @@ public sealed class RevokeCommandTests
     }
 
     private static async Task<string> Pointer(string store) =>
-        (await new FileSystemManifestSource(store).GetManifestIdAsync("home_feed", "local", CancellationToken.None))!;
+        (await new FileSystemReleaseStore(store).GetManifestIdAsync("home_feed", "local", CancellationToken.None))!;
 
     private static async Task<ReleaseManifest> ReadAsync(IArtifactStore store, string id)
     {

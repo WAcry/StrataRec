@@ -297,7 +297,7 @@ public sealed class ManifestRefCliTests
         var bundle = ReplayBundleFile.Parse(ReplayCliTests.MinimalBundle("[]").Replace("\"id\": \"m\"", $"\"id\": \"{id}\"", StringComparison.Ordinal));
         Assert.Equal(id, bundle.Manifest.Id);
 
-        await using var engines = (await ReplayEngines.CreateAsync(Tool.Environment, null, store, "local", "text", TextWriter.Null, CancellationToken.None))!;
+        await using var engines = (await ReplayEngines.CreateAsync(Tool.Environment, null, store, ReleaseStoreRegistry.CreateDefault(), "local", "text", TextWriter.Null, CancellationToken.None))!;
         var first = await engines.ForAsync(bundle, CancellationToken.None);
         var second = await engines.ForAsync(bundle, CancellationToken.None);
 
@@ -312,7 +312,7 @@ public sealed class ManifestRefCliTests
         var json = ReplayCliTests.MinimalBundle("[]").Replace(ReplayBundle.CurrentFormat, "stratarec.replay_bundle/2026-11-20.1", StringComparison.Ordinal);
         var bundle = ArtifactSerializer.Deserialize<ReplayBundle>(json);
 
-        await using var engines = (await ReplayEngines.CreateAsync(Tool.Environment, null, store, "local", "text", TextWriter.Null, CancellationToken.None))!;
+        await using var engines = (await ReplayEngines.CreateAsync(Tool.Environment, null, store, ReleaseStoreRegistry.CreateDefault(), "local", "text", TextWriter.Null, CancellationToken.None))!;
         var error = await Assert.ThrowsAsync<StrataRec.Pipeline.Replay.ReplayBundleException>(() => engines.ForAsync(bundle, CancellationToken.None));
 
         Assert.Equal("/format", error.Pointer);
@@ -443,8 +443,8 @@ public sealed class ManifestRefCliTests
         var missing = Path.Combine(store, "no-such-file.json");
 
         await Expect(2, "CONFIG_CONFLICT", "--manifest", "pass one: -c <workspace directory>", config: root, manifest: id, store: store);
-        await Expect(2, "STORE_REQUIRED", "--manifest", "pass --store <dir>", manifest: id);
-        await Expect(2, "STORE_REQUIRED", "--manifest", "pass --store <dir>", manifest: file);
+        await Expect(2, "STORE_REQUIRED", "--manifest", "pass --store <dir or URI>", manifest: id);
+        await Expect(2, "STORE_REQUIRED", "--manifest", "pass --store <dir or URI>", manifest: file);
         await Expect(2, "CONFIG_REF_UNKNOWN", "--manifest", "a workspace directory goes with -c", manifest: missing, store: store);
         await Expect(2, "MANIFEST_IS_DIRECTORY", "--manifest", "pass a workspace directory with -c", manifest: root, store: store);
         await Expect(2, "MANIFEST_ID_INVALID", "--manifest", "copy the id 'stratarec build' printed", manifest: id.ToUpperInvariant().Replace("SHA256:", "sha256:"), store: store);

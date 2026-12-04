@@ -57,9 +57,9 @@ public class LocalTableBaseDirectoryTests
 
         var source = (SnapshotFilesUpdateSource)factory.Create(new BindingContext("item_store", settings, BindingContext.PinBaseDirectory(null), secrets: null));
 
-        Assert.True(Path.IsPathFullyQualified(source.ManifestPath));
-        Assert.Equal(Path.Combine(Directory.GetCurrentDirectory(), "snap", "snapshot.json"), source.ManifestPath);
-        Assert.True(Path.IsPathFullyQualified(new SnapshotFilesUpdateSource("relative/snapshot.json").ManifestPath));
+        Assert.True(Path.IsPathFullyQualified(source.Storage.ManifestLocation));
+        Assert.Equal(Path.Combine(Directory.GetCurrentDirectory(), "snap", "snapshot.json"), source.Storage.ManifestLocation);
+        Assert.True(Path.IsPathFullyQualified(new SnapshotFilesUpdateSource("relative/snapshot.json").Storage.ManifestLocation));
     }
 
     private static LocalTableSpec Spec(string? baseDirectory)

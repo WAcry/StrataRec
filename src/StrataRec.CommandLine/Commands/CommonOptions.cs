@@ -3,6 +3,7 @@ using System.CommandLine.Parsing;
 using System.Text.Json;
 using StrataRec.Artifacts.Model;
 using StrataRec.Experiments.Compilation;
+using StrataRec.Hosting.Manifests;
 using StrataRec.Hosting.Workspace;
 using StrataRec.Pipeline.Planning;
 
@@ -94,8 +95,22 @@ internal static class CommonOptions
 
     public static Option<string?> Store() => new("--store", "-s")
     {
-        Description = "Artifact store directory (blobs/sha256/...) that 'stratarec build --store' uploaded manifests and artifacts to.",
+        Description = "Release store that 'stratarec build --store' uploaded manifests and artifacts to: a directory, or a URI such as s3://bucket/prefix.",
     };
+
+    /// <summary>The store <c>--store</c> names; null, reported, when no scheme of <paramref name="stores"/> opens it.</summary>
+    public static IReleaseStore? OpenStore(ReleaseStoreRegistry stores, string location, DiagnosticBag diagnostics)
+    {
+        try
+        {
+            return stores.Open(location);
+        }
+        catch (ArgumentException ex)
+        {
+            diagnostics.Error("STORE_UNKNOWN", "--store", string.Empty, ex.Message, "pass a directory, or a URI of a scheme this binary opens");
+            return null;
+        }
+    }
 
     public static PlanEnvironment ForRoot(PlanEnvironment provided, string? configRoot) =>
         provided with { BaseDirectory = configRoot is null ? null : Path.GetFullPath(configRoot) };

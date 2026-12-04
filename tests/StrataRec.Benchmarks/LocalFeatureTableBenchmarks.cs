@@ -239,7 +239,7 @@ public class LocalFeatureTableLoadBenchmarks
     public int SnapshotLoad()
     {
         var table = new LocalFeatureTable(LocalFeatureTableBenchmarks.ItemSchema());
-        _snapshot.Load(table.Writer);
+        _snapshot.LoadAsync(table.Writer).GetAwaiter().GetResult();
         return table.Pin().RecordCount;
     }
 }

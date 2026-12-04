@@ -2,6 +2,7 @@ using System.CommandLine;
 using System.Globalization;
 using System.Text.Json;
 using StrataRec.Artifacts.Model;
+using StrataRec.Hosting.Manifests;
 using StrataRec.Hosting.Replay;
 using StrataRec.Pipeline.Planning;
 
@@ -9,7 +10,7 @@ namespace StrataRec.CommandLine.Commands;
 
 internal static class CompareCommand
 {
-    public static Command Create(PlanEnvironment provided)
+    public static Command Create(PlanEnvironment provided, ReleaseStoreRegistry stores)
     {
         var candidate = CommonOptions.ConfigOrManifest();
         candidate.Description = "Candidate configuration directory; default 'config'. Not with --manifest.";
@@ -40,13 +41,14 @@ internal static class CompareCommand
         var bundles = CommonOptions.Bundles(command, "Replay bundles (from 'stratarec run --record'), or directories of them.");
         command.SetAction((parse, cancellationToken) => RunAsync(provided, parse.GetValue(baseline)!, parse.GetValue(candidate), parse.GetValue(environment)!,
             CommonOptions.BundlePaths(parse, bundles), parse.GetValue(arms) ?? Array.Empty<string>(), parse.GetValue(topK), parse.GetValue(score)!, parse.GetValue(format)!,
-            parse.InvocationConfiguration.Output, cancellationToken, parse.GetValue(manifest), parse.GetValue(store), parse.InvocationConfiguration.Error));
+            parse.InvocationConfiguration.Output, cancellationToken, parse.GetValue(manifest), parse.GetValue(store), parse.InvocationConfiguration.Error, stores));
         return command;
     }
 
     internal static async Task<int> RunAsync(
         PlanEnvironment provided, string baselineRef, string? candidateConfig, string environment, IReadOnlyList<string> bundlePaths, string[] armArgs, int topK, string scoreColumn, string format,
-        TextWriter output, CancellationToken cancellationToken, string? candidateManifest = null, string? store = null, TextWriter? errors = null)
+        TextWriter output, CancellationToken cancellationToken, string? candidateManifest = null, string? store = null, TextWriter? errors = null,
+        ReleaseStoreRegistry? stores = null)
     {
         errors ??= Console.Error;
         if (topK < 1)
@@ -56,16 +58,17 @@ internal static class CompareCommand
         }
 
         var diagnostics = new DiagnosticBag();
-        var baselineConfig = ConfigRef.Parse(baselineRef, store, "--baseline", diagnostics, provided);
-        var (candidateRef, ok) = ConfigRef.Select(candidateConfig, candidateManifest, store, "config", diagnostics, provided);
+        stores ??= ReleaseStoreRegistry.CreateDefault();
+        var baselineConfig = ConfigRef.Parse(baselineRef, store, "--baseline", diagnostics, provided, stores);
+        var (candidateRef, ok) = ConfigRef.Select(candidateConfig, candidateManifest, store, "config", diagnostics, provided, stores);
         if (baselineConfig is null || !ok)
         {
             Output.Diagnostics(diagnostics.Items, format, errors);
             return 2;
         }
 
-        await using var baseline = await ReplayEngines.CreateAsync(provided, baselineConfig, store, environment, format, errors, cancellationToken).ConfigureAwait(false);
-        await using var candidate = await ReplayEngines.CreateAsync(provided, candidateRef!, store, environment, format, errors, cancellationToken).ConfigureAwait(false);
+        await using var baseline = await ReplayEngines.CreateAsync(provided, baselineConfig, store, stores, environment, format, errors, cancellationToken).ConfigureAwait(false);
+        await using var candidate = await ReplayEngines.CreateAsync(provided, candidateRef!, store, stores, environment, format, errors, cancellationToken).ConfigureAwait(false);
         if (baseline is null || candidate is null)
         {
             return 1;

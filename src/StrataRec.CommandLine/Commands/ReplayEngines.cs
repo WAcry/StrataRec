@@ -1,6 +1,7 @@
 using StrataRec.Artifacts.Json;
 using StrataRec.Artifacts.Model;
 using StrataRec.Hosting;
+using StrataRec.Hosting.Manifests;
 using StrataRec.Hosting.Replay;
 
 namespace StrataRec.CommandLine.Commands;
@@ -14,15 +15,18 @@ internal sealed class ReplayEngines : IAsyncDisposable
     private readonly RecEngine? _workspace;
     private readonly string? _namedPipeline;
     private readonly string? _store;
+    private readonly ReleaseStoreRegistry _stores;
     private readonly string _environment;
     private readonly TextWriter _errors;
     private readonly Pipeline.Planning.PlanEnvironment _provided;
     private readonly Dictionary<string, Resolution> _engines = new(StringComparer.Ordinal);
 
     private ReplayEngines(
-        Pipeline.Planning.PlanEnvironment provided, ConfigRef? named, RecEngine? workspace, string? namedPipeline, string? store, string environment, TextWriter errors)
+        Pipeline.Planning.PlanEnvironment provided, ConfigRef? named, RecEngine? workspace, string? namedPipeline, string? store, ReleaseStoreRegistry stores,
+        string environment, TextWriter errors)
     {
         _provided = provided;
+        _stores = stores;
         _named = named;
         _workspace = workspace;
         _namedPipeline = namedPipeline;
@@ -36,12 +40,12 @@ internal sealed class ReplayEngines : IAsyncDisposable
     /// is null, for the manifests the bundles recorded, read from <paramref name="store"/> as bundles ask for them.
     /// </summary>
     public static async Task<ReplayEngines?> CreateAsync(
-        Pipeline.Planning.PlanEnvironment provided, ConfigRef? reference, string? store, string environment, string format, TextWriter errors,
-        CancellationToken cancellationToken)
+        Pipeline.Planning.PlanEnvironment provided, ConfigRef? reference, string? store, ReleaseStoreRegistry stores, string environment, string format,
+        TextWriter errors, CancellationToken cancellationToken)
     {
         if (reference is null)
         {
-            return new ReplayEngines(provided, null, null, null, store, environment, errors);
+            return new ReplayEngines(provided, null, null, null, store, stores, environment, errors);
         }
 
         var diagnostics = new DiagnosticBag();
@@ -56,11 +60,11 @@ internal sealed class ReplayEngines : IAsyncDisposable
 
         if (!reference.IsManifest)
         {
-            return new ReplayEngines(provided, reference, engine, null, store ?? reference.Store, environment, errors);
+            return new ReplayEngines(provided, reference, engine, null, store, stores, environment, errors);
         }
 
         // The named manifest alone serves the bundles whose request did not fail over to another pipeline.
-        var engines = new ReplayEngines(provided, reference, null, pipeline, reference.Store, environment, errors);
+        var engines = new ReplayEngines(provided, reference, null, pipeline, store, stores, environment, errors);
         engines._engines[Key([(pipeline, reference.Text)])] = new Resolution(engine, null, null);
         return engines;
     }
@@ -217,7 +221,7 @@ internal sealed class ReplayEngines : IAsyncDisposable
         {
             foreach (var (pipeline, source) in configurations)
             {
-                var reference = source == _named?.Text ? _named : ConfigRef.Parse(source, _store, "manifest", diagnostics, _provided);
+                var reference = source == _named?.Text ? _named : ConfigRef.Parse(source, _store, "manifest", diagnostics, _provided, _stores);
                 if (reference is null)
                 {
                     return Failed(pipeline, source, diagnostics);

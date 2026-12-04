@@ -16,7 +16,7 @@ internal sealed class ReleaseFixture : IDisposable
         Root = Directory.CreateTempSubdirectory("stratarec-release-ws-").FullName;
         StoreRoot = Directory.CreateTempSubdirectory("stratarec-release-store-").FullName;
         Store = new FileSystemArtifactStore(StoreRoot);
-        Pointers = new FileSystemManifestSource(StoreRoot);
+        Pointers = new FileSystemReleaseStore(StoreRoot);
         foreach (var dir in new[] { "catalog", "bindings", "pipelines", "fixtures" })
         {
             Directory.CreateDirectory(Path.Combine(Root, dir));
@@ -34,7 +34,7 @@ internal sealed class ReleaseFixture : IDisposable
 
     public FileSystemArtifactStore Store { get; }
 
-    public FileSystemManifestSource Pointers { get; }
+    public FileSystemReleaseStore Pointers { get; }
 
     public PlanEnvironment Environment => new() { BaseDirectory = Root };
 

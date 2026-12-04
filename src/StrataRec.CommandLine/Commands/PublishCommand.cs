@@ -7,7 +7,7 @@ namespace StrataRec.CommandLine.Commands;
 
 internal static class PublishCommand
 {
-    public static Command Create(PlanEnvironment provided)
+    public static Command Create(PlanEnvironment provided, ReleaseStoreRegistry stores)
     {
         var manifest = new Argument<string>("manifest")
         {
@@ -15,7 +15,7 @@ internal static class PublishCommand
         };
         var store = new Option<string>("--store", "-s")
         {
-            Description = "Artifact store directory: blobs/sha256/... ('stratarec build --store'), and the pointers/<environment>/<pipeline>.json nodes read.",
+            Description = "Release store ('stratarec build --store'), a directory or a URI such as s3://bucket/prefix: its blobs, and the pointers nodes read.",
             Required = true,
         };
         var format = CommonOptions.Format();
@@ -25,17 +25,17 @@ internal static class PublishCommand
             manifest, store, format,
         };
         command.SetAction((parse, cancellationToken) => RunAsync(provided, parse.GetValue(manifest)!, parse.GetValue(store)!, parse.GetValue(format)!,
-            parse.InvocationConfiguration.Output, cancellationToken, parse.InvocationConfiguration.Error));
+            parse.InvocationConfiguration.Output, cancellationToken, parse.InvocationConfiguration.Error, stores));
         return command;
     }
 
     internal static async Task<int> RunAsync(
         PlanEnvironment provided, string manifestRef, string storeRoot, string format, TextWriter output, CancellationToken cancellationToken,
-        TextWriter? errors = null)
+        TextWriter? errors = null, ReleaseStoreRegistry? stores = null)
     {
         errors ??= Console.Error;
         var diagnostics = new DiagnosticBag();
-        if (ConfigRef.Manifest(manifestRef, storeRoot, "manifest", diagnostics, provided) is not { } reference)
+        if (ConfigRef.Manifest(manifestRef, storeRoot, "manifest", diagnostics, provided, stores ?? ReleaseStoreRegistry.CreateDefault()) is not { } reference)
         {
             Output.Diagnostics(diagnostics.Items, format, errors);
             return 2;
@@ -44,7 +44,7 @@ internal static class PublishCommand
         Published? published;
         try
         {
-            published = await PublishAsync(reference, storeRoot, diagnostics, cancellationToken).ConfigureAwait(false);
+            published = await PublishAsync(reference, diagnostics, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -96,7 +96,7 @@ internal static class PublishCommand
         return 0;
     }
 
-    private static async Task<Published?> PublishAsync(ConfigRef reference, string storeRoot, DiagnosticBag diagnostics, CancellationToken cancellationToken)
+    private static async Task<Published?> PublishAsync(ConfigRef reference, DiagnosticBag diagnostics, CancellationToken cancellationToken)
     {
         if (await reference.ReadManifestAsync(diagnostics, cancellationToken).ConfigureAwait(false) is not { } read)
         {
@@ -111,28 +111,21 @@ internal static class PublishCommand
             return null;
         }
 
-        var pointers = new FileSystemManifestSource(storeRoot);
+        var pointers = reference.Store!;
         string path;
         try
         {
-            path = pointers.GetPointerPath(manifest.PipelineId, manifest.Environment);
+            path = pointers.PointerLocation(manifest.PipelineId, manifest.Environment);
         }
         catch (ArgumentException ex)
         {
-            diagnostics.Error("MANIFEST_POINTER_NAME", Label(id), "/pipeline_id", ex.Message,
-                FileSystemManifestSource.NameHint);
-            return null;
-        }
-
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        using var turn = TakeTurn(path, Label(id), diagnostics);
-        if (turn is null)
-        {
+            diagnostics.Error("MANIFEST_POINTER_NAME", Label(id), ex.ParamName == "environment" ? "/environment" : "/pipeline_id", ex.Message,
+                ReleaseStoreLayout.NameHint);
             return null;
         }
 
         (string Id, long Seq)? previous = null;
-        var (readPointer, pointed) = await PublishedRelease.ReadAsync(pointers, path, store, manifest.PipelineId, manifest.Environment,
+        var (readPointer, pointer, pointed) = await PublishedRelease.ReadAsync(pointers, manifest.PipelineId, manifest.Environment,
             "the sequence of what is published", "or delete the pointer to publish without comparing with the manifest it names", diagnostics, cancellationToken)
             .ConfigureAwait(false);
         if (!readPointer)
@@ -172,28 +165,13 @@ internal static class PublishCommand
             }
         }
 
-        await pointers.WritePointerAsync(manifest.PipelineId, manifest.Environment, id, cancellationToken).ConfigureAwait(false);
-        return new Published(manifest, id, path, previous);
-    }
-
-    /// <summary>
-    /// The lock of one pointer: a file next to it, held open exclusively (an advisory lock on Unix, which the system
-    /// releases with the process), so two publishes of one pointer on this machine cannot both compare with the same
-    /// old pointer.
-    /// </summary>
-    internal static FileStream? TakeTurn(string pointer, string artifact, DiagnosticBag diagnostics)
-    {
-        var path = Path.Combine(Path.GetDirectoryName(pointer)!, "." + Path.GetFileName(pointer) + ".lock");
-        try
+        if (!await pointers.TryWritePointerAsync(manifest.PipelineId, manifest.Environment, id, pointer, cancellationToken).ConfigureAwait(false))
         {
-            return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        }
-        catch (IOException ex)
-        {
-            diagnostics.Error("PUBLISH_BUSY", artifact, string.Empty, $"Another publish of this pointer is running ({ex.Message}).",
-                "wait for it to end and publish again");
+            PublishedRelease.Conflict(path, Label(id), "publish", diagnostics);
             return null;
         }
+
+        return new Published(manifest, id, path, previous);
     }
 
     private static string Label(string id) => "manifest:" + id;

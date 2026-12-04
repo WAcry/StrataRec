@@ -215,7 +215,7 @@ public class CompositeKeyTableTests
     }
 
     [Fact]
-    public void SnapshotLines_WriteASeveralPartKeyAsAnArray()
+    public async Task SnapshotLines_WriteASeveralPartKeyAsAnArray()
     {
         using var dir = new TempDirectory();
         dir.Write("part.jsonl",
@@ -226,7 +226,7 @@ public class CompositeKeyTableTests
         dir.Write("snapshot.json", """{"files": ["part.jsonl"]}""");
         var table = Table(ItemCountry);
 
-        new SnapshotFilesUpdateSource(Path.Combine(dir.Path, "snapshot.json")).Load(table.Writer, TestContext.Current.CancellationToken);
+        await new SnapshotFilesUpdateSource(Path.Combine(dir.Path, "snapshot.json")).LoadAsync(table.Writer, TestContext.Current.CancellationToken);
 
         var version = table.Pin();
         Assert.Equal(1.5, Score(version, Two(7, "US")));
@@ -235,7 +235,7 @@ public class CompositeKeyTableTests
         Assert.Null(Score(version, Two(8, "US")));
         Assert.Equal(1, version.TombstoneCount);
 
-        new SnapshotFilesUpdateSource(Path.Combine(dir.Path, "snapshot.json")).Load(table.Writer, TestContext.Current.CancellationToken);
+        await new SnapshotFilesUpdateSource(Path.Combine(dir.Path, "snapshot.json")).LoadAsync(table.Writer, TestContext.Current.CancellationToken);
         Assert.NotSame(version, table.Pin());
         Assert.Equal(1.5, Score(table.Pin(), Two(7, "US")));
         Assert.Equal(2, table.Pin().RecordCount);
@@ -253,14 +253,14 @@ public class CompositeKeyTableTests
 
     [Theory]
     [MemberData(nameof(BadKeys))]
-    public void ASnapshotKeyOfTheWrongShape_NamesThePartAndTheKeyToWrite(string line, string pointer, string text)
+    public async Task ASnapshotKeyOfTheWrongShape_NamesThePartAndTheKeyToWrite(string line, string pointer, string text)
     {
         using var dir = new TempDirectory();
         var file = dir.Write("part.jsonl", """{"key": [1, "US"], "version": 1}""" + "\n" + line);
         dir.Write("snapshot.json", """{"files": ["part.jsonl"]}""");
         var table = Table(ItemCountry);
 
-        var error = Assert.Throws<FeatureUpdateException>(() => new SnapshotFilesUpdateSource(Path.Combine(dir.Path, "snapshot.json")).Load(table.Writer, TestContext.Current.CancellationToken));
+        var error = await Assert.ThrowsAsync<FeatureUpdateException>(() => new SnapshotFilesUpdateSource(Path.Combine(dir.Path, "snapshot.json")).LoadAsync(table.Writer, TestContext.Current.CancellationToken));
 
         Assert.Equal(file + ":2", error.Location);
         Assert.Equal(pointer, error.Pointer);

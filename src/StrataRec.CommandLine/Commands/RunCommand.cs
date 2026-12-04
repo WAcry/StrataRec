@@ -7,6 +7,7 @@ using StrataRec.Artifacts.Storage;
 using StrataRec.Core.Keys;
 using StrataRec.Core.Values;
 using StrataRec.Hosting;
+using StrataRec.Hosting.Manifests;
 using StrataRec.Hosting.Replay;
 using StrataRec.Pipeline.Execution;
 using StrataRec.Pipeline.Planning;
@@ -15,7 +16,7 @@ namespace StrataRec.CommandLine.Commands;
 
 internal static class RunCommand
 {
-    public static Command Create(PlanEnvironment provided)
+    public static Command Create(PlanEnvironment provided, ReleaseStoreRegistry stores)
     {
         var config = CommonOptions.ConfigOrManifest();
         var manifest = CommonOptions.Manifest();
@@ -74,7 +75,7 @@ internal static class RunCommand
         command.SetAction((parse, cancellationToken) => RunAsync(provided, parse.GetValue(config), parse.GetValue(environment)!, parse.GetValue(request)!,
             parse.GetValue(arms) ?? Array.Empty<string>(), parse.GetValue(trace), parse.InvocationConfiguration.Output, cancellationToken, parse.GetValue(logs),
             parse.GetValue(record), parse.GetValue(deadline), parse.InvocationConfiguration.Error, parse.GetValue(explain), parse.GetValue(format)!,
-            parse.GetValue(manifest), parse.GetValue(store)));
+            parse.GetValue(manifest), parse.GetValue(store), stores));
         return command;
     }
 
@@ -102,11 +103,11 @@ internal static class RunCommand
     internal static async Task<int> RunAsync(
         PlanEnvironment provided, string? config, string environment, string requestPath, string[] arms, bool trace, TextWriter output,
         CancellationToken cancellationToken, bool logs = false, string? recordPath = null, int? deadlineMs = null, TextWriter? errors = null,
-        string[]? explain = null, string format = "json", string? manifest = null, string? store = null)
+        string[]? explain = null, string format = "json", string? manifest = null, string? store = null, ReleaseStoreRegistry? stores = null)
     {
         errors ??= Console.Error;
         var problems = new DiagnosticBag();
-        var (reference, ok) = ConfigRef.Select(config, manifest, store, "config", problems, provided);
+        var (reference, ok) = ConfigRef.Select(config, manifest, store, "config", problems, provided, stores ?? ReleaseStoreRegistry.CreateDefault());
         if (!ok)
         {
             Output.Diagnostics(problems.Items, "text", errors);
@@ -262,9 +263,9 @@ internal static class RunCommand
     /// </summary>
     private static string ReplayCommandLine(ConfigRef reference, string bundle) => reference.Kind switch
     {
-        ConfigRefKind.ManifestId => $"stratarec replay -s {InitCommand.Quote(AsPath(reference.Store!))} {InitCommand.Quote(AsPath(bundle))}",
+        ConfigRefKind.ManifestId => $"stratarec replay -s {InitCommand.Quote(AsPath(reference.Store!.Location))} {InitCommand.Quote(AsPath(bundle))}",
         ConfigRefKind.ManifestFile =>
-            $"stratarec replay --manifest {InitCommand.Quote(AsPath(reference.Text))} -s {InitCommand.Quote(AsPath(reference.Store!))} {InitCommand.Quote(AsPath(bundle))}",
+            $"stratarec replay --manifest {InitCommand.Quote(AsPath(reference.Text))} -s {InitCommand.Quote(AsPath(reference.Store!.Location))} {InitCommand.Quote(AsPath(bundle))}",
         _ => ReplayCommandLine(reference.Text, bundle),
     };
 

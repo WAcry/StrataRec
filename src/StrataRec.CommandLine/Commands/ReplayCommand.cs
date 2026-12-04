@@ -5,6 +5,7 @@ using StrataRec.Artifacts.Model;
 using StrataRec.Core.Keys;
 using StrataRec.Hosting;
 using StrataRec.Hosting.Bindings;
+using StrataRec.Hosting.Manifests;
 using StrataRec.Hosting.Replay;
 using StrataRec.Pipeline.Execution;
 using StrataRec.Pipeline.Planning;
@@ -14,7 +15,7 @@ namespace StrataRec.CommandLine.Commands;
 
 internal static class ReplayCommand
 {
-    public static Command Create(PlanEnvironment provided)
+    public static Command Create(PlanEnvironment provided, ReleaseStoreRegistry stores)
     {
         var config = CommonOptions.ConfigOrManifest();
         var manifest = CommonOptions.Manifest();
@@ -47,24 +48,25 @@ internal static class ReplayCommand
         var bundles = CommonOptions.Bundles(command, "Replay bundles (from 'stratarec run --record'), or directories of them.");
         command.SetAction((parse, cancellationToken) => RunAsync(provided, parse.GetValue(config), parse.GetValue(environment)!, CommonOptions.BundlePaths(parse, bundles),
             parse.GetValue(arms) ?? Array.Empty<string>(), parse.GetValue(format)!, parse.GetValue(expectIdentical), parse.InvocationConfiguration.Output,
-            cancellationToken, parse.GetValue(manifest), parse.GetValue(store), parse.InvocationConfiguration.Error, parse.GetValue(explain)));
+            cancellationToken, parse.GetValue(manifest), parse.GetValue(store), parse.InvocationConfiguration.Error, parse.GetValue(explain), stores));
         return command;
     }
 
     internal static async Task<int> RunAsync(
         PlanEnvironment provided, string? config, string environment, IReadOnlyList<string> bundlePaths, string[] armArgs, string format, bool expectIdentical, TextWriter output, CancellationToken cancellationToken,
-        string? manifest = null, string? store = null, TextWriter? errors = null, string[]? explain = null)
+        string? manifest = null, string? store = null, TextWriter? errors = null, string[]? explain = null, ReleaseStoreRegistry? stores = null)
     {
         errors ??= Console.Error;
         var diagnostics = new DiagnosticBag();
-        var (reference, ok) = ConfigRef.Select(config, manifest, store, store is null ? "config" : null, diagnostics, provided);
+        stores ??= ReleaseStoreRegistry.CreateDefault();
+        var (reference, ok) = ConfigRef.Select(config, manifest, store, store is null ? "config" : null, diagnostics, provided, stores);
         if (!ok)
         {
             Output.Diagnostics(diagnostics.Items, format, errors);
             return 2;
         }
 
-        await using var engines = await ReplayEngines.CreateAsync(provided, reference, store, environment, format, errors, cancellationToken).ConfigureAwait(false);
+        await using var engines = await ReplayEngines.CreateAsync(provided, reference, store, stores, environment, format, errors, cancellationToken).ConfigureAwait(false);
         if (engines is null)
         {
             return 1;

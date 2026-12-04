@@ -617,7 +617,7 @@ public sealed class HostSampleTests : IClassFixture<HostSampleTests.SampleHost>,
     }
 
     private static async Task<string> Pointer(string store) =>
-        (await new StrataRec.Hosting.Manifests.FileSystemManifestSource(store).GetManifestIdAsync(Pipeline, "local", CancellationToken.None))!;
+        (await new StrataRec.Hosting.Manifests.FileSystemReleaseStore(store).GetManifestIdAsync(Pipeline, "local", CancellationToken.None))!;
 
     private static async Task<(int Code, JsonNode Output, string Error)> Stratarec(params string[] args)
     {

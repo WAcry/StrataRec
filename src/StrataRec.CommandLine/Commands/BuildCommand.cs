@@ -1,7 +1,6 @@
 using System.CommandLine;
 using StrataRec.Artifacts.Json;
 using StrataRec.Artifacts.Model;
-using StrataRec.Artifacts.Storage;
 using StrataRec.Experiments.Compilation;
 using StrataRec.Hosting.Manifests;
 using StrataRec.Hosting.Workspace;
@@ -17,12 +16,16 @@ internal static class BuildCommand
     /// </summary>
     internal const long MaxSeq = 9_007_199_254_740_991;
 
-    public static Command Create(PlanEnvironment provided)
+    public static Command Create(PlanEnvironment provided, ReleaseStoreRegistry stores)
     {
         var config = CommonOptions.Config();
         var environment = CommonOptions.Environment();
         var pipeline = CommonOptions.Pipeline();
-        var store = new Option<string>("--store", "-s") { Description = "Artifact store directory (blobs/sha256/...).", Required = true };
+        var store = new Option<string>("--store", "-s")
+        {
+            Description = "Release store to upload the manifest and its artifacts to: a directory, or a URI such as s3://bucket/prefix.",
+            Required = true,
+        };
         var manifest = new Option<string?>("--manifest", "-m") { Description = "Write the manifest here instead of stdout." };
         var seq = new Option<long?>("--seq")
         {
@@ -46,16 +49,22 @@ internal static class BuildCommand
             "releases a revoked experiment unchanged, or the store or the --manifest file cannot be written.") { config, environment, pipeline, store, manifest, seq, restore };
         command.SetAction((parse, cancellationToken) => RunAsync(provided, parse.GetValue(config)!, parse.GetValue(environment)!, parse.GetValue(pipeline),
             parse.GetValue(store)!, parse.GetValue(manifest), parse.GetValue(seq), parse.InvocationConfiguration.Output, cancellationToken,
-            parse.InvocationConfiguration.Error, parse.GetValue(restore)));
+            parse.InvocationConfiguration.Error, parse.GetValue(restore), stores));
         return command;
     }
 
     internal static async Task<int> RunAsync(
         PlanEnvironment provided, string config, string environment, string? pipeline, string storeRoot, string? manifestPath, long? seq, TextWriter output,
-        CancellationToken cancellationToken, TextWriter? errors = null, string[]? restore = null)
+        CancellationToken cancellationToken, TextWriter? errors = null, string[]? restore = null, ReleaseStoreRegistry? stores = null)
     {
         errors ??= Console.Error;
         var diagnostics = new DiagnosticBag();
+        if (CommonOptions.OpenStore(stores ?? ReleaseStoreRegistry.CreateDefault(), storeRoot, diagnostics) is not { } store)
+        {
+            Output.Diagnostics(diagnostics.Items, "text", errors);
+            return 2;
+        }
+
         var (workspace, request, compilation) = CommonOptions.Compile(provided, config, environment, pipeline, diagnostics, DateOnly.FromDateTime(DateTime.UtcNow));
         if (request is null || compilation is not { Succeeded: true } || diagnostics.HasErrors)
         {
@@ -63,13 +72,12 @@ internal static class BuildCommand
             return 1;
         }
 
-        var store = new FileSystemArtifactStore(storeRoot);
         var pipelineId = request.Pipeline.PipelineId;
         (string Id, ReleaseManifest Manifest)? published = null;
         long next = 1;
         if (seq is null)
         {
-            var (read, pointed) = await ReadPublishedAsync(storeRoot, store, pipelineId, environment, diagnostics, cancellationToken).ConfigureAwait(false);
+            var (read, pointed) = await ReadPublishedAsync(store, pipelineId, environment, diagnostics, cancellationToken).ConfigureAwait(false);
             if (!read)
             {
                 Output.Diagnostics(diagnostics.Items, "text", errors);
@@ -173,24 +181,23 @@ internal static class BuildCommand
     };
 
     private static async Task<(bool Read, (string Id, ReleaseManifest Manifest)? Published)> ReadPublishedAsync(
-        string storeRoot, FileSystemArtifactStore store, string pipelineId, string environment, DiagnosticBag diagnostics, CancellationToken cancellationToken)
+        IReleaseStore store, string pipelineId, string environment, DiagnosticBag diagnostics, CancellationToken cancellationToken)
     {
-        var pointers = new FileSystemManifestSource(storeRoot);
-        string path;
         try
         {
-            path = pointers.GetPointerPath(pipelineId, environment);
+            store.PointerLocation(pipelineId, environment);
         }
         catch (ArgumentException ex)
         {
-            diagnostics.Error("POINTER_UNREADABLE", storeRoot, string.Empty,
-                $"Pipeline '{pipelineId}' in environment '{environment}' has no pointer file name, so the next sequence is unknown: {ex.Message}",
-                "pass --seq to build without reading the pointer; " + FileSystemManifestSource.NameHint);
+            diagnostics.Error("POINTER_UNREADABLE", store.Location, string.Empty,
+                $"Pipeline '{pipelineId}' in environment '{environment}' has no pointer name, so the next sequence is unknown: {ex.Message}",
+                "pass --seq to build without reading the pointer; " + ReleaseStoreLayout.NameHint);
             return (false, null);
         }
 
-        return await PublishedRelease.ReadAsync(pointers, path, store, pipelineId, environment, "the next sequence", "or pass --seq", diagnostics, cancellationToken)
+        var (read, _, published) = await PublishedRelease.ReadAsync(store, pipelineId, environment, "the next sequence", "or pass --seq", diagnostics, cancellationToken)
             .ConfigureAwait(false);
+        return (read, published);
     }
 
     private static bool KeepsRevokedOut(

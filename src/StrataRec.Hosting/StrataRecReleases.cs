@@ -85,8 +85,8 @@ internal sealed partial class StrataRecReleases : IHostedLifecycleService, IAsyn
                     : ExceptionText.Of(ex);
                 errors.Error("RELEASE_POINTER_UNREADABLE", PipelineLabel(pipelineId), string.Empty,
                     $"The manifest pointer of pipeline '{pipelineId}' in environment '{_environment}' could not be read: {why}",
-                    _source is FileSystemManifestSource && ex is ArgumentException
-                        ? FileSystemManifestSource.NameHint
+                    _source is IReleaseStore && ex is ArgumentException
+                        ? ReleaseStoreLayout.NameHint
                         : "check the manifest source the host registered (IManifestSource) and that it can be reached");
                 statuses.Add($"{pipelineId}: pointer unreadable");
                 continue;
@@ -306,14 +306,14 @@ internal sealed partial class StrataRecReleases : IHostedLifecycleService, IAsyn
         {
             throw new InvalidOperationException(
                 "StrataRecOptions.Releases is set, and the service container has no IManifestSource to read the manifest pointers from. Register one, " +
-                "e.g. services.AddSingleton<IManifestSource>(new FileSystemManifestSource(\"/srv/stratarec\")) for the pointers 'stratarec publish' writes.");
+                "e.g. a FileSystemReleaseStore(\"/srv/stratarec\") registered as both IManifestSource and IArtifactStore, for the store 'stratarec publish' writes.");
         }
 
         if (_store is null)
         {
             throw new InvalidOperationException(
                 "StrataRecOptions.Releases is set, and the service container has no IArtifactStore to read manifests and artifacts from. Register one, " +
-                "e.g. services.AddSingleton<IArtifactStore>(new FileSystemArtifactStore(\"/srv/stratarec\")) for the store 'stratarec build --store' uploads to.");
+                "e.g. a FileSystemReleaseStore(\"/srv/stratarec\") registered as both IManifestSource and IArtifactStore, for the store 'stratarec build --store' uploads to.");
         }
     }
 

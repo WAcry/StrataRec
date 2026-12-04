@@ -16,7 +16,8 @@ namespace StrataRec.Features.Local;
 /// <summary>
 /// <c>snapshot_files@1</c>: loads a table snapshot from local files, and with <c>reload</c> loads it again
 /// periodically, swapping each complete load in whole; a load that fails leaves the previous version in place and
-/// throws.
+/// throws. The same format kept elsewhere is read through an <see cref="ISnapshotStorage"/> (StrataRec.S3's
+/// <c>s3_snapshot@1</c>).
 /// </summary>
 /// <remarks>
 /// <para>The manifest, <c>snapshot.json</c>, names its data files relative to itself and the update-stream position
@@ -34,8 +35,6 @@ namespace StrataRec.Features.Local;
 /// {"key": 10042, "version": 17, "fields": {"i_clk_7d": 12.0, "i_emb_v3": [0.1, 0.2], "i_age_h": null}}
 /// {"key": [10042, "US"], "version": 3, "deleted": true}
 /// </code>
-/// <para><c>uri</c>: the snapshot directory or the manifest, a path relative to the config root or a <c>file://</c>
-/// URI. <c>reload</c>: an ISO 8601 duration such as <c>PT1H</c>, at most <c>P49D</c>.</para>
 /// </remarks>
 public sealed class SnapshotFilesUpdateSource : IFeatureUpdateSource
 {
@@ -44,22 +43,33 @@ public sealed class SnapshotFilesUpdateSource : IFeatureUpdateSource
     /// <summary>The manifest's name inside a snapshot directory.</summary>
     public const string ManifestFileName = "snapshot.json";
 
+    /// <summary>A <c>snapshot_files@1</c> source of the manifest at <paramref name="manifestPath"/>.</summary>
     public SnapshotFilesUpdateSource(string manifestPath, TimeSpan? reload = null)
+        : this(Type, new LocalSnapshotStorage(manifestPath), reload)
     {
-        ArgumentException.ThrowIfNullOrEmpty(manifestPath);
+    }
+
+    /// <summary>A source of type <paramref name="sourceType"/> that reads the snapshot from <paramref name="storage"/>.</summary>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="reload"/> is not positive.</exception>
+    public SnapshotFilesUpdateSource(string sourceType, ISnapshotStorage storage, TimeSpan? reload = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(sourceType);
+        ArgumentNullException.ThrowIfNull(storage);
         if (reload is { } period && period <= TimeSpan.Zero)
         {
             throw new ArgumentOutOfRangeException(nameof(reload), reload, "The reload period must be positive.");
         }
 
-        ManifestPath = Path.GetFullPath(manifestPath);
+        SourceType = sourceType;
+        Storage = storage;
         Reload = reload;
     }
 
-    public string SourceType => Type;
+    public string SourceType { get; }
 
-    /// <summary>The manifest's absolute path, fixed when the source is created.</summary>
-    public string ManifestPath { get; }
+    /// <summary>Where the snapshot is read from; for <c>snapshot_files@1</c>, the manifest's absolute path is fixed when the
+    /// source is created.</summary>
+    public ISnapshotStorage Storage { get; }
 
     /// <summary>How often to look for a new snapshot; null to load once.</summary>
     public TimeSpan? Reload { get; }
@@ -72,14 +82,14 @@ public sealed class SnapshotFilesUpdateSource : IFeatureUpdateSource
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var manifest = SnapshotManifest.Read(ManifestPath);
+            var manifest = await SnapshotManifest.ReadAsync(Storage, cancellationToken).ConfigureAwait(false);
 
             var unchanged = loaded is not null
                 ? manifest.Digest.AsSpan().SequenceEqual(loaded)
                 : !from.IsEmpty && manifest.Position.Equals(from);
             if (!unchanged)
             {
-                Load(manifest, writer, cancellationToken);
+                await LoadAsync(manifest, writer, cancellationToken).ConfigureAwait(false);
             }
 
             loaded = manifest.Digest;
@@ -93,84 +103,21 @@ public sealed class SnapshotFilesUpdateSource : IFeatureUpdateSource
     }
 
     /// <summary>Loads the current snapshot once, as one reload of the table, and returns the position it covers.</summary>
-    public UpdatePosition Load(IFeatureTableWriter writer, CancellationToken cancellationToken = default)
+    public async Task<UpdatePosition> LoadAsync(IFeatureTableWriter writer, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(writer);
         cancellationToken.ThrowIfCancellationRequested();
-        var manifest = SnapshotManifest.Read(ManifestPath);
-        Load(manifest, writer, cancellationToken);
+        var manifest = await SnapshotManifest.ReadAsync(Storage, cancellationToken).ConfigureAwait(false);
+        await LoadAsync(manifest, writer, cancellationToken).ConfigureAwait(false);
         return manifest.Position;
     }
 
-    /// <remarks>
-    /// Cancellation is checked before the reload starts, before every file and right before the swap: a cancelled load
-    /// aborts its reload and never publishes, however small the snapshot, so the table keeps its version and its
-    /// position.
-    /// </remarks>
-    private static void Load(SnapshotManifest manifest, IFeatureTableWriter writer, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        var reader = new JsonLinesSnapshotReader(writer);
-        writer.BeginReload();
-        try
-        {
-            for (var i = 0; i < manifest.Files.Length; i++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                reader.Load(manifest.Files[i], cancellationToken);
-            }
-
-            cancellationToken.ThrowIfCancellationRequested();
-            writer.CompleteReload(manifest.Position);
-        }
-        catch
-        {
-            writer.AbortReload();
-            throw;
-        }
-        finally
-        {
-            reader.Dispose();
-        }
-    }
-}
-
-/// <summary>Settings of <c>snapshot_files@1</c>.</summary>
-public sealed class SnapshotFilesSettings
-{
     /// <summary>
-    /// The snapshot directory (holding <c>snapshot.json</c>) or the manifest itself: a path relative to the configuration
-    /// directory, an absolute path, or a <c>file://</c> URI.
+    /// The reload period <paramref name="value"/>, an ISO 8601 duration from a binding's <c>reload</c>, for a source of
+    /// this format kept elsewhere.
     /// </summary>
-    public required LocalFile Uri { get; init; }
-
-    /// <summary>
-    /// How often to look for a new snapshot, as an ISO 8601 duration such as <c>PT1H</c>, at most <c>P49D</c>; without it,
-    /// the snapshot is loaded once.
-    /// </summary>
-    public string? Reload { get; init; }
-}
-
-/// <summary>Factory for <c>snapshot_files@1</c>.</summary>
-public sealed class SnapshotFilesUpdateSourceFactory : BindingFactory<IFeatureUpdateSource, SnapshotFilesSettings>
-{
-    private static readonly TimeSpan MaxReload = TimeSpan.FromDays(49);
-
-    public override string Type => SnapshotFilesUpdateSource.Type;
-
-    /// <summary>
-    /// The manifest's path is fixed now, absolute (the <c>uri</c> is resolved against the pinned base directory when the
-    /// settings are bound), so a malformed <c>uri</c> is a configuration error that <c>validate</c>, which reads no
-    /// snapshot file, finds.
-    /// </summary>
-    protected override IFeatureUpdateSource Create(SnapshotFilesSettings settings, BindingContext context)
-    {
-        var path = settings.Uri.Path;
-        var manifest = path.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ? path : Path.Combine(path, SnapshotFilesUpdateSource.ManifestFileName);
-        return new SnapshotFilesUpdateSource(manifest, settings.Reload is { } reload ? ParseDuration(reload) : null);
-    }
-
-    private static TimeSpan ParseDuration(string value)
+    /// <exception cref="BindingException">It is not a duration, not positive, or longer than <c>P49D</c>.</exception>
+    public static TimeSpan ParseReload(string value)
     {
         const string Hint = "write an ISO 8601 duration such as \"PT1H\" (1 hour), \"PT15M\" or \"P1D\"";
         TimeSpan period;
@@ -201,6 +148,136 @@ public sealed class SnapshotFilesUpdateSourceFactory : BindingFactory<IFeatureUp
 
         return period;
     }
+
+    private static readonly TimeSpan MaxReload = TimeSpan.FromDays(49);
+
+    /// <remarks>
+    /// Cancellation is checked before the reload starts, before every file and right before the swap: a cancelled load
+    /// aborts its reload and never publishes, however small the snapshot, so the table keeps its version and its
+    /// position.
+    /// </remarks>
+    private async Task LoadAsync(SnapshotManifest manifest, IFeatureTableWriter writer, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var reader = new JsonLinesSnapshotReader(writer);
+        writer.BeginReload();
+        try
+        {
+            for (var i = 0; i < manifest.Files.Length; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var file = manifest.Files[i];
+                Stream stream;
+                try
+                {
+                    stream = await Storage.OpenAsync(file, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    throw new FeatureUpdateException(file, string.Empty, $"Cannot read the data file: {ex.Message}",
+                        "the manifest names a file that is missing; publish the data files before the manifest", ex);
+                }
+
+                await using (stream.ConfigureAwait(false))
+                {
+                    await reader.LoadAsync(stream, file, cancellationToken).ConfigureAwait(false);
+                }
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            writer.CompleteReload(manifest.Position);
+        }
+        catch
+        {
+            writer.AbortReload();
+            throw;
+        }
+        finally
+        {
+            reader.Dispose();
+        }
+    }
+}
+
+/// <summary>
+/// Where the files of a snapshot in the format of <c>snapshot_files@1</c> are kept: the manifest, and the data files it
+/// names relative to itself. <see cref="SnapshotFilesUpdateSource"/> reads one; StrataRec.S3 implements it over a
+/// bucket, a host over any other storage.
+/// </summary>
+/// <remarks>A failure to read is any exception but cancellation; the source reports it as a
+/// <see cref="FeatureUpdateException"/> naming the location.</remarks>
+public interface ISnapshotStorage
+{
+    /// <summary>The manifest's location, as messages name it.</summary>
+    string ManifestLocation { get; }
+
+    /// <summary>Reads the manifest whole.</summary>
+    Task<byte[]> ReadManifestAsync(CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Where the data file the manifest names <paramref name="file"/> is, as messages name it and
+    /// <see cref="OpenAsync"/> takes it.
+    /// </summary>
+    /// <exception cref="ArgumentException"><paramref name="file"/> cannot name a data file here; the message says why.</exception>
+    string Locate(string file);
+
+    /// <summary>Opens the data file at <paramref name="location"/> (from <see cref="Locate"/>) to read it from its start.</summary>
+    Task<Stream> OpenAsync(string location, CancellationToken cancellationToken);
+}
+
+/// <summary>Settings of <c>snapshot_files@1</c>.</summary>
+public sealed class SnapshotFilesSettings
+{
+    /// <summary>
+    /// The snapshot directory (holding <c>snapshot.json</c>) or the manifest itself: a path relative to the configuration
+    /// directory, an absolute path, or a <c>file://</c> URI.
+    /// </summary>
+    public required LocalFile Uri { get; init; }
+
+    /// <summary>
+    /// How often to look for a new snapshot, as an ISO 8601 duration such as <c>PT1H</c>, at most <c>P49D</c>; without it,
+    /// the snapshot is loaded once.
+    /// </summary>
+    public string? Reload { get; init; }
+}
+
+/// <summary>Factory for <c>snapshot_files@1</c>.</summary>
+public sealed class SnapshotFilesUpdateSourceFactory : BindingFactory<IFeatureUpdateSource, SnapshotFilesSettings>
+{
+    public override string Type => SnapshotFilesUpdateSource.Type;
+
+    /// <summary>
+    /// The manifest's path is fixed now, absolute (the <c>uri</c> is resolved against the pinned base directory when the
+    /// settings are bound), so a malformed <c>uri</c> is a configuration error that <c>validate</c>, which reads no
+    /// snapshot file, finds.
+    /// </summary>
+    protected override IFeatureUpdateSource Create(SnapshotFilesSettings settings, BindingContext context)
+    {
+        var path = settings.Uri.Path;
+        var manifest = path.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ? path : Path.Combine(path, SnapshotFilesUpdateSource.ManifestFileName);
+        return new SnapshotFilesUpdateSource(manifest, settings.Reload is { } reload ? SnapshotFilesUpdateSource.ParseReload(reload) : null);
+    }
+}
+
+internal sealed class LocalSnapshotStorage : ISnapshotStorage
+{
+    private readonly string _directory;
+
+    public LocalSnapshotStorage(string manifestPath)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(manifestPath);
+        ManifestLocation = Path.GetFullPath(manifestPath);
+        _directory = Path.GetDirectoryName(ManifestLocation) ?? ".";
+    }
+
+    public string ManifestLocation { get; }
+
+    public Task<byte[]> ReadManifestAsync(CancellationToken cancellationToken) => File.ReadAllBytesAsync(ManifestLocation, cancellationToken);
+
+    public string Locate(string file) => Path.IsPathRooted(file) ? file : Path.GetFullPath(Path.Combine(_directory, file));
+
+    public Task<Stream> OpenAsync(string location, CancellationToken cancellationToken) =>
+        Task.FromResult<Stream>(new FileStream(location, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1, FileOptions.SequentialScan));
 }
 
 internal sealed class SnapshotManifest
@@ -214,18 +291,20 @@ internal sealed class SnapshotManifest
 
     public UpdatePosition Position { get; }
 
+    /// <summary>The data files, located (<see cref="ISnapshotStorage.Locate"/>).</summary>
     public string[] Files { get; }
 
     public byte[] Digest { get; }
 
-    public static SnapshotManifest Read(string path)
+    public static async Task<SnapshotManifest> ReadAsync(ISnapshotStorage storage, CancellationToken cancellationToken)
     {
+        var path = storage.ManifestLocation;
         byte[] bytes;
         try
         {
-            bytes = File.ReadAllBytes(path);
+            bytes = await storage.ReadManifestAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             throw new FeatureUpdateException(path, string.Empty, $"Cannot read the snapshot manifest: {ex.Message}",
                 "the snapshot directory must contain snapshot.json; a snapshot job writes it after the data files", ex);
@@ -252,7 +331,6 @@ internal sealed class SnapshotManifest
 
             var position = UpdatePosition.Empty;
             string[]? files = null;
-            var directory = Path.GetDirectoryName(Path.GetFullPath(path)) ?? ".";
             foreach (var member in root.EnumerateObject())
             {
                 switch (member.Name)
@@ -261,7 +339,7 @@ internal sealed class SnapshotManifest
                         if (member.Value.ValueKind != JsonValueKind.String || member.Value.GetString() != "jsonl")
                         {
                             throw new FeatureUpdateException(path, "/format", $"Unsupported snapshot format {member.Value.GetRawText()}.",
-                                "snapshot_files@1 reads \"jsonl\" (JSON Lines) snapshots");
+                                "the snapshot sources read \"jsonl\" (JSON Lines) snapshots");
                         }
 
                         break;
@@ -279,7 +357,7 @@ internal sealed class SnapshotManifest
 
                         break;
                     case "files":
-                        files = ReadFiles(member.Value, path, directory);
+                        files = ReadFiles(member.Value, path, storage);
                         break;
                     default:
                         throw new FeatureUpdateException(path, "/" + JsonPointer.Escape(member.Name), $"Unknown manifest member '{member.Name}'.",
@@ -297,7 +375,7 @@ internal sealed class SnapshotManifest
         }
     }
 
-    private static string[] ReadFiles(JsonElement value, string path, string directory)
+    private static string[] ReadFiles(JsonElement value, string path, ISnapshotStorage storage)
     {
         if (value.ValueKind != JsonValueKind.Array)
         {
@@ -308,14 +386,21 @@ internal sealed class SnapshotManifest
         var i = 0;
         foreach (var item in value.EnumerateArray())
         {
+            var pointer = "/files/" + i.ToString(CultureInfo.InvariantCulture);
             var name = item.ValueKind == JsonValueKind.String ? item.GetString() : null;
             if (string.IsNullOrEmpty(name))
             {
-                throw new FeatureUpdateException(path, "/files/" + i.ToString(CultureInfo.InvariantCulture),
-                    "Each file is a non-empty path string.", "paths are relative to the manifest's directory");
+                throw new FeatureUpdateException(path, pointer, "Each file is a non-empty path string.", "paths are relative to the manifest's directory");
             }
 
-            files[i++] = Path.IsPathRooted(name) ? name : Path.GetFullPath(Path.Combine(directory, name));
+            try
+            {
+                files[i++] = storage.Locate(name);
+            }
+            catch (ArgumentException ex)
+            {
+                throw new FeatureUpdateException(path, pointer, ex.Message, "paths are relative to the manifest's directory");
+            }
         }
 
         return files;
@@ -355,69 +440,55 @@ internal sealed class JsonLinesSnapshotReader : IDisposable
         _buffer = ArrayPool<byte>.Shared.Rent(1 << 16);
     }
 
-    /// <summary>Returns the number of lines that held a record.</summary>
-    public long Load(string path, CancellationToken cancellationToken)
+    /// <summary>Reads <paramref name="stream"/> to its end; returns the number of lines that held a record.</summary>
+    public async Task<long> LoadAsync(Stream stream, string path, CancellationToken cancellationToken)
     {
-        FileStream stream;
-        try
+        long line = 0;
+        long records = 0;
+        var start = 0;
+        var end = 0;
+        var eof = false;
+        while (true)
         {
-            stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1, FileOptions.SequentialScan);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            throw new FeatureUpdateException(path, string.Empty, $"Cannot read the data file: {ex.Message}",
-                "the manifest names a file that is missing; publish the data files before the manifest", ex);
-        }
-
-        using (stream)
-        {
-            long line = 0;
-            long records = 0;
-            var start = 0;
-            var end = 0;
-            var eof = false;
-            while (true)
+            var newline = _buffer.AsSpan(start, end - start).IndexOf((byte)'\n');
+            if (newline < 0)
             {
-                var newline = _buffer.AsSpan(start, end - start).IndexOf((byte)'\n');
-                if (newline < 0)
+                if (eof)
                 {
-                    if (eof)
+                    if (end > start)
                     {
-                        if (end > start)
-                        {
-                            records += Line(_buffer.AsSpan(start, end - start), path, ++line);
-                        }
-
-                        return records;
+                        records += Line(_buffer.AsSpan(start, end - start), path, ++line);
                     }
 
-                    if (start > 0)
-                    {
-                        _buffer.AsSpan(start, end - start).CopyTo(_buffer);
-                        end -= start;
-                        start = 0;
-                    }
-
-                    if (end == _buffer.Length)
-                    {
-                        var grown = ArrayPool<byte>.Shared.Rent(_buffer.Length * 2);
-                        _buffer.AsSpan(0, end).CopyTo(grown);
-                        ArrayPool<byte>.Shared.Return(_buffer);
-                        _buffer = grown;
-                    }
-
-                    var read = stream.Read(_buffer, end, _buffer.Length - end);
-                    eof = read == 0;
-                    end += read;
-                    continue;
+                    return records;
                 }
 
-                records += Line(_buffer.AsSpan(start, newline), path, ++line);
-                start += newline + 1;
-                if (line % CancellationCheckLines == 0)
+                if (start > 0)
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
+                    _buffer.AsSpan(start, end - start).CopyTo(_buffer);
+                    end -= start;
+                    start = 0;
                 }
+
+                if (end == _buffer.Length)
+                {
+                    var grown = ArrayPool<byte>.Shared.Rent(_buffer.Length * 2);
+                    _buffer.AsSpan(0, end).CopyTo(grown);
+                    ArrayPool<byte>.Shared.Return(_buffer);
+                    _buffer = grown;
+                }
+
+                var read = await stream.ReadAsync(_buffer.AsMemory(end, _buffer.Length - end), cancellationToken).ConfigureAwait(false);
+                eof = read == 0;
+                end += read;
+                continue;
+            }
+
+            records += Line(_buffer.AsSpan(start, newline), path, ++line);
+            start += newline + 1;
+            if (line % CancellationCheckLines == 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
             }
         }
     }

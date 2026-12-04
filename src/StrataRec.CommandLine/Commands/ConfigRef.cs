@@ -20,11 +20,11 @@ internal enum ConfigRefKind
 
 internal sealed class ConfigRef
 {
-    private const string StoreHint = "pass --store <dir>, the artifact store 'stratarec build --store' uploaded the manifest and its artifacts to";
+    private const string StoreHint = "pass --store <dir or URI>, the release store 'stratarec build --store' uploaded the manifest and its artifacts to";
 
     private readonly Pipeline.Planning.PlanEnvironment _provided;
 
-    private ConfigRef(ConfigRefKind kind, string text, string? store, Pipeline.Planning.PlanEnvironment provided)
+    private ConfigRef(ConfigRefKind kind, string text, IReleaseStore? store, Pipeline.Planning.PlanEnvironment provided)
     {
         Kind = kind;
         Text = text;
@@ -36,7 +36,7 @@ internal sealed class ConfigRef
 
     public string Text { get; }
 
-    public string? Store { get; }
+    public IReleaseStore? Store { get; }
 
     public bool IsManifest => Kind != ConfigRefKind.Workspace;
 
@@ -66,14 +66,15 @@ internal sealed class ConfigRef
     /// <summary>A workspace directory (<c>-c</c>); whether it exists is reported when it loads, as a workspace error.</summary>
     public static ConfigRef Workspace(string directory, Pipeline.Planning.PlanEnvironment provided) => new(ConfigRefKind.Workspace, directory, null, provided);
 
-    public static ConfigRef? Parse(string text, string? store, string option, DiagnosticBag diagnostics, Pipeline.Planning.PlanEnvironment provided)
+    public static ConfigRef? Parse(
+        string text, string? store, string option, DiagnosticBag diagnostics, Pipeline.Planning.PlanEnvironment provided, ReleaseStoreRegistry stores)
     {
         if (!text.StartsWith(ContentHash.Prefix, StringComparison.Ordinal) && Directory.Exists(text))
         {
             return Workspace(text, provided);
         }
 
-        return ParseManifest(text, store, option, diagnostics, workspaceAllowed: true, provided);
+        return ParseManifest(text, store, option, diagnostics, workspaceAllowed: true, provided, stores);
     }
 
     /// <summary>
@@ -82,18 +83,19 @@ internal sealed class ConfigRef
     /// has another meaning for neither (replay on the recorded manifests).
     /// </summary>
     public static (ConfigRef? Ref, bool Ok) Select(
-        string? config, string? manifest, string? store, string? fallback, DiagnosticBag diagnostics, Pipeline.Planning.PlanEnvironment provided)
+        string? config, string? manifest, string? store, string? fallback, DiagnosticBag diagnostics, Pipeline.Planning.PlanEnvironment provided,
+        ReleaseStoreRegistry stores)
     {
         if (config is not null && manifest is not null)
         {
             diagnostics.Error("CONFIG_CONFLICT", "--manifest", string.Empty, $"Both -c '{config}' and --manifest '{manifest}' name the configuration.",
-                "pass one: -c <workspace directory>, or --manifest <sha256:id|manifest file> with --store <dir>");
+                "pass one: -c <workspace directory>, or --manifest <sha256:id|manifest file> with --store <dir or URI>");
             return (null, false);
         }
 
         if (manifest is not null)
         {
-            var parsed = ParseManifest(manifest, store, "--manifest", diagnostics, workspaceAllowed: false, provided);
+            var parsed = ParseManifest(manifest, store, "--manifest", diagnostics, workspaceAllowed: false, provided, stores);
             return (parsed, parsed is not null);
         }
 
@@ -101,7 +103,8 @@ internal sealed class ConfigRef
         return (directory is null ? null : Workspace(directory, provided), true);
     }
 
-    public static ConfigRef? Manifest(string text, string store, string option, DiagnosticBag diagnostics, Pipeline.Planning.PlanEnvironment provided)
+    public static ConfigRef? Manifest(
+        string text, string store, string option, DiagnosticBag diagnostics, Pipeline.Planning.PlanEnvironment provided, ReleaseStoreRegistry stores)
     {
         if (!text.StartsWith(ContentHash.Prefix, StringComparison.Ordinal) && !File.Exists(text))
         {
@@ -111,11 +114,12 @@ internal sealed class ConfigRef
             return null;
         }
 
-        return ParseManifest(text, store, option, diagnostics, workspaceAllowed: false, provided);
+        return ParseManifest(text, store, option, diagnostics, workspaceAllowed: false, provided, stores);
     }
 
     private static ConfigRef? ParseManifest(
-        string text, string? store, string option, DiagnosticBag diagnostics, bool workspaceAllowed, Pipeline.Planning.PlanEnvironment provided)
+        string text, string? store, string option, DiagnosticBag diagnostics, bool workspaceAllowed, Pipeline.Planning.PlanEnvironment provided,
+        ReleaseStoreRegistry stores)
     {
         ConfigRefKind kind;
         if (text.StartsWith(ContentHash.Prefix, StringComparison.Ordinal))
@@ -165,7 +169,7 @@ internal sealed class ConfigRef
             return null;
         }
 
-        return new ConfigRef(kind, text, store, provided);
+        return CommonOptions.OpenStore(stores, store, diagnostics) is { } opened ? new ConfigRef(kind, text, opened, provided) : null;
     }
 
     public Pipeline.Planning.PlanEnvironment PlanEnvironment() => CommonOptions.ForRoot(_provided, Kind == ConfigRefKind.Workspace ? Text : null);
@@ -262,7 +266,7 @@ internal sealed class ConfigRef
             throw new InvalidOperationException("A workspace has no manifest.");
         }
 
-        var store = new FileSystemArtifactStore(Store);
+        var store = Store;
         if (Kind == ConfigRefKind.ManifestId)
         {
             var read = new DiagnosticBag();
@@ -272,7 +276,7 @@ internal sealed class ConfigRef
                 diagnostics.Add(d.Code == "MANIFEST_UNKNOWN"
                     ? d with
                     {
-                        Message = $"The store {store.RootDirectory} has no manifest '{Text}'.",
+                        Message = $"The store {store.Location} has no manifest '{Text}'.",
                         Hint = "check the id ('stratarec build' prints it) and that --store is the store the manifest was built into; or pass the manifest file",
                     }
                     : d);

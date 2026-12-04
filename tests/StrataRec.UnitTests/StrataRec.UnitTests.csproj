@@ -30,6 +30,7 @@
     <ProjectReference Include="..\..\src\StrataRec.Experiments\StrataRec.Experiments.csproj" />
     <ProjectReference Include="..\..\src\StrataRec.Hosting\StrataRec.Hosting.csproj" />
     <ProjectReference Include="..\..\src\StrataRec.Redis\StrataRec.Redis.csproj" />
+    <ProjectReference Include="..\..\src\StrataRec.S3\StrataRec.S3.csproj" />
     <ProjectReference Include="..\..\src\StrataRec.Llm\StrataRec.Llm.csproj" />
   </ItemGroup>
 
@@ -43,6 +44,7 @@
     <!-- The shared helpers the unit tests need; the other files of tests/Shared are for the sample-based tests. -->
     <Compile Include="..\Shared\DisposedTokens.cs" LinkBase="Shared" />
     <Compile Include="..\Shared\TestTemp.cs" LinkBase="Shared" />
+    <Compile Include="..\Shared\S3\*.cs" LinkBase="Shared\S3" />
   </ItemGroup>
 
 </Project>

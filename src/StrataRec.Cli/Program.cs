@@ -1,9 +1,11 @@
 using StrataRec.CommandLine;
 using StrataRec.Features.Cache;
+using StrataRec.Hosting.Manifests;
 using StrataRec.Llm;
 using StrataRec.Pipeline.Operators;
 using StrataRec.Pipeline.Planning;
 using StrataRec.Redis;
+using StrataRec.S3;
 
 namespace StrataRec.Cli;
 
@@ -14,15 +16,19 @@ namespace StrataRec.Cli;
 /// </summary>
 public static class Program
 {
-    public static Task<int> Main(string[] args) => StrataRecCommandLine.InvokeAsync(args, CreateEnvironment());
+    public static Task<int> Main(string[] args) => StrataRecCommandLine.InvokeAsync(args, CreateEnvironment(), releaseStores: CreateReleaseStores());
 
     /// <summary>
-    /// What the tool provides to plans: the built-in operators and binding types, <c>redis@1</c> for distributed caches and the
-    /// generative operators of StrataRec.Llm. <c>operators</c> and <c>schema</c> list exactly these.
+    /// What the tool provides to plans: the built-in operators and binding types, <c>redis@1</c> for distributed caches,
+    /// <c>s3_snapshot@1</c> for table snapshots in S3 and the generative operators of StrataRec.Llm. <c>operators</c> and
+    /// <c>schema</c> list exactly these.
     /// </summary>
     public static PlanEnvironment CreateEnvironment() => new()
     {
         Operators = OperatorRegistry.CreateDefault().AddLlm(),
-        Bindings = PlanEnvironment.DefaultBindings().AddRedis(),
+        Bindings = PlanEnvironment.DefaultBindings().AddRedis().AddS3(),
     };
+
+    /// <summary>What <c>--store</c> opens: a directory, or <c>s3://bucket/prefix</c> with the AWS SDK's default configuration.</summary>
+    public static ReleaseStoreRegistry CreateReleaseStores() => ReleaseStoreRegistry.CreateDefault().AddS3();
 }

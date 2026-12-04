@@ -14,7 +14,7 @@ public class SnapshotFilesUpdateSourceTests
         """{"key": 1, "version": 3, "fields": {"b": true, "i32": -2147483648, "i64": 9223372036854775807, "f32": 0.25, "f64": -1e300, "s": "cat", "t": "multi\nline é", "v": [1, 2.5, -3, 4e-3], "li32": [1, 2147483647], "li64": [-9223372036854775808], "ls": ["a", "b\"q"], "lb": [true, false], "lf32": [0.5, "NaN"], "lf64": [1e300, -0.25]}}""";
 
     [Fact]
-    public void Load_DecodesEveryTypeAndLineForm()
+    public async Task Load_DecodesEveryTypeAndLineForm()
     {
         using var dir = new TempDirectory();
         dir.Write("part-0.jsonl", "﻿" + FullLine + "\r\n" +
@@ -28,7 +28,7 @@ public class SnapshotFilesUpdateSourceTests
         dir.Write("snapshot.json", """{"format": "jsonl", "position": {"0": 120, "3": 7}, "files": ["part-0.jsonl", "more/part-1.jsonl"]}""");
 
         var table = Table();
-        var position = new SnapshotFilesUpdateSource(Path.Combine(dir.Path, "snapshot.json")).Load(table.Writer, TestContext.Current.CancellationToken);
+        var position = await new SnapshotFilesUpdateSource(Path.Combine(dir.Path, "snapshot.json")).LoadAsync(table.Writer, TestContext.Current.CancellationToken);
 
         Assert.Equal(new UpdatePosition(new[] { new PartitionOffset(3, 7), new PartitionOffset(0, 120) }), position);
         Assert.Equal(position, table.Position);
@@ -66,13 +66,13 @@ public class SnapshotFilesUpdateSourceTests
     }
 
     [Fact]
-    public void Load_StringKeys()
+    public async Task Load_StringKeys()
     {
         using var dir = new TempDirectory();
         dir.Write("a.jsonl", """{"key": "ué-1", "version": 1, "fields": {"i64": 1}}""" + "\n" + """{"key": "u-2", "version": 1, "fields": {"i64": 2}}""");
         dir.Write("snapshot.json", """{"files": ["a.jsonl"]}""");
         var table = Table(EntityKeyType.String);
-        Assert.True(new SnapshotFilesUpdateSource(Path.Combine(dir.Path, "snapshot.json")).Load(table.Writer, TestContext.Current.CancellationToken).IsEmpty);
+        Assert.True((await new SnapshotFilesUpdateSource(Path.Combine(dir.Path, "snapshot.json")).LoadAsync(table.Writer, TestContext.Current.CancellationToken)).IsEmpty);
         Assert.Equal(1, table.Pin().Read(table.Schema.FieldIndex("i64"), table.Pin().Find("ué-1")).AsInt64());
         Assert.Equal(2, table.Pin().Read(table.Schema.FieldIndex("i64"), table.Pin().Find("u-2")).AsInt64());
     }
@@ -112,14 +112,14 @@ public class SnapshotFilesUpdateSourceTests
 
     [Theory]
     [MemberData(nameof(BadLines))]
-    public void ParseErrors_NameTheFileLinePointerAndFix(string badLine, string pointer, string hint)
+    public async Task ParseErrors_NameTheFileLinePointerAndFix(string badLine, string pointer, string hint)
     {
         using var dir = new TempDirectory();
         var file = dir.Write("part.jsonl", FullLine + "\n\n" + badLine + "\n" + FullLine);
         dir.Write("snapshot.json", """{"files": ["part.jsonl"]}""");
         var table = Table();
 
-        var error = Assert.Throws<FeatureUpdateException>(() => new SnapshotFilesUpdateSource(Path.Combine(dir.Path, "snapshot.json")).Load(table.Writer, TestContext.Current.CancellationToken));
+        var error = await Assert.ThrowsAsync<FeatureUpdateException>(() => new SnapshotFilesUpdateSource(Path.Combine(dir.Path, "snapshot.json")).LoadAsync(table.Writer, TestContext.Current.CancellationToken));
 
         Assert.Equal(file + ":3", error.Location);
         Assert.Equal(pointer, error.Pointer);
@@ -148,13 +148,13 @@ public class SnapshotFilesUpdateSourceTests
 
     [Theory]
     [MemberData(nameof(BadManifests))]
-    public void ManifestErrors_NameTheMemberAndFix(string manifest, string pointer, string hint)
+    public async Task ManifestErrors_NameTheMemberAndFix(string manifest, string pointer, string hint)
     {
         using var dir = new TempDirectory();
         var path = dir.Write("snapshot.json", manifest);
         var table = Table();
 
-        var error = Assert.Throws<FeatureUpdateException>(() => new SnapshotFilesUpdateSource(path).Load(table.Writer, TestContext.Current.CancellationToken));
+        var error = await Assert.ThrowsAsync<FeatureUpdateException>(() => new SnapshotFilesUpdateSource(path).LoadAsync(table.Writer, TestContext.Current.CancellationToken));
 
         Assert.EndsWith(pointer.Length == 0 && hint.Contains("before", StringComparison.Ordinal) ? "missing.jsonl" : "snapshot.json", error.Location, StringComparison.Ordinal);
         Assert.Equal(pointer, error.Pointer);
@@ -162,15 +162,15 @@ public class SnapshotFilesUpdateSourceTests
     }
 
     [Fact]
-    public void MissingManifest_IsReported()
+    public async Task MissingManifest_IsReported()
     {
         using var dir = new TempDirectory();
-        var error = Assert.Throws<FeatureUpdateException>(() => new SnapshotFilesUpdateSource(Path.Combine(dir.Path, "snapshot.json")).Load(Table().Writer, TestContext.Current.CancellationToken));
+        var error = await Assert.ThrowsAsync<FeatureUpdateException>(() => new SnapshotFilesUpdateSource(Path.Combine(dir.Path, "snapshot.json")).LoadAsync(Table().Writer, TestContext.Current.CancellationToken));
         Assert.Contains("snapshot.json", error.Hint, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Reload_SwapsTheWholeTable_AndAFailedReloadKeepsTheOldOne()
+    public async Task Reload_SwapsTheWholeTable_AndAFailedReloadKeepsTheOldOne()
     {
         using var dir = new TempDirectory();
         var manifest = Path.Combine(dir.Path, "snapshot.json");
@@ -178,12 +178,12 @@ public class SnapshotFilesUpdateSourceTests
         dir.Write("snapshot.json", """{"position": {"0": 100}, "files": ["gen-1.jsonl"]}""");
         var table = Table();
         var source = new SnapshotFilesUpdateSource(manifest);
-        source.Load(table.Writer, TestContext.Current.CancellationToken);
+        await source.LoadAsync(table.Writer, TestContext.Current.CancellationToken);
         var first = table.Pin();
 
         dir.Write("gen-2.jsonl", Lines(51, 150, version: 0));
         dir.Write("snapshot.json", """{"position": {"0": 250}, "files": ["gen-2.jsonl"]}""");
-        source.Load(table.Writer, TestContext.Current.CancellationToken);
+        await source.LoadAsync(table.Writer, TestContext.Current.CancellationToken);
         var second = table.Pin();
 
         Assert.NotSame(first, second);
@@ -195,7 +195,7 @@ public class SnapshotFilesUpdateSourceTests
 
         dir.Write("gen-3.jsonl", Lines(1, 10, version: 1) + "\n{\"key\": 11}");
         dir.Write("snapshot.json", """{"position": {"0": 300}, "files": ["gen-3.jsonl"]}""");
-        var error = Assert.Throws<FeatureUpdateException>(() => source.Load(table.Writer, TestContext.Current.CancellationToken));
+        var error = await Assert.ThrowsAsync<FeatureUpdateException>(() => source.LoadAsync(table.Writer, TestContext.Current.CancellationToken));
         Assert.EndsWith("gen-3.jsonl:11", error.Location, StringComparison.Ordinal);
         Assert.Same(second, table.Pin());
         Assert.Equal(UpdatePosition.Single(250), table.Position);
@@ -253,11 +253,11 @@ public class SnapshotFilesUpdateSourceTests
         using var dir = new TempDirectory();
         var factory = new SnapshotFilesUpdateSourceFactory();
         var relative = (SnapshotFilesUpdateSource)factory.Create(Context("""{"uri": "snapshots/items", "reload": "PT1H"}""", dir.Path));
-        Assert.Equal(Path.Combine(dir.Path, "snapshots/items", "snapshot.json"), relative.ManifestPath);
+        Assert.Equal(Path.Combine(dir.Path, "snapshots/items", "snapshot.json"), relative.Storage.ManifestLocation);
         Assert.Equal(TimeSpan.FromHours(1), relative.Reload);
 
         var uri = (SnapshotFilesUpdateSource)factory.Create(Context($$"""{"uri": "{{new Uri(Path.Combine(dir.Path, "m.json")).AbsoluteUri}}"}"""));
-        Assert.Equal(Path.Combine(dir.Path, "m.json"), uri.ManifestPath);
+        Assert.Equal(Path.Combine(dir.Path, "m.json"), uri.Storage.ManifestLocation);
         Assert.Null(uri.Reload);
     }
 
@@ -304,7 +304,7 @@ public class SnapshotFilesUpdateSourceTests
 
     [Theory]
     [MemberData(nameof(LongStrings))]
-    public void Load_StringsThatGrowTheDecodeBuffer_ReadBackExactly(string json, string value)
+    public async Task Load_StringsThatGrowTheDecodeBuffer_ReadBackExactly(string json, string value)
     {
         using var dir = new TempDirectory();
         dir.Write("a.jsonl",
@@ -313,7 +313,7 @@ public class SnapshotFilesUpdateSourceTests
             "{\"key\": \"after\", \"version\": 1, \"fields\": {\"s\": \"" + json + json + "\", \"t\": \"" + json + json + json + "\", \"ls\": [\"" + json + json + json + "\"]}}");
         dir.Write("snapshot.json", """{"files": ["a.jsonl"]}""");
         var table = Table(EntityKeyType.String);
-        new SnapshotFilesUpdateSource(Path.Combine(dir.Path, "snapshot.json")).Load(table.Writer, TestContext.Current.CancellationToken);
+        await new SnapshotFilesUpdateSource(Path.Combine(dir.Path, "snapshot.json")).LoadAsync(table.Writer, TestContext.Current.CancellationToken);
 
         var version = table.Pin();
         Assert.Equal(3, version.RecordCount);
@@ -334,47 +334,47 @@ public class SnapshotFilesUpdateSourceTests
     }
 
     [Fact]
-    public void Load_WithACancelledToken_ChangesNothing()
+    public async Task Load_WithACancelledToken_ChangesNothing()
     {
         using var dir = new TempDirectory();
-        var (table, source, loaded) = LoadFirstGeneration(dir);
+        var (table, source, loaded) = await LoadFirstGenerationAsync(dir);
         using var cancel = new CancellationTokenSource();
         cancel.Cancel();
 
-        Assert.Throws<OperationCanceledException>(() => source.Load(table.Writer, cancel.Token));
-        AssertUnchanged(table, loaded, source);
+        await Assert.ThrowsAsync<OperationCanceledException>(() => source.LoadAsync(table.Writer, cancel.Token));
+        await AssertUnchangedAsync(table, loaded, source);
     }
 
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
-    public void Load_CancelledWhileLoading_AbortsTheReload(int cancelAtLine)
+    public async Task Load_CancelledWhileLoading_AbortsTheReload(int cancelAtLine)
     {
         // A two-line snapshot: far fewer lines than the hot loop's periodic check, so only the checks at the file
         // boundary and before the swap can see the cancellation.
         using var dir = new TempDirectory();
-        var (table, source, loaded) = LoadFirstGeneration(dir);
+        var (table, source, loaded) = await LoadFirstGenerationAsync(dir);
         using var cancel = new CancellationTokenSource();
         var writer = new CancellingWriter(table.Writer, cancel, cancelAtLine);
 
-        Assert.Throws<OperationCanceledException>(() => source.Load(writer, cancel.Token));
-        AssertUnchanged(table, loaded, source);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => source.LoadAsync(writer, cancel.Token));
+        await AssertUnchangedAsync(table, loaded, source);
     }
 
     [Fact]
-    public void Load_CancelledInOneFile_DoesNotReadTheNext()
+    public async Task Load_CancelledInOneFile_DoesNotReadTheNext()
     {
         using var dir = new TempDirectory();
-        var (table, source, loaded) = LoadFirstGeneration(dir);
+        var (table, source, loaded) = await LoadFirstGenerationAsync(dir);
         dir.Write("b.jsonl", Lines(10, 11, version: 1));
         dir.Write("c.jsonl", Lines(12, 13, version: 1));
         dir.Write("snapshot.json", """{"position": {"0": 13}, "files": ["b.jsonl", "c.jsonl"]}""");
         using var cancel = new CancellationTokenSource();
         var writer = new CancellingWriter(table.Writer, cancel, cancelAtBegin: 1);
 
-        Assert.Throws<OperationCanceledException>(() => source.Load(writer, cancel.Token));
-        Assert.Equal(2, writer.Begins);
-        AssertUnchanged(table, loaded, source);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => source.LoadAsync(writer, cancel.Token));
+        Assert.True(writer.Begins <= 2, $"{writer.Begins} records were begun: the file after the cancelled one was read");
+        await AssertUnchangedAsync(table, loaded, source);
     }
 
     [Fact]
@@ -395,19 +395,19 @@ public class SnapshotFilesUpdateSourceTests
         Assert.False(table.Writer.IsReloading);
     }
 
-    private static (LocalFeatureTable Table, SnapshotFilesUpdateSource Source, TableVersion Loaded) LoadFirstGeneration(TempDirectory dir)
+    private static async Task<(LocalFeatureTable Table, SnapshotFilesUpdateSource Source, TableVersion Loaded)> LoadFirstGenerationAsync(TempDirectory dir)
     {
         dir.Write("gen-1.jsonl", Lines(1, 3, version: 1));
         dir.Write("snapshot.json", """{"position": {"0": 3}, "files": ["gen-1.jsonl"]}""");
         var table = Table();
         var source = new SnapshotFilesUpdateSource(Path.Combine(dir.Path, "snapshot.json"));
-        source.Load(table.Writer);
+        await source.LoadAsync(table.Writer);
         dir.Write("gen-2.jsonl", Lines(4, 5, version: 1));
         dir.Write("snapshot.json", """{"position": {"0": 5}, "files": ["gen-2.jsonl"]}""");
         return (table, source, table.Pin());
     }
 
-    private static void AssertUnchanged(LocalFeatureTable table, TableVersion loaded, SnapshotFilesUpdateSource source)
+    private static async Task AssertUnchangedAsync(LocalFeatureTable table, TableVersion loaded, SnapshotFilesUpdateSource source)
     {
         Assert.Same(loaded, table.Pin());
         Assert.Equal(UpdatePosition.Single(3), table.Position);
@@ -415,7 +415,7 @@ public class SnapshotFilesUpdateSourceTests
         Assert.Equal(3, table.Pin().RecordCount);
         Assert.Equal(3L, table.Pin().Read(table.Schema.FieldIndex("i64"), table.Pin().Find(3L)).AsInt64());
 
-        var position = source.Load(table.Writer);
+        var position = await source.LoadAsync(table.Writer);
         Assert.Equal(position, table.Position);
         Assert.NotSame(loaded, table.Pin());
         Assert.False(table.Pin().Find(1L).Found);

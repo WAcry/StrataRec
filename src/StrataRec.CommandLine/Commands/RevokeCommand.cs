@@ -1,6 +1,5 @@
 using System.CommandLine;
 using StrataRec.Artifacts.Model;
-using StrataRec.Artifacts.Storage;
 using StrataRec.Hosting.Manifests;
 using StrataRec.Pipeline.Planning;
 
@@ -8,7 +7,7 @@ namespace StrataRec.CommandLine.Commands;
 
 internal static class RevokeCommand
 {
-    public static Command Create(PlanEnvironment provided)
+    public static Command Create(PlanEnvironment provided, ReleaseStoreRegistry stores)
     {
         _ = provided;
         var experiments = new Argument<string[]>("experiments")
@@ -18,7 +17,7 @@ internal static class RevokeCommand
         };
         var store = new Option<string>("--store", "-s")
         {
-            Description = "Artifact store directory, with the pointers/<environment>/<pipeline>.json nodes read ('stratarec publish' writes them).",
+            Description = "Release store, a directory or a URI such as s3://bucket/prefix, with the pointers nodes read ('stratarec publish' writes them).",
             Required = true,
         };
         var pipeline = new Option<string>("--pipeline", "-p") { Description = "The pipeline whose release to change.", Required = true };
@@ -31,43 +30,40 @@ internal static class RevokeCommand
             experiments, store, pipeline, environment, format,
         };
         command.SetAction((parse, cancellationToken) => RunAsync(parse.GetValue(experiments)!, parse.GetValue(store)!, parse.GetValue(pipeline)!,
-            parse.GetValue(environment)!, parse.GetValue(format)!, parse.InvocationConfiguration.Output, cancellationToken, parse.InvocationConfiguration.Error));
+            parse.GetValue(environment)!, parse.GetValue(format)!, parse.InvocationConfiguration.Output, cancellationToken, parse.InvocationConfiguration.Error, stores));
         return command;
     }
 
     internal static async Task<int> RunAsync(
         string[] experiments, string storeRoot, string pipelineId, string environment, string format, TextWriter output, CancellationToken cancellationToken,
-        TextWriter? errors = null)
+        TextWriter? errors = null, ReleaseStoreRegistry? stores = null)
     {
         errors ??= Console.Error;
         var diagnostics = new DiagnosticBag();
-        var pointers = new FileSystemManifestSource(storeRoot);
-        string path;
-        try
+        if (CommonOptions.OpenStore(stores ?? ReleaseStoreRegistry.CreateDefault(), storeRoot, diagnostics) is not { } store)
         {
-            path = pointers.GetPointerPath(pipelineId, environment);
-        }
-        catch (ArgumentException ex)
-        {
-            diagnostics.Error("POINTER_NAME_INVALID", ex.ParamName == "environment" ? "--env" : "--pipeline", string.Empty, ex.Message,
-                FileSystemManifestSource.NameHint);
             Output.Diagnostics(diagnostics.Items, format, errors);
             return 2;
         }
 
-        if (!File.Exists(path))
+        string path;
+        try
         {
-            NothingPublished(path, pipelineId, environment, diagnostics);
+            path = store.PointerLocation(pipelineId, environment);
+        }
+        catch (ArgumentException ex)
+        {
+            diagnostics.Error("POINTER_NAME_INVALID", ex.ParamName == "environment" ? "--env" : "--pipeline", string.Empty, ex.Message,
+                ReleaseStoreLayout.NameHint);
             Output.Diagnostics(diagnostics.Items, format, errors);
-            return 1;
+            return 2;
         }
 
         Outcome? outcome;
         int code;
         try
         {
-            (outcome, code) = await RevokeAsync(experiments, pointers, path, new FileSystemArtifactStore(storeRoot), pipelineId, environment, diagnostics,
-                cancellationToken).ConfigureAwait(false);
+            (outcome, code) = await RevokeAsync(experiments, store, path, pipelineId, environment, diagnostics, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -138,19 +134,12 @@ internal static class RevokeCommand
     }
 
     /// <summary>
-    /// Reads what the pointer publishes and moves the pointer to its revocation, under the pointer's lock.
+    /// Reads what the pointer publishes and moves the pointer to its revocation, if the pointer has not changed since.
     /// </summary>
     private static async Task<(Outcome? Outcome, int Code)> RevokeAsync(
-        string[] experiments, FileSystemManifestSource pointers, string path, IArtifactStore store, string pipelineId, string environment,
-        DiagnosticBag diagnostics, CancellationToken cancellationToken)
+        string[] experiments, IReleaseStore store, string path, string pipelineId, string environment, DiagnosticBag diagnostics, CancellationToken cancellationToken)
     {
-        using var turn = PublishCommand.TakeTurn(path, path, diagnostics);
-        if (turn is null)
-        {
-            return (null, 1);
-        }
-
-        var (read, pointed) = await PublishedRelease.ReadAsync(pointers, path, store, pipelineId, environment, "what is published", null, diagnostics,
+        var (read, pointer, pointed) = await PublishedRelease.ReadAsync(store, pipelineId, environment, "what is published", null, diagnostics,
             cancellationToken).ConfigureAwait(false);
         if (!read)
         {
@@ -210,7 +199,12 @@ internal static class RevokeCommand
         }
 
         var id = await store.PutAsync(ArtifactSerializer.ToNode(revocationManifest), cancellationToken).ConfigureAwait(false);
-        await pointers.WritePointerAsync(pipelineId, environment, id, cancellationToken).ConfigureAwait(false);
+        if (!await store.TryWritePointerAsync(pipelineId, environment, id, pointer, cancellationToken).ConfigureAwait(false))
+        {
+            PublishedRelease.Conflict(path, path, "revoke", diagnostics);
+            return (null, 1);
+        }
+
         return (new Outcome(id, revocationManifest.Seq, previous, removing, already), 0);
     }
 

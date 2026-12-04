@@ -1,6 +1,5 @@
 using System.CommandLine;
 using StrataRec.Artifacts.Model;
-using StrataRec.Artifacts.Storage;
 using StrataRec.Hosting.Manifests;
 using StrataRec.Pipeline.Planning;
 
@@ -8,12 +7,12 @@ namespace StrataRec.CommandLine.Commands;
 
 internal static class StatusCommand
 {
-    public static Command Create(PlanEnvironment provided)
+    public static Command Create(PlanEnvironment provided, ReleaseStoreRegistry stores)
     {
         _ = provided;
         var store = new Option<string>("--store", "-s")
         {
-            Description = "Artifact store directory, with the pointers/<environment>/<pipeline>.json nodes read ('stratarec publish' writes them).",
+            Description = "Release store, a directory or a URI such as s3://bucket/prefix, with the pointers nodes read ('stratarec publish' writes them).",
             Required = true,
         };
         var pipeline = new Option<string?>("--pipeline", "-p") { Description = "Only this pipeline." };
@@ -25,39 +24,55 @@ internal static class StatusCommand
             store, pipeline, environment, format,
         };
         command.SetAction((parse, cancellationToken) => RunAsync(parse.GetValue(store)!, parse.GetValue(pipeline), parse.GetValue(environment),
-            parse.GetValue(format)!, parse.InvocationConfiguration.Output, cancellationToken, parse.InvocationConfiguration.Error));
+            parse.GetValue(format)!, parse.InvocationConfiguration.Output, cancellationToken, parse.InvocationConfiguration.Error, stores));
         return command;
     }
 
     internal static async Task<int> RunAsync(
-        string storeRoot, string? pipelineId, string? environment, string format, TextWriter output, CancellationToken cancellationToken, TextWriter? errors = null)
+        string storeRoot, string? pipelineId, string? environment, string format, TextWriter output, CancellationToken cancellationToken, TextWriter? errors = null,
+        ReleaseStoreRegistry? stores = null)
     {
         errors ??= Console.Error;
         var diagnostics = new DiagnosticBag();
-        if (!Directory.Exists(storeRoot))
+        if (CommonOptions.OpenStore(stores ?? ReleaseStoreRegistry.CreateDefault(), storeRoot, diagnostics) is not { } store)
         {
-            diagnostics.Error("STORE_NOT_FOUND", "--store", string.Empty, $"There is no directory '{Path.GetFullPath(storeRoot)}'.",
-                "pass the directory 'stratarec build --store' and 'stratarec publish --store' write");
             Output.Diagnostics(diagnostics.Items, format, errors);
             return 2;
         }
 
-        var pointers = new FileSystemManifestSource(storeRoot);
         try
         {
-            pointers.GetPointerPath(pipelineId ?? "pipeline", environment ?? "environment");
+            store.PointerLocation(pipelineId ?? "pipeline", environment ?? "environment");
         }
         catch (ArgumentException ex)
         {
             diagnostics.Error("POINTER_NAME_INVALID", ex.ParamName == "environment" ? "--env" : "--pipeline", string.Empty, ex.Message,
-                FileSystemManifestSource.NameHint);
+                ReleaseStoreLayout.NameHint);
             Output.Diagnostics(diagnostics.Items, format, errors);
             return 2;
         }
 
-        var store = new FileSystemArtifactStore(storeRoot);
+        IReadOnlyList<PointerFile> listed;
+        try
+        {
+            listed = await store.ListPointersAsync(environment, cancellationToken).ConfigureAwait(false);
+        }
+        catch (DirectoryNotFoundException ex)
+        {
+            diagnostics.Error("STORE_NOT_FOUND", "--store", string.Empty, ex.Message,
+                "pass the store 'stratarec build --store' and 'stratarec publish --store' write");
+            Output.Diagnostics(diagnostics.Items, format, errors);
+            return 2;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            diagnostics.Error("STORE_UNREADABLE", "--store", string.Empty, ex.Message, "check that this process may list the store");
+            Output.Diagnostics(diagnostics.Items, format, errors);
+            return 1;
+        }
+
         var releases = new List<Release>();
-        foreach (var file in pointers.ListPointers(environment))
+        foreach (var file in listed)
         {
             if (pipelineId is not null && file.PipelineId.Length > 0 && file.PipelineId != pipelineId)
             {
@@ -66,12 +81,12 @@ internal static class StatusCommand
 
             if (file.Error is { } error)
             {
-                diagnostics.Error("POINTER_UNREADABLE", file.Path, string.Empty, error, "fix or remove it: nodes cannot read what it publishes");
+                diagnostics.Error("POINTER_UNREADABLE", file.Location, string.Empty, error, "fix or remove it: nodes cannot read what it publishes");
                 continue;
             }
 
-            var (pipeline, env, path) = (file.PipelineId, file.Environment, file.Path);
-            var (read, pointed) = await PublishedRelease.ReadAsync(pointers, path, store, pipeline, env, "what it publishes", null, diagnostics, cancellationToken)
+            var (pipeline, env, path) = (file.PipelineId, file.Environment, file.Location);
+            var (read, _, pointed) = await PublishedRelease.ReadAsync(store, pipeline, env, "what it publishes", null, diagnostics, cancellationToken)
                 .ConfigureAwait(false);
             if (read && pointed is { } published)
             {
@@ -91,8 +106,8 @@ internal static class StatusCommand
         else if (releases.Count == 0 && !diagnostics.HasErrors)
         {
             output.WriteLine(pipelineId is null && environment is null
-                ? $"nothing is published in {pointers.Root}"
-                : $"nothing is published in {pointers.Root} for {Filter(pipelineId, environment)}");
+                ? $"nothing is published in {store.Location}"
+                : $"nothing is published in {store.Location} for {Filter(pipelineId, environment)}");
         }
         else
         {

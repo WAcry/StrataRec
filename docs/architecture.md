@@ -27,7 +27,8 @@
 | `StrataRec.CommandLine` | `stratarec` 的各个命令，做成库，宿主用自己的组件调用 | Hosting |
 | `StrataRec.Redis` | `redis@1`：缓存的分布式层 | Features |
 | `StrataRec.Llm` | 大模型类算子和提示词模板 | Pipeline |
-| `StrataRec.Cli` | 可执行文件：内置组件加两个扩展包 | CommandLine、Redis、Llm |
+| `StrataRec.S3` | 发布存储和本地表快照放在 S3 | Hosting |
+| `StrataRec.Cli` | 可执行文件：内置组件加三个扩展包 | CommandLine、Redis、Llm、S3 |
 
 ## 扩展点
 
@@ -44,6 +45,8 @@
 | `ILogSink` | 日志的去处 |
 | `ISecretResolver` | 绑定里 `secret://` 的解析 |
 | `IManifestSource`、`IArtifactStore` | 发布：当前的 manifest 和它指向的产物从哪里读 |
+| `IReleaseStore` | 命令行的 `--store`：能读能写的发布存储，`ReleaseStoreRegistry` 按 URI 的 scheme 打开 |
+| `ISnapshotStorage` | 本地表快照的文件放在别处（`s3_snapshot@1`） |
 | `IReleaseStatusReporter` | 每个节点加载了哪次发布，报给谁 |
 | `IExplainableOperator` | 自定义算子怎么解释它对一行做了什么（`--explain`） |
 

@@ -1,6 +1,7 @@
 using System.CommandLine;
 using System.CommandLine.Invocation;
 using StrataRec.CommandLine.Commands;
+using StrataRec.Hosting.Manifests;
 using StrataRec.Pipeline.Planning;
 
 namespace StrataRec.CommandLine;
@@ -39,8 +40,11 @@ public static class StrataRecCommandLine
     /// <param name="output">Where results go; standard output by default.</param>
     /// <param name="error">Where diagnostics, usage errors and progress go; standard error by default.</param>
     /// <param name="cancellationToken">Cancels the command (as Ctrl-C does).</param>
+    /// <param name="releaseStores">Opens the release stores <c>--store</c> names: local directories, and the URI schemes
+    /// the binary added (<c>s3://</c> with StrataRec.S3); <see cref="ReleaseStoreRegistry.CreateDefault"/> when null.</param>
     public static Task<int> InvokeAsync(
-        IReadOnlyList<string> args, PlanEnvironment environment, TextWriter? output = null, TextWriter? error = null, CancellationToken cancellationToken = default)
+        IReadOnlyList<string> args, PlanEnvironment environment, TextWriter? output = null, TextWriter? error = null, CancellationToken cancellationToken = default,
+        ReleaseStoreRegistry? releaseStores = null)
     {
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(environment);
@@ -55,7 +59,7 @@ public static class StrataRecCommandLine
             configuration.Error = error;
         }
 
-        return Invoke(CreateRootCommand(environment).Parse(args), configuration, cancellationToken);
+        return Invoke(CreateRootCommand(environment, releaseStores).Parse(args), configuration, cancellationToken);
     }
 
     private static async Task<int> Invoke(ParseResult parse, InvocationConfiguration configuration, CancellationToken cancellationToken)
@@ -88,21 +92,23 @@ public static class StrataRecCommandLine
     /// <see cref="InvocationConfiguration.Error"/>.
     /// </summary>
     /// <param name="environment">As for <see cref="InvokeAsync"/>.</param>
-    public static RootCommand CreateRootCommand(PlanEnvironment environment)
+    /// <param name="releaseStores">As for <see cref="InvokeAsync"/>.</param>
+    public static RootCommand CreateRootCommand(PlanEnvironment environment, ReleaseStoreRegistry? releaseStores = null)
     {
         ArgumentNullException.ThrowIfNull(environment);
+        var stores = releaseStores ?? ReleaseStoreRegistry.CreateDefault();
         var root = new RootCommand("StrataRec: columnar recommendation pipelines with multi-layer experiments.");
         root.Add(InitCommand.Create(environment));
         root.Add(ValidateCommand.Create(environment));
-        root.Add(BuildCommand.Create(environment));
-        root.Add(PublishCommand.Create(environment));
-        root.Add(RevokeCommand.Create(environment));
-        root.Add(StatusCommand.Create(environment));
-        root.Add(ExplainPlanCommand.Create(environment));
-        root.Add(RunCommand.Create(environment));
-        root.Add(ReplayCommand.Create(environment));
-        root.Add(CompareCommand.Create(environment));
-        root.Add(DiffCommand.Create(environment));
+        root.Add(BuildCommand.Create(environment, stores));
+        root.Add(PublishCommand.Create(environment, stores));
+        root.Add(RevokeCommand.Create(environment, stores));
+        root.Add(StatusCommand.Create(environment, stores));
+        root.Add(ExplainPlanCommand.Create(environment, stores));
+        root.Add(RunCommand.Create(environment, stores));
+        root.Add(ReplayCommand.Create(environment, stores));
+        root.Add(CompareCommand.Create(environment, stores));
+        root.Add(DiffCommand.Create(environment, stores));
         root.Add(SchemaCommand.Create(environment));
         root.Add(OperatorsCommand.Create(environment));
         return root;

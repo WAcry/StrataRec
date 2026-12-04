@@ -39,12 +39,13 @@ builder.Services.AddStrataRec(options =>
     }
 });
 
-// Where a node serving releases reads the pointers and the artifacts; a production node names its object store here, or
-// implements IManifestSource and IArtifactStore over it.
+// Where a node serving releases reads the pointers and the artifacts: the store 'stratarec publish' writes. A production
+// node names its object store here (StrataRec.S3's S3ReleaseStore), or implements IManifestSource and IArtifactStore.
 if (settings.Store is { } store)
 {
-    builder.Services.AddSingleton<IManifestSource>(new FileSystemManifestSource(store));
-    builder.Services.AddSingleton<IArtifactStore>(new FileSystemArtifactStore(store));
+    var releases = new FileSystemReleaseStore(store);
+    builder.Services.AddSingleton<IManifestSource>(releases);
+    builder.Services.AddSingleton<IArtifactStore>(releases);
 }
 
 var app = builder.Build();

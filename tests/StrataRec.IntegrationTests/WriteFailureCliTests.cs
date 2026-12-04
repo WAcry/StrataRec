@@ -56,7 +56,7 @@ public sealed class WriteFailureCliTests
             SetWritable(store, true);
         }
 
-        Assert.Equal(first, await new FileSystemManifestSource(store).GetManifestIdAsync("home_feed", "local", CancellationToken.None));
+        Assert.Equal(first, await new FileSystemReleaseStore(store).GetManifestIdAsync("home_feed", "local", CancellationToken.None));
     }
 
     [Fact]

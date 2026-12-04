@@ -6,6 +6,7 @@ using StrataRec.Artifacts.Json;
 using StrataRec.Artifacts.Model;
 using StrataRec.Core.Values;
 using StrataRec.Experiments.Compilation;
+using StrataRec.Hosting.Manifests;
 using StrataRec.Hosting.Plans;
 using StrataRec.Pipeline.Planning;
 
@@ -13,7 +14,7 @@ namespace StrataRec.CommandLine.Commands;
 
 internal static class ExplainPlanCommand
 {
-    public static Command Create(PlanEnvironment provided)
+    public static Command Create(PlanEnvironment provided, ReleaseStoreRegistry stores)
     {
         var config = CommonOptions.ConfigOrManifest();
         var manifest = CommonOptions.Manifest();
@@ -36,17 +37,18 @@ internal static class ExplainPlanCommand
         };
         command.SetAction((parse, cancellationToken) => RunAsync(provided, parse.GetValue(config), parse.GetValue(environment)!, parse.GetValue(pipeline),
             parse.GetValue(format)!, parse.GetValue(arms) ?? Array.Empty<string>(), parse.InvocationConfiguration.Output, cancellationToken, parse.GetValue(manifest),
-            parse.GetValue(store), parse.InvocationConfiguration.Error));
+            parse.GetValue(store), parse.InvocationConfiguration.Error, stores));
         return command;
     }
 
     internal static async Task<int> RunAsync(
         PlanEnvironment provided, string? config, string environment, string? pipeline, string format, string[] armArgs, TextWriter output,
-        CancellationToken cancellationToken, string? manifest = null, string? store = null, TextWriter? errors = null)
+        CancellationToken cancellationToken, string? manifest = null, string? store = null, TextWriter? errors = null,
+        ReleaseStoreRegistry? stores = null)
     {
         errors ??= Console.Error;
         var diagnostics = new DiagnosticBag();
-        var (reference, ok) = ConfigRef.Select(config, manifest, store, "config", diagnostics, provided);
+        var (reference, ok) = ConfigRef.Select(config, manifest, store, "config", diagnostics, provided, stores ?? ReleaseStoreRegistry.CreateDefault());
         if (!ok)
         {
             Output.Diagnostics(diagnostics.Items, format, errors);

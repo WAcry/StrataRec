@@ -65,7 +65,7 @@ curl -s -X POST localhost:5000/recommend/trending_feed -H 'content-type: applica
 dotnet run --project samples/StrataRec.Samples.Host -- stratarec validate -c config   # 宿主自己的二进制带着自定义组件跑全部 stratarec 命令（-c 相对项目目录）
 ```
 
-生产环境的节点服务 manifest 而不是工作区：CI 用 `stratarec build --store` 写产物和 manifest、`stratarec publish` 改指针，出了问题用 `stratarec revoke` 立即发布去掉一个实验的 manifest（节点在下一次轮询时换上），`stratarec status -s <store>` 看 store 现在发布的是什么；宿主在 `AddStrataRec` 里设置 `Releases`、列出 `Pipelines`，并注册 `IManifestSource` 和 `IArtifactStore`（本地目录各有现成的实现，其他存储实现这两个接口）。
+生产环境的节点服务 manifest 而不是工作区：CI 用 `stratarec build --store` 写产物和 manifest、`stratarec publish` 改指针，出了问题用 `stratarec revoke` 立即发布去掉一个实验的 manifest（节点在下一次轮询时换上），`stratarec status -s <store>` 看 store 现在发布的是什么；宿主在 `AddStrataRec` 里设置 `Releases`、列出 `Pipelines`，并注册 `IManifestSource` 和 `IArtifactStore`（本地目录和 S3 有现成的实现，其他存储实现这两个接口）。
 
 ## 示例工作区
 
