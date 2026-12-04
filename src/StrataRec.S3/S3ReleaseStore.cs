@@ -16,7 +16,7 @@ namespace StrataRec.S3;
 /// <remarks>
 /// <para>A pointer is replaced by a conditional write: <c>If-Match</c> the version read, or <c>If-None-Match: *</c> when
 /// there was none. So of two publishes, on any machines, that read the same pointer, one replaces it and the other is told
-/// it changed. The store must honour conditional writes, as S3 (since 2024), MinIO and R2 do.</para>
+/// it changed. The store must honour conditional writes, as S3, MinIO and R2 do.</para>
 /// <para>A failure is an <see cref="IOException"/> naming the object; a denied request an
 /// <see cref="UnauthorizedAccessException"/>, a bucket that does not exist a <see cref="DirectoryNotFoundException"/>.</para>
 /// </remarks>
@@ -148,7 +148,7 @@ public sealed class S3ReleaseStore : IReleaseStore
     public async ValueTask<IReadOnlyList<PointerFile>> ListPointersAsync(string? environment, CancellationToken cancellationToken)
     {
         var under = _root.Key + "pointers/";
-        var prefix = environment is null ? under : _root.Key + ReleaseStoreLayout.PointerKey("pipeline", environment)[..^"pipeline.json".Length];
+        var prefix = environment is null ? under : _root.Key + ReleaseStoreLayout.EnvironmentKey(environment) + "/";
         var pointers = new List<PointerFile>();
         var request = new ListObjectsV2Request { BucketName = _root.Bucket, Prefix = prefix, Encoding = EncodingType.Url };
         do

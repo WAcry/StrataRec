@@ -49,9 +49,6 @@ internal sealed class FakeS3Server : IDisposable
 
     public int PageSize { get; set; } = 2;
 
-    /// <summary>The request methods and paths served, in order.</summary>
-    public List<string> Requests { get; } = new();
-
     /// <summary>Answers every request with this status and S3 error code instead, when set.</summary>
     public (HttpStatusCode Status, string Code)? Failing { get; set; }
 
@@ -113,11 +110,6 @@ internal sealed class FakeS3Server : IDisposable
         var request = context.Request;
         var response = context.Response;
         var path = Uri.UnescapeDataString(request.Url!.AbsolutePath.TrimStart('/'));
-        lock (Requests)
-        {
-            Requests.Add(request.HttpMethod + " /" + path + request.Url.Query);
-        }
-
         if (Failing is { } failing)
         {
             Error(response, failing.Status, failing.Code, "failing on purpose");

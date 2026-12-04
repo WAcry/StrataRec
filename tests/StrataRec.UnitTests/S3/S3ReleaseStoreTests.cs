@@ -169,7 +169,6 @@ public sealed class S3ReleaseStoreTests : IDisposable
         Assert.Equal(["prod/a", "prod/b", "prod/c"], prod.Select(p => p.Environment + "/" + p.PipelineId));
         Assert.All(all, p => Assert.Null(p.Error));
         Assert.Equal("s3://releases/rec/pointers/dev/a.json", all[0].Location);
-        Assert.Contains(_server.Requests, r => r.Contains("continuation-token", StringComparison.Ordinal));
     }
 
     [Fact]

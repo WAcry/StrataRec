@@ -107,7 +107,7 @@ public sealed class FileSystemReleaseStore : IReleaseStore
         var environments = new List<string>();
         if (environment is not null)
         {
-            environments.Add(Path.GetDirectoryName(PointerLocation("pipeline", environment))!);
+            environments.Add(Path.Combine(Root, ReleaseStoreLayout.EnvironmentKey(environment).Replace('/', Path.DirectorySeparatorChar)));
         }
         else
         {

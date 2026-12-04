@@ -44,7 +44,11 @@ public static class ReleaseStoreLayout
     /// <exception cref="ArgumentException">A name is empty, starts with '.', or holds a path separator or a character a
     /// file name cannot have; <see cref="ArgumentException.ParamName"/> says which.</exception>
     public static string PointerKey(string pipelineId, string environment) =>
-        "pointers/" + Segment(environment, nameof(environment)) + "/" + Segment(pipelineId, nameof(pipelineId)) + ".json";
+        EnvironmentKey(environment) + "/" + Segment(pipelineId, nameof(pipelineId)) + ".json";
+
+    /// <summary>The key under the root that an environment's pointers are in: <c>pointers/&lt;environment&gt;</c>.</summary>
+    /// <exception cref="ArgumentException">The name cannot name pointers (<see cref="PointerKey"/>).</exception>
+    public static string EnvironmentKey(string environment) => "pointers/" + Segment(environment, nameof(environment));
 
     /// <summary>
     /// What a listing found at <paramref name="environment"/>/<paramref name="fileName"/> under <c>pointers/</c>: null

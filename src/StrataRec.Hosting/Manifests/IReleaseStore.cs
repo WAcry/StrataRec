@@ -31,8 +31,9 @@ public interface IReleaseStore : IArtifactStore, IManifestSource
     /// <summary>
     /// Points the pipeline in the environment at <paramref name="manifestId"/> if the pointer is still as
     /// <paramref name="expected"/> was read, replacing it whole; returns false and changes nothing when it has changed
-    /// since, or another writer is changing it. Checks nothing about the manifest: <c>stratarec publish</c> does, before it
-    /// calls this.
+    /// since, or another writer is changing it. A store whose write is refused may read the pointer back and return true
+    /// when it names <paramref name="manifestId"/> already: an earlier attempt of the same write, whose answer was lost,
+    /// got there. Checks nothing about the manifest: <c>stratarec publish</c> does, before it calls this.
     /// </summary>
     /// <exception cref="ArgumentException"><paramref name="manifestId"/> is not a content id, or a name cannot name a pointer.</exception>
     ValueTask<bool> TryWritePointerAsync(string pipelineId, string environment, string manifestId, PointerState expected, CancellationToken cancellationToken);

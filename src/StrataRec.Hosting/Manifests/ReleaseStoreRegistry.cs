@@ -11,9 +11,6 @@ public sealed class ReleaseStoreRegistry
     /// <summary>A registry that opens local directories; a new one each call, for a binary to add its schemes to.</summary>
     public static ReleaseStoreRegistry CreateDefault() => new();
 
-    /// <summary>The schemes added, besides local directories.</summary>
-    public IReadOnlyCollection<string> Schemes => _schemes.Keys;
-
     /// <summary>
     /// Opens a location <c>&lt;scheme&gt;://…</c> with <paramref name="open"/>, which receives the whole location and throws
     /// <see cref="ArgumentException"/> when it cannot name a store.
