@@ -1,4 +1,3 @@
-using System.Text.RegularExpressions;
 using Google.Protobuf;
 using Grpc.Core;
 using Grpc.Net.Client;
@@ -26,9 +25,9 @@ public sealed class KServeModelClient : IServiceClient, ILoadable, IDisposable
     private readonly GrpcChannel _channel;
     private readonly GRPCInferenceService.GRPCInferenceServiceClient _server;
     private readonly HeaderHandler _headers;
-    private readonly IReadOnlyList<(string Name, string? Value, SecretReference? Secret)> _headerSettings;
+    private readonly BindingHeaders _headerSettings;
 
-    internal KServeModelClient(Uri endpoint, string model, IReadOnlyList<(string Name, string? Value, SecretReference? Secret)> headers, HttpMessageHandler? transport = null)
+    internal KServeModelClient(Uri endpoint, string model, BindingHeaders headers, HttpMessageHandler? transport = null)
     {
         Endpoint = endpoint;
         Model = model;
@@ -56,23 +55,8 @@ public sealed class KServeModelClient : IServiceClient, ILoadable, IDisposable
     public string Model { get; }
 
     /// <summary>Resolves the secrets the headers name.</summary>
-    public async ValueTask LoadAsync(CancellationToken cancellationToken)
-    {
-        var headers = new (string, string)[_headerSettings.Count];
-        for (var i = 0; i < headers.Length; i++)
-        {
-            var (name, value, secret) = _headerSettings[i];
-            if (secret is not null)
-            {
-                value = (await secret.ResolveAsync(cancellationToken).ConfigureAwait(false)).Reveal();
-                KServeModelClientFactory.CheckHeaderValue(name, value);
-            }
-
-            headers[i] = (name, value!);
-        }
-
-        _headers.Set(headers);
-    }
+    public async ValueTask LoadAsync(CancellationToken cancellationToken) =>
+        _headers.Set(await _headerSettings.ResolveAsync(cancellationToken).ConfigureAwait(false));
 
     /// <summary>The server's metadata of the model at <paramref name="version"/> (its default when null).</summary>
     /// <exception cref="BindingException">The server has no such model or version, or a tensor of a datatype no column type is.</exception>
@@ -310,7 +294,7 @@ public sealed class KServeSettings
 }
 
 /// <summary>Factory for <c>kserve_v2@1</c>; register it with <see cref="KServeRegistration.AddKServe"/>.</summary>
-public sealed partial class KServeModelClientFactory : BindingFactory<IServiceClient, KServeSettings>
+public sealed class KServeModelClientFactory : BindingFactory<IServiceClient, KServeSettings>
 {
     public const string TypeName = "kserve_v2@1";
 
@@ -352,63 +336,10 @@ public sealed partial class KServeModelClientFactory : BindingFactory<IServiceCl
             throw new BindingException("/model", "'model' must not be empty.", "name the model as the server knows it, or leave 'model' out to use the service's name");
         }
 
-        var headers = new List<(string, string?, SecretReference?)>();
-        if (settings.Headers is { } given)
-        {
-            var names = new List<string>(given.Keys);
-            names.Sort(StringComparer.Ordinal);
-            foreach (var name in names)
-            {
-                var pointer = "/headers/" + BindingContext.EscapePointerToken(name);
-                if (!HeaderName().IsMatch(name) || name is "content-type" or "te" || name.StartsWith("grpc-", StringComparison.Ordinal))
-                {
-                    throw new BindingException(pointer, $"'{name}' is not a header kserve_v2@1 can set.",
-                        "name a header in lowercase letters, digits and '-', other than content-type, te and grpc-…, which the protocol sets");
-                }
-
-                if (name is "connection" or "keep-alive" or "proxy-connection" or "transfer-encoding" or "upgrade")
-                {
-                    throw new BindingException(pointer, $"'{name}' is a header of an HTTP/1 connection, which HTTP/2 does not carry.",
-                        "drop it: gRPC runs over HTTP/2 (RFC 9113 section 8.2.2)");
-                }
-
-                using (var probe = new HttpRequestMessage())
-                {
-                    if (!probe.Headers.TryAddWithoutValidation(name, string.Empty))
-                    {
-                        throw new BindingException(pointer, $"'{name}' is not a request header: it describes a body, which the protocol writes.",
-                            "set a request header (e.g. authorization, x-…), not a content-… header");
-                    }
-                }
-
-                var value = given[name];
-                if (value.StartsWith(SecretReference.Scheme, StringComparison.Ordinal) || name is "authorization" or "proxy-authorization")
-                {
-                    using var document = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(value));
-                    headers.Add((name, null, context.SecretReference(document.RootElement, pointer)));
-                }
-                else
-                {
-                    CheckHeaderValue(name, value);
-                    headers.Add((name, value, null));
-                }
-            }
-        }
-
+        var headers = BindingHeaders.Bind(settings.Headers, context, static name => name.StartsWith("grpc-", StringComparison.Ordinal));
         return new KServeModelClient(endpoint, settings.Model ?? context.Name, headers, _transport);
     }
 
-    /// <exception cref="BindingException">The value would end the header; the message does not repeat it.</exception>
-    internal static void CheckHeaderValue(string name, string value)
-    {
-        if (value.AsSpan().IndexOfAny('\r', '\n', '\0') >= 0)
-        {
-            throw new BindingException("/headers/" + BindingContext.EscapePointerToken(name), $"Header '{name}' holds a line break or a NUL.", "write the value on one line");
-        }
-    }
-
-    [GeneratedRegex("^[a-z0-9][a-z0-9-]*$")]
-    private static partial Regex HeaderName();
 }
 
 /// <summary>Registers <c>kserve_v2@1</c>.</summary>
