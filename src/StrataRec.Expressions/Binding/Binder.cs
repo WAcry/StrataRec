@@ -1193,12 +1193,19 @@ internal sealed class Binder
     private void ReportNullableResult(IrNode root, AstNode ast)
     {
         var sources = new List<IrNode>();
-        CollectNullableSources(root, sources, new HashSet<IrNode>(ReferenceEqualityComparer.Instance));
+        var own = CollectNullableSources(root, sources, new HashSet<IrNode>(ReferenceEqualityComparer.Instance));
         var fallback = DefaultLiteral(root.Type);
         string message;
         string hint;
         int offset = ast.Start, length = ast.Length;
-        if (sources.Count > 0)
+        if (own is not null)
+        {
+            message = $"The result has type {root.Type} and this can be missing even where its arguments have values, but this site requires a value";
+            hint = $"append ' ?? {fallback ?? "<default>"}' to the expression";
+            offset = own.Start;
+            length = own.Length;
+        }
+        else if (sources.Count > 0)
         {
             var names = new List<string>();
             foreach (var s in sources)
@@ -1228,28 +1235,37 @@ internal sealed class Binder
         Report(ExpressionErrorCodes.NullableResult, message, offset, Math.Max(1, length), hint);
     }
 
-    private static void CollectNullableSources(IrNode node, List<IrNode> sources, HashSet<IrNode> visited)
+    /// <summary>
+    /// Adds the names whose missing values make <paramref name="node"/> missing; returns the first operation that is
+    /// missing on some rows though its arguments are not, which no default for an argument gives a value.
+    /// </summary>
+    private static IrNode? CollectNullableSources(IrNode node, List<IrNode> sources, HashSet<IrNode> visited)
     {
         if (!node.Type.Nullable || !visited.Add(node))
         {
-            return;
+            return null;
         }
 
         switch (node.Op)
         {
             case IrOp.Column or IrOp.Context or IrOp.Param:
                 sources.Add(node);
-                return;
+                return null;
             case IrOp.Coalesce:
-                CollectNullableSources(node.Args[1], sources, visited);
-                return;
+                return CollectNullableSources(node.Args[1], sources, visited);
+            case IrOp.Mod when !node.Args[1].IsConst:
+            case IrOp.ToInt or IrOp.IndexOf or IrOp.WeightOf or IrOp.SparseDot:
+            case IrOp.Dot or IrOp.Cosine or IrOp.L2Distance when node.Args[0].Type.Length == 0 || node.Args[0].Type.Length != node.Args[1].Type.Length:
+            case IrOp.ListMin or IrOp.ListMax when node.Args[0].Type.Length == 0:
+                return node;
             default:
+                IrNode? own = null;
                 foreach (var a in node.Args)
                 {
-                    CollectNullableSources(a, sources, visited);
+                    own ??= CollectNullableSources(a, sources, visited);
                 }
 
-                return;
+                return own;
         }
     }
 

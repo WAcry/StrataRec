@@ -111,24 +111,38 @@ internal readonly struct SortedKeys<TKey>
 
     public int Count => _count;
 
-    /// <summary>The positions of <paramref name="key"/> in the list, ascending; empty when it is not there.</summary>
-    public ReadOnlySpan<int> Find(TKey key)
+    /// <summary>The first position of <paramref name="key"/> in the list; -1 when it is not there.</summary>
+    public int FindFirst(TKey key) => Run(key) is >= 0 and var run ? _positions[run] : -1;
+
+    /// <summary>Where the run of <paramref name="key"/> starts among the sorted keys; -1 when it is not there.</summary>
+    public int Run(TKey key)
     {
         var lo = LowerBound(key);
-        var end = lo;
-        while (end < _count && _comparer.Compare(_keys[end], key) == 0)
-        {
-            end++;
-        }
-
-        return _positions.AsSpan(lo, end - lo);
+        return lo < _count && _comparer.Compare(_keys[lo], key) == 0 ? lo : -1;
     }
 
-    /// <summary>The first position of <paramref name="key"/> in the list; -1 when it is not there.</summary>
-    public int FindFirst(TKey key)
+    /// <summary>
+    /// Each key's <paramref name="weights"/> (aligned with the list) summed in list order, at its run's start: a pooled
+    /// array the caller returns.
+    /// </summary>
+    public double[] SumRuns(ReadOnlySpan<double> weights)
     {
-        var lo = LowerBound(key);
-        return lo < _count && _comparer.Compare(_keys[lo], key) == 0 ? _positions[lo] : -1;
+        var sums = ArrayPool<double>.Shared.Rent(Math.Max(1, _count));
+        for (var start = 0; start < _count;)
+        {
+            var sum = 0.0;
+            var end = start;
+            do
+            {
+                sum += weights[_positions[end++]];
+            }
+            while (end < _count && _comparer.Compare(_keys[start], _keys[end]) == 0);
+
+            sums[start] = sum;
+            start = end;
+        }
+
+        return sums;
     }
 
     private int LowerBound(TKey key)
@@ -286,7 +300,6 @@ internal sealed class IndexOfInstr(TypeKind listKind, ExprType type, Opnd list, 
     }
 }
 
-/// <summary>Request-level keys are sorted once per call; a row's own keys are scanned.</summary>
 internal sealed class WeightOfInstr(TypeKind keyKind, ExprType type, Opnd keys, Opnd weights, Opnd key) : Instr(type, keys, weights, key)
 {
     public override void Execute(ref Frame f)
@@ -369,10 +382,12 @@ internal sealed class SparseDotInstr(TypeKind keyKind, ExprType type, Opnd[] ope
         var intKeys = indexed && ints ? new SortedKeys<long>(f.Scalar(keysA).AsInt64List(), Comparer<long>.Default) : default;
         var stringKeys = indexed && !ints ? new SortedKeys<string>(f.Scalar(keysA).AsStringList(), StringComparer.Ordinal) : default;
         var wide = default(WideLists);
+        double[]? sums = null;
         try
         {
             var scalarWeights = indexed ? f.Scalar(weightsA).AsFloat64List() : default;
             var aMatches = indexed && (ints ? intKeys.Count : stringKeys.Count) == scalarWeights.Length;
+            sums = aMatches ? (ints ? intKeys.SumRuns(scalarWeights) : stringKeys.SumRuns(scalarWeights)) : null;
             var lifted = f.Locs[Out].Valid is not null;
             var valid = OutValid(ref f);
             var n = f.N;
@@ -389,8 +404,8 @@ internal sealed class SparseDotInstr(TypeKind keyKind, ExprType type, Opnd[] ope
                     {
                         var weightsB = weighted ? Lanes.FloatList(ref f, Operands[3], lane) : default;
                         present = aMatches && (ints
-                            ? TryIndexed(intKeys, scalarWeights, Lanes.IntList(ref f, keysB, lane), weightsB, weighted, out value)
-                            : TryIndexed(stringKeys, scalarWeights, Lanes.StringList(ref f, keysB, lane), weightsB, weighted, out value));
+                            ? TryIndexed(intKeys, sums!, Lanes.IntList(ref f, keysB, lane), weightsB, weighted, out value)
+                            : TryIndexed(stringKeys, sums!, Lanes.StringList(ref f, keysB, lane), weightsB, weighted, out value));
                     }
                     else
                     {
@@ -416,10 +431,15 @@ internal sealed class SparseDotInstr(TypeKind keyKind, ExprType type, Opnd[] ope
             intKeys.Return();
             stringKeys.Return();
             wide.Return();
+            if (sums is not null)
+            {
+                ArrayPool<double>.Shared.Return(sums);
+            }
         }
     }
 
-    private static bool TryIndexed(in SortedKeys<long> keysA, ReadOnlySpan<double> weightsA, IntListLane keysB, FloatListLane weightsB, bool weighted, out double result)
+    /// <param name="sums">Each key's weights in A, summed at its run (<see cref="SortedKeys{TKey}.SumRuns"/>).</param>
+    private static bool TryIndexed(in SortedKeys<long> keysA, double[] sums, IntListLane keysB, FloatListLane weightsB, bool weighted, out double result)
     {
         result = 0;
         if (weighted && weightsB.Length != keysB.Length)
@@ -429,13 +449,13 @@ internal sealed class SparseDotInstr(TypeKind keyKind, ExprType type, Opnd[] ope
 
         for (var j = 0; j < keysB.Length; j++)
         {
-            Add(keysA.Find(keysB.At(j)), weightsA, weighted ? weightsB.At(j) : 1, weighted, ref result);
+            Add(keysA.Run(keysB.At(j)), sums, weighted ? weightsB.At(j) : 1, weighted, ref result);
         }
 
         return true;
     }
 
-    private static bool TryIndexed(in SortedKeys<string> keysA, ReadOnlySpan<double> weightsA, ReadOnlySpan<string> keysB, FloatListLane weightsB, bool weighted, out double result)
+    private static bool TryIndexed(in SortedKeys<string> keysA, double[] sums, ReadOnlySpan<string> keysB, FloatListLane weightsB, bool weighted, out double result)
     {
         result = 0;
         if (weighted && weightsB.Length != keysB.Length)
@@ -445,25 +465,17 @@ internal sealed class SparseDotInstr(TypeKind keyKind, ExprType type, Opnd[] ope
 
         for (var j = 0; j < keysB.Length; j++)
         {
-            Add(keysA.Find(keysB[j]), weightsA, weighted ? weightsB.At(j) : 1, weighted, ref result);
+            Add(keysA.Run(keysB[j]), sums, weighted ? weightsB.At(j) : 1, weighted, ref result);
         }
 
         return true;
     }
 
-    private static void Add(ReadOnlySpan<int> positions, ReadOnlySpan<double> weightsA, double weightB, bool weighted, ref double result)
+    private static void Add(int run, double[] sums, double weightB, bool weighted, ref double result)
     {
-        if (positions.IsEmpty)
+        if (run >= 0)
         {
-            return;
+            result += weighted ? weightB * sums[run] : sums[run];
         }
-
-        var inA = 0.0;
-        foreach (var p in positions)
-        {
-            inA += weightsA[p];
-        }
-
-        result += weighted ? weightB * inA : inA;
     }
 }

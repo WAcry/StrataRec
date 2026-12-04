@@ -567,6 +567,8 @@ public class SemanticsTests
         Check("dot(ctx.u, col.a)", r => TensorPrimitives.Dot(u, a[r]));
         Check("cosine(ctx.u, col.a)", r => Cosine32(u, a[r]));
         Check("l2_norm(col.a)", r => TensorPrimitives.Norm(a[r]));
+        Check("l2_distance(ctx.u, col.a)", r => TensorPrimitives.Distance(u, a[r]));
+        Check("l2_distance(col.a, col.d)", r => TensorPrimitives.Distance(Widen(a[r]), d[r]));
         Check("dot(col.entity_id % 2 == 0 ? ctx.u : col.b, col.a)", r => TensorPrimitives.Dot(r % 2 == 0 ? u : b[r], a[r]));
         Check("let e = col.a ?? ctx.u; cosine(e, col.b)", r => Cosine32(a[r], b[r]));
         Assert.Equal((double)TensorPrimitives.Dot(u, u), f.Scalar("dot(ctx.u, ctx.u)").AsFloat64());

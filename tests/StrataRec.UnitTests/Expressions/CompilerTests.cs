@@ -19,6 +19,7 @@ public class CompilerTests
             .Col("col.item.is_policy_safe", "bool?")
             .Col("col.item.embedding", "list<float32,64>?")
             .Col("col.item.creator_id", "int64")
+            .Col("col.item.topic", "int64?")
             .Col("col.creator.follower_count", "float32")
             .Col("col.score.p_click", "float64")
             .Col("col.score.p_like", "float64")
@@ -356,6 +357,12 @@ public class CompilerTests
         d = Assert.Single(f.Errors("dot(col.item.embedding, ctx.user.embedding)", CompileOptions.Score));
         Assert.Equal("append ' ?? 0.0' to the expression", d.Hint);
         Assert.NotNull(f.Compile("dot(col.item.embedding, ctx.user.embedding) ?? 0.0", CompileOptions.Score));
+
+        // A lookup can find nothing though its key has a value: no default for the key gives it one.
+        d = Assert.Single(f.Errors("1.0 + weight_of(ctx.request.recent_item_ids, [0.5, 2.0], col.item.topic)", CompileOptions.Score));
+        Assert.Equal((6, "append ' ?? 0.0' to the expression"), (d.Offset, d.Hint));
+        Assert.NotNull(f.Compile("1.0 + (weight_of(ctx.request.recent_item_ids, [0.5, 2.0], col.item.topic) ?? 0.0)", CompileOptions.Score));
+        Assert.Contains("(col.item.topic ?? 0)", Assert.Single(f.Errors("1.0 * (col.item.topic % 7)", CompileOptions.Score)).Hint);
 
         Assert.NotNull(f.Compile("(col.item.age_hours ?? 0.0) / 24.0", CompileOptions.Score));
         Assert.True(f.Compile("col.item.age_hours / 24.0", new CompileOptions { ExpectedType = ColumnType.Float32, AllowNullableResult = true }).ResultType.Nullable);

@@ -66,12 +66,10 @@ internal enum IrOp : byte
     L2Distance,
     GeoDistance,
 
-    // Over the elements of one list.
     ListMin,
     ListMax,
     ListSum,
 
-    // Keyed lookups in int or string lists.
     IndexOf,
     WeightOf,
     SparseDot,

@@ -236,7 +236,8 @@ public class DifferentialTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData(1.0, 1.0 + 1e-13, true)]
+    [InlineData(1.0, 1.0 + 1e-13, false)]
+    [InlineData(0.0, -0.0, false)]
     [InlineData(1.0, 4.0, false)]
     [InlineData(double.NaN, double.NaN, true)]
     [InlineData(double.PositiveInfinity, double.PositiveInfinity, true)]
@@ -259,10 +260,8 @@ public class DifferentialTests(ITestOutputHelper output)
 
         if (expected.Kind == StorageKind.Float64)
         {
-            // The tolerance is for two finite results only: against an infinity both sides of it are infinite, and every
-            // value would be "close".
             double e = expected.AsFloat64(), a = actual.AsFloat64();
-            return e.Equals(a) || (double.IsFinite(e) && double.IsFinite(a) && Math.Abs(e - a) <= 1e-12 * Math.Max(Math.Abs(e), Math.Abs(a)));
+            return BitConverter.DoubleToInt64Bits(e) == BitConverter.DoubleToInt64Bits(a) || (double.IsNaN(e) && double.IsNaN(a));
         }
 
         if (expected.Kind == StorageKind.String)
@@ -403,13 +402,16 @@ public class DifferentialTests(ITestOutputHelper output)
         return v;
     }
 
-    /// <summary>Few distinct values, so membership and overlap find matches; integral ones meet int probes.</summary>
+    /// <summary>
+    /// Mostly few distinct values, so membership and overlap find matches and integral ones meet int probes; some with a
+    /// full mantissa, so that the order sums are added in shows.
+    /// </summary>
     private static double[] RandomDoubles(Random random)
     {
         var v = new double[random.Next(5)];
         for (var i = 0; i < v.Length; i++)
         {
-            v[i] = random.Next(-2, 6) * 0.5;
+            v[i] = random.Next(4) == 0 ? (random.NextDouble() * 8) - 4 : random.Next(-2, 6) * 0.5;
         }
 
         return v;

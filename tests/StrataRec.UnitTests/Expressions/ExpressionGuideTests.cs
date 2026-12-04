@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 using StrataRec.Core.Values;
 using StrataRec.Expressions.Binding;
 
@@ -86,7 +87,7 @@ public sealed class ExpressionGuideTests
                     "missing" => null,
                     "true" => true,
                     "false" => false,
-                    _ when long.TryParse(expected, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var whole) => (int)whole,
+                    _ when long.TryParse(expected, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var whole) => whole,
                     _ => double.Parse(expected, CultureInfo.InvariantCulture),
                 });
                 break;
@@ -100,6 +101,15 @@ public sealed class ExpressionGuideTests
         {
             Assert.True(Builtins.TryGetArity(name, out _, out _, out var usage));
             Assert.True(Page.Contains($"`{usage}`", StringComparison.Ordinal), $"docs/guide/expressions.md does not list `{usage}` in its table of functions");
+        }
+
+        var table = Page[Page.IndexOf("| 函数 | 作用 |", StringComparison.Ordinal)..];
+        foreach (var row in table[..table.IndexOf("\n\n", StringComparison.Ordinal)].Split('\n')[2..])
+        {
+            foreach (Match call in Regex.Matches(row.Split('|')[1], @"(?<name>[A-Za-z_][A-Za-z0-9_]*)\("))
+            {
+                Assert.True(Builtins.TryGetArity(call.Groups["name"].Value, out _, out _, out _), $"docs/guide/expressions.md lists {call.Value}…), which is no function");
+            }
         }
     }
 
