@@ -398,6 +398,33 @@ public sealed class ExperimentYieldDeclarationTests
         Assert.Equal(0, compiledWithBoth);
     }
 
+    /// <summary>
+    /// The baseline's coarse_score reads a parameter only a's treatment declares: the baseline alone fails, and a yield
+    /// does not keep that apart, though a's control arm runs with b without the parameter.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ABaselineMistake_IsNotWhatAYieldResolves(bool controlArm)
+    {
+        var host = HomeFeedTestHost.Load();
+        host.Request.Pipeline.Nodes["coarse_score"].Config!["expr"] = "col.item.smoothed_ctr * param.probe_p";
+        var arms = Arm("""{ "param_schema": { "probe_p": { "type": "float64", "min": 0, "max": 10 } }, "params": { "probe_p": 2.0 } }""");
+        if (controlArm)
+        {
+            arms["control"] = new JsonObject();
+        }
+
+        var compilation = PlanCompiler.Compile(CombinationLimitTests.With(host.Request,
+        [
+            Yields(new ExperimentPlacement(CombinationLimitTests.Experiment("a", arms), "layer_a"), "b"),
+            CombinationLimitTests.Treatment("b", Top5),
+        ]), host.Environment);
+
+        Assert.Contains(compilation.Diagnostics, d => d.IsError && d.Artifact == "pipeline:home_feed" && d.Pointer.StartsWith("/nodes/coarse_score", StringComparison.Ordinal));
+        Assert.Empty(Assert.Single(compilation.Report.Yields).Resolves);
+    }
+
     /// <summary>A yield to an experiment the compile does not have yields nothing: a revocation loads unchecked.</summary>
     [Fact]
     public void AYieldToAnExperimentNotCompiled_YieldsNothing()

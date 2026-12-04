@@ -317,17 +317,27 @@ public sealed class DeclarationTests
         Assert.Equal([("COLUMN_NO_PRODUCER", "experiment:b", "/arms/t/nodes/gate"), ("EXPR_UNKNOWN_NAME", "experiment:b", "/arms/t/nodes/gate/config/predicate")], errors);
     }
 
-    /// <summary>b deletes author_rank, whose column the baseline's author_cap reads.</summary>
+    /// <summary>
+    /// b deletes author_rank, whose column the baseline's author_cap reads. Moving author_cap too, b changes the reader
+    /// but not what it reads: the mistake is reported in b's file, and once.
+    /// </summary>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ABaselineReaderWhoseWriterAnArmDeletes_IsReportedOnce(bool eachArmAlone)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void ABaselineReaderWhoseWriterAnArmDeletes_IsReportedOnce(bool eachArmAlone, bool movesTheReader)
     {
         var host = HomeFeedTestHost.Load();
-        var request = With(host.Request, [Treatment("b", """{ "nodes": { "author_rank": null } }""")], validateArmsIndependently: eachArmAlone);
+        var patch = movesTheReader
+            ? """{ "nodes": { "author_rank": null, "author_cap": { "order": 516 } } }"""
+            : """{ "nodes": { "author_rank": null } }""";
+        var request = With(host.Request, [Treatment("b", patch)], validateArmsIndependently: eachArmAlone);
 
         var error = Assert.Single(PlanCompiler.Compile(request, host.Environment).Diagnostics, d => d.IsError);
-        Assert.Equal(("NAME_NOT_DECLARED", "pipeline:home_feed with b/t", "/nodes/author_cap"), (error.Code, error.Artifact, error.Pointer));
+        Assert.Equal(
+            movesTheReader ? ("NAME_NOT_DECLARED", "experiment:b", "/arms/t/nodes/author_cap") : ("NAME_NOT_DECLARED", "pipeline:home_feed with b/t", "/nodes/author_cap"),
+            (error.Code, error.Artifact, error.Pointer));
     }
 
     /// <summary>Compiling each arm alone finds the same mistake, as an unknown name; it is reported once.</summary>

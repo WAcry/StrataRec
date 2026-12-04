@@ -231,6 +231,36 @@ public sealed class ExperimentRegressionTests
         Assert.NotNull(plan.Timeline.Single(s => s.NodeId == "diversity_cap").Select(plan.ArmsFromIds(new[] { "exp_window/w" })));
     }
 
+    /// <summary>
+    /// '{}' changes nothing in the baseline, but merged after a deletion it creates the entry again, empty: the release
+    /// check must judge the two arms as their merge in layer order does.
+    /// </summary>
+    [Theory]
+    [InlineData("nodes", "safety_filter", "a", "b", false)]
+    [InlineData("nodes", "safety_filter", "b", "a", true)]
+    [InlineData("log_taps", "coarse_dropped", "a", "b", false)]
+    [InlineData("log_taps", "coarse_dropped", "b", "a", true)]
+    public void AnEntryOneArmDeletesAndAnotherNamesWithAnEmptyObject_IsCheckedAsTheirMerge(
+        string section, string id, string deleting, string naming, bool accepted)
+    {
+        var host = HomeFeedTestHost.Load();
+        var request = CombinationLimitTests.With(host.Request,
+        [
+            CombinationLimitTests.Treatment(deleting, $$"""{ "{{section}}": { "{{id}}": null } }"""),
+            CombinationLimitTests.Treatment(naming, $$"""{ "{{section}}": { "{{id}}": {} } }"""),
+        ]);
+
+        var merged = PlanCompiler.CompileMerged(request, [deleting + "/t", naming + "/t"], host.Environment);
+        var unified = PlanCompiler.Compile(request, host.Environment);
+
+        Assert.True(merged.Succeeded == accepted, string.Join("\n", merged.Diagnostics));
+        Assert.True(unified.Succeeded == accepted, string.Join("\n", unified.Diagnostics));
+        foreach (var error in merged.Diagnostics.Where(d => d.IsError))
+        {
+            Assert.Contains(unified.Diagnostics, d => d.IsError && d.Code == error.Code && d.Pointer.EndsWith(error.Pointer, StringComparison.Ordinal));
+        }
+    }
+
     [Fact]
     public async Task FallbackPipelineIsLoadedAndServesWhenThePrimaryFails()
     {

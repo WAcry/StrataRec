@@ -403,7 +403,8 @@ internal sealed partial class UnifiedCompilation
 
     private void ValidateYields(ImmutableArray<TimelineSlot> timeline, Dictionary<string, TimelineSlot> fallbacks, OutputPlan? output)
     {
-        // With an error anywhere, conflicts and interactions are not all known (as for reviewed interactions).
+        // With an error anywhere, conflicts and interactions are not all known (as for reviewed interactions), and checking
+        // a pair would find the release's own mistakes.
         if (_diagnostics.HasErrors || output is null)
         {
             return;
@@ -694,7 +695,7 @@ internal sealed partial class UnifiedCompilation
             var arms = new[] { arm };
             foreach (var d in scratch.Items)
             {
-                if (!d.IsError || !Undeclared(Attribute(d, arms).Final))
+                if (!d.IsError || !Undeclared(d, arm))
                 {
                     Report(d, arms);
                 }
@@ -703,17 +704,29 @@ internal sealed partial class UnifiedCompilation
     }
 
     /// <summary>
-    /// Whether the release reports <c>NAME_NOT_DECLARED</c> at or above where <paramref name="d"/> points: a name only
-    /// another arm declares is that at its reader, and an unknown name below it when the arm is compiled alone.
+    /// Whether the release reports <c>NAME_NOT_DECLARED</c> at or above where <paramref name="d"/> points, with
+    /// <paramref name="arm"/> running: a name only another arm declares is that at its reader, and an unknown name below
+    /// it when the arm is compiled alone. Compared as found, not as attributed: the reader and a site below it can be
+    /// reported in different files.
     /// </summary>
-    private bool Undeclared(ConfigDiagnostic d)
+    private bool Undeclared(ConfigDiagnostic d, ArmPatch arm)
     {
-        foreach (var e in _diagnostics.Items)
+        if (d.Artifact != _pipelineLabel)
         {
-            if (e.Code == "NAME_NOT_DECLARED" && e.Artifact == d.Artifact
-                && (d.Pointer == e.Pointer || d.Pointer.StartsWith(e.Pointer + "/", StringComparison.Ordinal)))
+            return false;
+        }
+
+        foreach (var (reader, arms) in _undeclared)
+        {
+            if (d.Pointer == reader || d.Pointer.StartsWith(reader + "/", StringComparison.Ordinal))
             {
-                return true;
+                foreach (var other in arms)
+                {
+                    if (other == arm)
+                    {
+                        return true;
+                    }
+                }
             }
         }
 

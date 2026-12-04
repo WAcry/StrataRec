@@ -283,7 +283,11 @@ public sealed class GeneratedExperimentTests
                 return Patch("nodes", (baseWriter ? random.Next(3) : random.Next(2)) switch { 0 => "author_cap", 1 => "diversity_cap", _ => "base_writer" },
                     new JsonObject { ["order"] = Order(random) });
             case 10:
-                return random.Next(3) == 0 ? Patch("nodes", "author_rank", null) : Patch("nodes", random.Next(2) == 0 ? "author_cap" : "diversity_cap", null);
+            {
+                // '{}' changes nothing alone, but merged after another arm's deletion it creates the node again, empty.
+                var node = random.Next(3) == 0 ? "author_rank" : random.Next(2) == 0 ? "author_cap" : "diversity_cap";
+                return Patch("nodes", node, random.Next(3) == 0 ? new JsonObject() : null);
+            }
             case 11 or 12:
                 return Patch("nodes", "boost_" + suffix, new JsonObject
                 {
