@@ -75,7 +75,7 @@ internal sealed class KafkaUpdateSource : IFeatureUpdateSource
         }
         catch
         {
-            writer.AbortReload(); // the table keeps its last complete load
+            writer.AbortReload();
             throw;
         }
     }
@@ -163,7 +163,7 @@ internal sealed class KafkaUpdateSource : IFeatureUpdateSource
 
             if (next[p] < 0 && low >= high)
             {
-                next[p] = high; // nothing to read
+                next[p] = high;
             }
 
             end[p] = high;

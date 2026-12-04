@@ -5,9 +5,9 @@ namespace StrataRec.Kafka;
 /// <summary>What <c>kafka@1</c> reads a topic with: Confluent's consumer, or a test's.</summary>
 internal interface IKafkaReader : IDisposable
 {
-    /// <summary>The number of the topic's partitions, numbered from 0.</summary>
-    /// <exception cref="KafkaException">The topic does not exist (<see cref="ErrorCode.UnknownTopicOrPart"/>), or the
-    /// cluster did not answer.</exception>
+    /// <summary>The number of the topic's partitions, numbered from 0; at least one.</summary>
+    /// <exception cref="KafkaException">The topic does not exist (<see cref="ErrorCode.UnknownTopicOrPart"/>), lists no
+    /// partitions yet, or the cluster did not answer.</exception>
     int Partitions(string topic, TimeSpan timeout);
 
     /// <summary>The partition's first offset and the offset after its last message the consumer may read.</summary>
@@ -34,17 +34,7 @@ internal sealed class ConfluentReader : IKafkaReader
         _admin = new DependentAdminClientBuilder(_consumer.Handle).Build();
     }
 
-    public int Partitions(string topic, TimeSpan timeout)
-    {
-        var metadata = _admin.GetMetadata(topic, timeout);
-        var found = metadata.Topics.Count == 1 ? metadata.Topics[0] : null;
-        if (found is null || found.Error.IsError)
-        {
-            throw new KafkaException(found?.Error ?? new Error(ErrorCode.UnknownTopicOrPart));
-        }
-
-        return found.Partitions.Count;
-    }
+    public int Partitions(string topic, TimeSpan timeout) => KafkaTopic.Partitions(_admin.GetMetadata(topic, timeout));
 
     public (long Low, long High) Watermarks(string topic, int partition, TimeSpan timeout)
     {
@@ -69,5 +59,28 @@ internal sealed class ConfluentReader : IKafkaReader
     {
         _admin.Dispose();
         _consumer.Dispose();
+    }
+}
+
+internal static class KafkaTopic
+{
+    /// <inheritdoc cref="IKafkaReader.Partitions"/>
+    /// <param name="metadata">The cluster's metadata of the topic.</param>
+    public static int Partitions(Metadata metadata)
+    {
+        var found = metadata.Topics.Count == 1 ? metadata.Topics[0] : null;
+        if (found is null)
+        {
+            throw new KafkaException(ErrorCode.UnknownTopicOrPart);
+        }
+
+        if (found.Error.IsError)
+        {
+            throw new KafkaException(found.Error);
+        }
+
+        return found.Partitions.Count > 0
+            ? found.Partitions.Count
+            : throw new KafkaException(new Error(ErrorCode.LeaderNotAvailable, $"Topic {found.Topic} lists no partitions yet."));
     }
 }

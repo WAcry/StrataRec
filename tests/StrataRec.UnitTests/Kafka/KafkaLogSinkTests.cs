@@ -143,6 +143,21 @@ public sealed class KafkaLogSinkTests
         Assert.Equal((1, 1), (_producer.PartitionReads, _producer.Disposed));
     }
 
+    [Fact]
+    public async Task AProducerThatCouldNotBeMade_IsMadeAgainByTheNextWrite()
+    {
+        var options = new KafkaLogSinkOptions { Topic = "logs" };
+        options.Properties["bootstrap.servers"] = "kafka:9092";
+        var made = 0;
+        using var sink = new KafkaLogSink(options, _ => ++made == 1 ? throw new KafkaException(ErrorCode.Local_Ssl) : _producer, TimeSpan.FromMinutes(5));
+
+        await Assert.ThrowsAsync<KafkaException>(async () => await sink.WriteAsync([Batch("r")], Ct));
+        await sink.WriteAsync([Batch("r")], Ct);
+
+        Assert.Equal(2, made);
+        Assert.Contains(_producer.Sent, m => !IsSchema(m));
+    }
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     private static LogBatch Batch(string requestId, LogSchema? schema = null) => new()

@@ -46,13 +46,14 @@ public sealed class KafkaLogSink : ILogSink, IDisposable
     private static readonly TimeSpan MetadataAge = TimeSpan.FromMinutes(5);
 
     private readonly string _topic;
-    private readonly Lazy<IKafkaWriter> _writer;
+    private readonly Func<IKafkaWriter> _create;
     private readonly object _gate = new();
     private readonly Dictionary<(string Schema, int Partition), (Task Write, long Started)> _schemas = new();
     private readonly TimeSpan _schemaEvery;
+    private IKafkaWriter? _writer;
     private int _partitions;
     private long _partitionsRead;
-    private int _disposed;
+    private bool _disposed;
 
     public KafkaLogSink(KafkaLogSinkOptions options)
         : this(options, static configuration => new ConfluentWriter(configuration), MetadataAge)
@@ -84,14 +85,13 @@ public sealed class KafkaLogSink : ILogSink, IDisposable
 
         _topic = options.Topic;
         var configuration = new List<KeyValuePair<string, string>>(options.Properties) { new("enable.idempotence", "true"), new("batch.num.messages", "1") };
-        _writer = new Lazy<IKafkaWriter>(() => writer(configuration), LazyThreadSafetyMode.ExecutionAndPublication);
+        _create = () => writer(configuration);
     }
 
     public async ValueTask WriteAsync(IReadOnlyList<LogBatch> batches, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(batches);
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        var writer = _writer.Value;
+        var writer = Writer();
         var partitions = Partitions(writer);
         List<LogBatch>? rejected = null;
         Exception? reason = null;
@@ -171,9 +171,23 @@ public sealed class KafkaLogSink : ILogSink, IDisposable
 
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) == 0 && _writer.IsValueCreated)
+        IKafkaWriter? writer;
+        lock (_gate)
         {
-            _writer.Value.Dispose();
+            writer = _disposed ? null : _writer;
+            _disposed = true;
+        }
+
+        writer?.Dispose();
+    }
+
+    /// <summary>The producer, made by the first write; not kept when making it failed, so the next write tries again.</summary>
+    private IKafkaWriter Writer()
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            return _writer ??= _create();
         }
     }
 
@@ -256,17 +270,7 @@ internal sealed class ConfluentWriter : IKafkaWriter
         _admin = new DependentAdminClientBuilder(_producer.Handle).Build();
     }
 
-    public int Partitions(string topic, TimeSpan timeout)
-    {
-        var metadata = _admin.GetMetadata(topic, timeout);
-        var found = metadata.Topics.Count == 1 ? metadata.Topics[0] : null;
-        if (found is null || found.Error.IsError || found.Partitions.Count == 0)
-        {
-            throw new KafkaException(found?.Error ?? new Error(ErrorCode.UnknownTopicOrPart));
-        }
-
-        return found.Partitions.Count;
-    }
+    public int Partitions(string topic, TimeSpan timeout) => KafkaTopic.Partitions(_admin.GetMetadata(topic, timeout));
 
     public Task<DeliveryResult<byte[], byte[]>> ProduceAsync(TopicPartition partition, Message<byte[], byte[]> message, CancellationToken cancellationToken) =>
         _producer.ProduceAsync(partition, message, cancellationToken);
