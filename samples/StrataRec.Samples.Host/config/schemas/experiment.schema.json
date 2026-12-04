@@ -1114,7 +1114,7 @@
                                   ]
                                 },
                                 "score": {
-                                  "description": "The score the source gave the row: float64? or float32?. A score that was not finite is 0, as the service response stores it.",
+                                  "description": "The score the source gave the row: float64? or float32?. Where it gave none (a NaN or ±∞ score), the column's default, or missing.",
                                   "type": [
                                     "string",
                                     "null"

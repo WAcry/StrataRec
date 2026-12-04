@@ -54,8 +54,8 @@ public sealed class RecallSourceColumns
     public string? Rank { get; init; }
 
     /// <summary>
-    /// The score the source gave the row: <c>float64?</c> or <c>float32?</c>. A score that was not finite is 0, as the
-    /// service response stores it.
+    /// The score the source gave the row: <c>float64?</c> or <c>float32?</c>. Where it gave none (a NaN or ±∞ score), the
+    /// column's default, or missing.
     /// </summary>
     public string? Score { get; init; }
 }
@@ -64,9 +64,11 @@ public sealed class RecallSourceColumns
 /// <c>MultiSourceRecall@1</c> (RowSource): calls every source with a positive quota concurrently, merges results in the
 /// declared source order (independent of arrival order), deduplicates by <c>entity_id</c> and appends the rows with
 /// <c>recall.sources_mask</c>, <c>recall.best_rank</c>, <c>recall.best_score</c> and <c>recall.primary_source</c>.
-/// Fails only if every called source fails; otherwise Degraded. Bit <c>i</c> of the mask is the <c>i</c>-th source in
-/// merge order among those the request has a quota for (0 included): a source only an experiment's arm gives a quota
-/// has none without that arm, and takes no bit there.
+/// A NaN or ±∞ score is none: <c>recall.best_score</c> is the highest of the others, and on a row no source scored, the
+/// column's default, or missing (which fails the node unless the column is declared nullable). Fails only if every
+/// called source fails; otherwise Degraded. Bit <c>i</c> of the mask is the <c>i</c>-th source in merge order among
+/// those the request has a quota for (0 included): a source only an experiment's arm gives a quota has none without
+/// that arm, and takes no bit there.
 /// </summary>
 /// <remarks>
 /// A source sees only what its call sends: when the node gives it a query
@@ -635,7 +637,7 @@ public sealed class MultiSourceRecallFactory : IOperatorFactory
                         {
                             masks[at] |= 1L << bits[s];
                             ranks[at] = Math.Min(ranks[at], r + 1);
-                            scores[at] = Math.Max(scores[at], sinkScores[r]);
+                            scores[at] = Best(scores[at], sinkScores[r]);
                         }
                     }
                 }
@@ -702,6 +704,9 @@ public sealed class MultiSourceRecallFactory : IOperatorFactory
                 }
             }
         }
+
+        private static double Best(double kept, double score) =>
+            double.IsFinite(score) && !(double.IsFinite(kept) && kept >= score) ? score : kept;
 
         /// <summary>
         /// A source's position and score on the rows it answered, its first answer for each, as far as the merge took its

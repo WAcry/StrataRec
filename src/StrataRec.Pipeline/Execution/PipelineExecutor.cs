@@ -849,8 +849,9 @@ internal sealed class PipelineExecutor
 
             // A node that never asked for its buffer wrote nothing: the new version has every row missing.
             var buffer = context.Output(output);
+            var replaced = 0;
             if (ColumnValues.IsFloat(buffer)
-                && ColumnValues.SanitizeNonFinite(buffer, live, column.HasDefault ? column.Default : ScalarValue.Missing) is > 0 and var replaced)
+                && (replaced = ColumnValues.SanitizeNonFinite(buffer, live, column.HasDefault ? column.Default : ScalarValue.Missing)) > 0)
             {
                 state.NonFinite += replaced;
                 if (state.Replay is null)
@@ -861,7 +862,11 @@ internal sealed class PipelineExecutor
 
             if (!output.Type.Nullable && table.CountMissingLiveRows(buffer) is > 0 and var missing)
             {
-                return $"left non-nullable column '{output.Name}' without a value on {missing} of {live.Length} live rows";
+                // A declared non-nullable float column has a default (COLUMN_NEEDS_DEFAULT): this one is undeclared.
+                return replaced > 0 && !column.HasDefault
+                    ? $"left non-nullable column '{output.Name}' without a value on {missing} of {live.Length} live rows ({replaced} NaN or ±∞, "
+                      + $"and no default): declare it under /columns with a \"default\", or as {output.Type.AsNullable()}"
+                    : $"left non-nullable column '{output.Name}' without a value on {missing} of {live.Length} live rows";
             }
         }
 

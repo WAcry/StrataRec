@@ -398,7 +398,8 @@ public interface IServiceResponse
 
     /// <summary>
     /// Adds an item, in rank order, with its score. Items beyond the call's <see cref="ServiceCall.Limit"/> are dropped
-    /// and counted; a non-finite score is stored as 0.
+    /// and counted. A NaN or ±∞ score means the item has none (a search sorted by a field): a column it is written to
+    /// gets its default, or is missing there.
     /// </summary>
     void AddItem(long entityId, double score);
 

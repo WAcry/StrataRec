@@ -49,7 +49,7 @@ public sealed class ServiceResponse : IServiceResponse
 
     public ReadOnlySpan<EntityKey> Keys => _keys.AsSpan(0, Count);
 
-    /// <summary>Scores of <see cref="Keys"/>; a non-finite score is stored as 0.</summary>
+    /// <summary>Scores of <see cref="Keys"/>; NaN or ±∞ where the service gave an item no score.</summary>
     public ReadOnlySpan<double> Scores => _scores.AsSpan(0, Count);
 
     /// <summary>
@@ -166,7 +166,7 @@ public sealed class ServiceResponse : IServiceResponse
         }
 
         _keys[_count] = key;
-        _scores[_count] = double.IsFinite(score) ? score : 0.0;
+        _scores[_count] = score;
         _count++;
     }
 

@@ -483,7 +483,7 @@ public class CompilerTests
         Assert.Equal("3.0 * col.x", f.Compile("(1.0 + 2.0) * col.x").Describe());
         Assert.Equal("let t1 = exp(col.x);\nt1 + t1", f.Compile("exp(col.x) + exp(col.x)").Describe());
         Assert.Equal("let a = col.x * param.w;\na + a / 2.0", f.Compile("let a = col.x * param.w; a + a / 2.0").Describe());
-        Assert.Equal("col.x", f.Compile("has(col.x) ? col.x * 1.0 : 0.0").Describe());
+        Assert.Equal("has(col.x) ? col.x : 0.0", f.Compile("has(col.x) ? col.x * 1.0 : 0.0").Describe());
         Assert.Equal("col.x / -param.w", f.Compile("-col.x / param.w").Describe());
         Assert.Equal("(col.n ?? 1.0) > 0.5 && col.x in [1.0, 2.0]", f.Compile("(col.n ?? 1.0) > 0.5 && col.x in [1, 2]").Describe());
         Assert.Equal("false", f.Compile("false && col.n > 1.0").Describe());

@@ -16,6 +16,10 @@ namespace StrataRec.Expressions.Runtime;
 /// reference interpreter. The vectorized kernels must agree with it (checked by differential tests).</remarks>
 internal static class ScalarOps
 {
+    /// <summary>What <c>has(x)</c> answers: present, and not a value a column replaces
+    /// (<see cref="ColumnValues.IsNonFinite"/>).</summary>
+    public static bool HasValue(in ScalarValue value) => !value.IsMissing && !ColumnValues.IsNonFinite(value);
+
     /// <summary>True when any missing argument makes the result missing (C#-style lifting).</summary>
     public static bool IsLifted(IrOp op) => op is not (IrOp.And or IrOp.Or or IrOp.Conditional or IrOp.Coalesce or IrOp.Has or IrOp.Lookup);
 
@@ -32,9 +36,9 @@ internal static class ScalarOps
             case IrOp.Conditional:
                 return args[0].IsMissing ? ScalarValue.Missing : args[0].AsBool() ? args[1] : args[2];
             case IrOp.Coalesce:
-                return args[0].IsMissing ? args[1] : args[0];
+                return HasValue(args[0]) ? args[0] : args[1];
             case IrOp.Has:
-                return ScalarValue.FromBool(!args[0].IsMissing);
+                return ScalarValue.FromBool(HasValue(args[0]));
             case IrOp.Lookup:
                 return Lookup((ILookupTable)node.Data!, node.Type, args[0], args[1]);
         }

@@ -66,6 +66,26 @@ public sealed class RequestColumnTests
     }
 
     [Fact]
+    public async Task RequestAggregate_LeavesOutNaNAndInfinity_AsItLeavesOutMissingValues()
+    {
+        var plan = Compile("""
+            "inverse.count": { "type": "int64" }, "inverse.sum": { "type": "float64?" }, "inverse.max": { "type": "float64?" }
+            """, """
+            "inverse": { "order": 200, "op": "RequestAggregate@1", "config": { "values": {
+                "inverse.count": { "fn": "count", "of": "1.0 / (col.item.score - 0.5)" },
+                "inverse.sum": { "fn": "sum", "of": "1.0 / (col.item.score - 0.5)" },
+                "inverse.max": { "fn": "max", "of": "1.0 / (col.item.score - 0.5)" } } } }
+            """, values: """ "count": "req.inverse.count", "sum": "req.inverse.sum", "max": "req.inverse.max" """);
+
+        var values = Values(await Run(plan));
+
+        // The scores are 0.9, 0.5, 0.3, 0.2, 0.1 and a missing one: 0.5 gives +∞.
+        Assert.Equal(4, values["count"].AsInt64());
+        Assert.Equal((1 / (0.9 - 0.5)) + (1 / (0.3 - 0.5)) + (1 / (0.2 - 0.5)) + (1 / (0.1 - 0.5)), values["sum"].AsFloat64(), 12);
+        Assert.Equal(1 / (0.9 - 0.5), values["max"].AsFloat64(), 12);
+    }
+
+    [Fact]
     public async Task WithNoCandidate_CountIsZero_AndEveryOtherFunctionMissing()
     {
         var plan = Compile(StatsColumns, """

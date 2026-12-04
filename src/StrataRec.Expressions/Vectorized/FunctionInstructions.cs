@@ -74,6 +74,8 @@ internal readonly ref struct FloatListLane
 
     public int Length => IsFloat32 ? Float32.Length : Float64.Length;
 
+    public bool AllFinite => IsFloat32 ? ColumnValues.AllFinite(Float32) : ColumnValues.AllFinite(Float64);
+
     public bool Contains(double value) => IsFloat32 ? ListOps.Contains(Float32, value) : ListOps.Contains(Float64, value);
 
     public double At(int index) => IsFloat32 ? Float32[index] : Float64[index];

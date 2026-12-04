@@ -229,7 +229,8 @@ public sealed class RequestAggregateFactory : IOperatorFactory
             var floats = of as ScalarColumn<double>;
             foreach (var row in live)
             {
-                if ((where is not null && !where[row]) || (of is not null && !of.IsValid(row)))
+                if ((where is not null && !where[row]) || (of is not null && !of.IsValid(row))
+                    || (floats is not null && !double.IsFinite(floats[row])))
                 {
                     continue;
                 }

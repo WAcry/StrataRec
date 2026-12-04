@@ -54,7 +54,7 @@ public class ExpressionRegressionTests
         }
 
         ExprAssert.Rows(f, "linear_decay(col.x, col.s, col.e)", expected.ToArray());
-        ExprAssert.Rows(f, "linear_decay(col.x, col.s, col.e) ?? -7.0", expected.Select(v => v ?? -7.0).ToArray());
+        ExprAssert.Rows(f, "linear_decay(col.x, col.s, col.e) ?? -7.0", expected.Select(v => (object?)(v is double d && double.IsFinite(d) ? d : -7.0)).ToArray());
     }
 
     /// <summary>Every desugared built-in (and the primitive numeric ones) with one argument position missing.</summary>

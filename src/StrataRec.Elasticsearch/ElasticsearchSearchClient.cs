@@ -18,8 +18,9 @@ namespace StrataRec.Elasticsearch;
 /// string, and a missing value <c>null</c> (false in a Mustache section). A non-finite float fails the call: JSON has
 /// none.</para>
 /// <para>A hit's id is its <c>_id</c>, a string, or a field of its <c>_source</c>: a number for a pipeline keyed by
-/// int64, a string for one keyed by string. A hit without a score (a sort without <c>track_scores</c>) scores 0. An
-/// answer with an error, failed shards or skipped clusters fails the call: its hits are what the others had.</para>
+/// int64, a string for one keyed by string. A hit without a score (a sort without <c>track_scores</c>) is added with
+/// NaN, no score. An answer with an error, failed shards or skipped clusters fails the call: its hits are what the
+/// others had.</para>
 /// </remarks>
 public sealed class ElasticsearchSearchClient : IServiceClient, ILoadable, IDisposable
 {

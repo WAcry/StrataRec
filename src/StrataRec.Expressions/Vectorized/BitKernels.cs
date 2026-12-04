@@ -50,6 +50,42 @@ internal static class BitKernels
         }
     }
 
+    public static void Finite(ReadOnlySpan<double> a, Span<ulong> dst, int n)
+    {
+        ref var ra = ref MemoryMarshal.GetReference(a);
+        var i = 0;
+        if (Vector256.IsHardwareAccelerated)
+        {
+            var infinity = Vector256.Create(double.PositiveInfinity);
+            for (; i + 64 <= n; i += 64)
+            {
+                ulong w = 0;
+                for (var j = 0; j < 64; j += 4)
+                {
+                    var va = Vector256.LoadUnsafe(ref ra, (nuint)(i + j));
+                    w |= (ulong)Vector256.LessThan(Vector256.Abs(va), infinity).ExtractMostSignificantBits() << j;
+                }
+
+                dst[i >> 6] = w;
+            }
+        }
+
+        for (; i < n; i += 64)
+        {
+            ulong w = 0;
+            var count = Math.Min(64, n - i);
+            for (var j = 0; j < count; j++)
+            {
+                if (double.IsFinite(a[i + j]))
+                {
+                    w |= 1UL << j;
+                }
+            }
+
+            dst[i >> 6] = w;
+        }
+    }
+
     public static void Compare(IrOp op, ReadOnlySpan<long> a, ReadOnlySpan<long> b, long bScalar, bool bIsScalar, Span<ulong> dst, int n)
     {
         switch (op)

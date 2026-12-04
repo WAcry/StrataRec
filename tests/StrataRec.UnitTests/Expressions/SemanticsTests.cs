@@ -68,13 +68,52 @@ public class SemanticsTests
         ExprAssert.Rows(f, "col.x ?? col.y", 1.5, 20.0, 3.0, 40.0);
         ExprAssert.Rows(f, "col.x ?? -1", 1.5, -1.0, 3.0, -1.0);
         ExprAssert.Rows(f, "has(col.x)", true, false, true, false);
-        ExprAssert.Rows(f, "has(col.x / 0.0)", true, false, true, false);
         ExprAssert.Rows(f, "has(col.y)", true, true, true, true);
         ExprAssert.Rows(f, "col.x + col.y", 11.5, null, 33.0, null);
         ExprAssert.Rows(f, "(col.c ?? false) ? 'yes' : 'no'", "yes", "no", "no", "yes");
         ExprAssert.Rows(f, "col.c ? 1 : 2", 1L, 2L, null, 1L);
         ExprAssert.Rows(f, "col.c ? true : col.c", true, false, null, true);
         ExprAssert.Rows(f, "col.c ?? col.y > 15.0", true, false, true, true);
+    }
+
+    [Fact]
+    public void Coalesce_And_Has_TakeNaNAndInfinity_AsNoValue_AsAColumnStoresThem()
+    {
+        var f = new ExprFixture(capacity: 8)
+            .Col("col.a", "float64").Col("col.b", "float64").Col("col.n", "float64?")
+            .Col("col.v", "list<float64>").Col("col.w", "list<float32>?")
+            .Ctx("ctx.x", "float64", ScalarValue.FromFloat64(double.NaN))
+            .Ctx("ctx.v", "list<float64>", ScalarValue.FromFloat64List(new[] { 1.0, double.PositiveInfinity }))
+            .Build(4);
+        f.Fill<double>("col.a", 1, 0, 1, -1);
+        f.Fill<double>("col.b", 2, 0, 0, 0);
+        f.Fill<double>("col.n", 1.5, null, double.NaN, double.NegativeInfinity);
+        var v = f.Buffer<ListColumn<double>>("col.v");
+        v.Set(0, new[] { 1.0, 2 });
+        v.Set(1, new[] { double.NaN });
+        v.Set(2, Array.Empty<double>());
+        v.Set(3, new[] { 1.0, double.NegativeInfinity });
+        var w = f.Buffer<ListColumn<float>>("col.w");
+        w.Set(0, new[] { float.NaN });
+        w.SetMissing(1);
+        w.Set(2, new[] { 0.5f });
+        w.Set(3, Array.Empty<float>());
+
+        ExprAssert.Rows(f, "(col.a / col.b) ?? 7.0", 0.5, 7.0, 7.0, 7.0);
+        ExprAssert.Rows(f, "has(col.a / col.b)", true, false, false, false);
+        ExprAssert.Rows(f, "col.n ?? 7.0", 1.5, 7.0, 7.0, 7.0);
+        ExprAssert.Rows(f, "has(col.n)", true, false, false, false);
+        ExprAssert.Rows(f, "(col.a / col.b) ?? col.n", 0.5, null, double.NaN, double.NegativeInfinity);
+        ExprAssert.Rows(f, "has(col.v)", true, false, true, false);
+        ExprAssert.Rows(f, "size(col.v ?? [9.0, 9.0, 9.0])", 2, 3, 0, 3);
+        ExprAssert.Rows(f, "has(col.w)", false, false, true, true);
+        ExprAssert.Rows(f, "size(col.w ?? [9.0, 9.0, 9.0])", 3, 3, 1, 0);
+        ExprAssert.Rows(f, "ctx.x ?? col.a", 1.0, 0.0, 1.0, -1.0);
+        ExprAssert.Scalar(f, "ctx.x ?? 2.0", 2.0);
+        ExprAssert.Scalar(f, "has(ctx.x)", false);
+        ExprAssert.Scalar(f, "has(ctx.v)", false);
+        ExprAssert.Scalar(f, "(0.0 / 0.0) ?? 1.0", 1.0);
+        ExprAssert.Scalar(f, "has(log(0.0))", false);
     }
 
     [Fact]

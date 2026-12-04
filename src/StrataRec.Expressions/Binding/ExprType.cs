@@ -35,6 +35,10 @@ internal readonly record struct ExprType(TypeKind Kind, bool Nullable, int Lengt
 
     public bool IsNumeric => Kind is TypeKind.Int or TypeKind.Float;
 
+    /// <summary>True when <c>has()</c> can be false: the type is nullable, or holds floats, since a NaN or ±∞ (or a float
+    /// list holding one) has no value, as a column stores it.</summary>
+    public bool MayLackValue => Nullable || Kind is TypeKind.Float or TypeKind.ListFloat;
+
     public bool IsList => IsListKind(Kind);
 
     public static bool IsListKind(TypeKind kind) => kind is TypeKind.ListBool or TypeKind.ListInt or TypeKind.ListFloat or TypeKind.ListString;

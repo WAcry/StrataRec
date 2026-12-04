@@ -1,5 +1,7 @@
 using StrataRec.Artifacts.Model;
+using StrataRec.Core.Bindings;
 using StrataRec.Core.Keys;
+using StrataRec.Core.Services;
 using StrataRec.Core.Values;
 using StrataRec.Experiments.Compilation;
 using StrataRec.Hosting.Workspace;
@@ -142,6 +144,54 @@ public sealed class RecallMergeTests
         Assert.Equal(("RECALL_UNKNOWN_SOURCE", "/nodes/recall/config/source_columns/aa"), (error.Code, error.Pointer));
     }
 
+    [Theory]
+    [InlineData("""{ "type": "float64?" }""", null)]
+    [InlineData("""{ "type": "float64", "default": -1.0 }""", -1.0)]
+    public async Task AnItemASourceGaveNoScore_HasTheBestScoreAnotherSourceGave_OrTheColumnsDefaultOrMissing(string declared, double? unscored)
+    {
+        var plan = Compile("int64", columns: $$""" "columns": { "recall.best_score": {{declared}} }, """, sources: Unscored);
+
+        var result = await Run(plan);
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Equal([(3L, -0.3), (9, unscored), (5, -0.5), (11, 0.1)], result.Items.Select(item => (item.Id.Int64Value, Double(item.Columns["score"]))));
+    }
+
+    [Fact]
+    public async Task AnItemNoSourceGaveAScore_FailsTheNode_WhenTheScoreColumnIsUndeclared_SayingHowToDeclareIt()
+    {
+        var result = await Run(Compile("int64", sources: Unscored));
+
+        Assert.False(result.Succeeded);
+        Assert.Equal("node 'recall' failed: left non-nullable column 'recall.best_score' without a value on 1 of 4 live rows "
+                     + "(1 NaN or ±∞, and no default): declare it under /columns with a \"default\", or as float64?", result.Error);
+    }
+
+    // "b" answers like a search sorted by a field: ids without scores.
+    private const string Unscored = """
+        "b": { "client": "unscored@1" },
+        "a": { "client": "memory_list@1", "items": [ { "id": 3, "score": -0.3 }, { "id": 5, "score": -0.5 } ] },
+        "c": { "client": "memory_list@1", "items": [ { "id": 11, "score": 0.1 } ] }
+        """;
+
+    private sealed class UnscoredSearch : IBindingFactory<IServiceClient>, IServiceClient
+    {
+        public string Type => "unscored@1";
+
+        public Type SettingsType => typeof(NoSettings);
+
+        public IServiceClient Create(BindingContext context) => this;
+
+        public ValueTask<ServiceStatus> CallAsync(ServiceCall call, IServiceResponse response, CancellationToken cancellationToken)
+        {
+            response.AddItem(3, double.NaN);
+            response.AddItem(9, double.NaN);
+            return ValueTask.FromResult(ServiceStatus.Ok);
+        }
+    }
+
+    private sealed class NoSettings;
+
     private static long? Long(ScalarValue value) => value.IsMissing ? null : value.AsInt64();
 
     private static double? Double(ScalarValue value) => value.IsMissing ? null : value.AsFloat64();
@@ -191,6 +241,9 @@ public sealed class RecallMergeTests
         var workspace = ConfigWorkspace.Load(root, diagnostics);
         var request = workspace.CreateCompileRequest("recall", "local", diagnostics);
         Assert.False(diagnostics.HasErrors, string.Join("\n", diagnostics.Items));
-        return PlanCompiler.Compile(request!, new Pipeline.Planning.PlanEnvironment { BaseDirectory = root });
+        return PlanCompiler.Compile(request!, new Pipeline.Planning.PlanEnvironment
+        {
+            BaseDirectory = root, Bindings = Pipeline.Planning.PlanEnvironment.DefaultBindings().Add(new UnscoredSearch()),
+        });
     }
 }
