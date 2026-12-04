@@ -42,9 +42,14 @@ public sealed class ServiceDigestCostTests
         var duplicated = inputs.Append(NamedInput.FromFloat32("input_7", [], new[] { 2f })).ToArray();
 
         var again = Assert.Throws<ArgumentException>(() => OperatorContext.CheckInputs(new ServiceCall { Service = "s", Inputs = duplicated }));
-        var start = Stopwatch.GetTimestamp();
-        OperatorContext.CheckInputs(new ServiceCall { Service = "s", Inputs = inputs });
-        var elapsed = Stopwatch.GetElapsedTime(start);
+        var elapsed = TimeSpan.MaxValue;
+        for (var round = 0; round < 3; round++)
+        {
+            // The best of three: a pause of the process or the machine stretches one round, a quadratic check every one.
+            var start = Stopwatch.GetTimestamp();
+            OperatorContext.CheckInputs(new ServiceCall { Service = "s", Inputs = inputs });
+            elapsed = TimeSpan.FromTicks(Math.Min(elapsed.Ticks, Stopwatch.GetElapsedTime(start).Ticks));
+        }
 
         Assert.StartsWith("The call names input 'input_7' twice", again.Message, StringComparison.Ordinal);
         Assert.True(elapsed < TimeSpan.FromMilliseconds(100), $"checking 16,384 names took {elapsed.TotalMilliseconds:F1} ms");

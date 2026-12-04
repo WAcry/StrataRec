@@ -7,6 +7,9 @@
     <OutputType>Exe</OutputType>
     <UseMicrosoftTestingPlatformRunner>true</UseMicrosoftTestingPlatformRunner>
     <RootNamespace>StrataRec.UnitTests</RootNamespace>
+    <!-- The allocation tests read GC.GetAllocatedBytesForCurrentThread, which a background GC can raise by an allocation
+         context's unused bytes while the thread allocates nothing; a blocking GC keeps it exact. -->
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
   </PropertyGroup>
 
   <ItemGroup>
