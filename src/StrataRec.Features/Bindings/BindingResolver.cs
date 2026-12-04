@@ -138,7 +138,10 @@ public sealed class BindingResolver
     {
         if (ex is BindingException binding)
         {
-            Diagnostics.Error(SettingsCode, Artifact, kind.Pointer(name) + binding.Pointer, binding.Reason, binding.Hint);
+            Diagnostics.Add(new ConfigDiagnostic(DiagnosticSeverity.Error, SettingsCode, Artifact, kind.Pointer(name) + binding.Pointer, binding.Reason, binding.Hint)
+            {
+                Confidential = binding.Confidential,
+            });
         }
         else
         {

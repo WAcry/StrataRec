@@ -41,6 +41,9 @@ public sealed class BindingException : Exception
     public string Reason { get; }
 
     public string? Hint { get; }
+
+    /// <summary>The value at <see cref="Pointer"/> may be a credential written by mistake: tools show where it is, never its text.</summary>
+    public bool Confidential { get; init; }
 }
 
 /// <summary>

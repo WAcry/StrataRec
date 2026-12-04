@@ -248,7 +248,7 @@ public sealed class BindingLifetimeTests
 
         Assert.False(load.Applied);
         var error = Assert.Single(load.Diagnostics, d => d.Code == "BINDING_SETTINGS"); // and the tap that reads the node's inputs
-        Assert.Equal(("BINDING_SETTINGS", "bindings:local", "/services/ctr_model/credentials"), (error.Code, error.Artifact, error.Pointer));
+        Assert.Equal(("BINDING_SETTINGS", "bindings:local", "/services/ctr_model/credentials", true), (error.Code, error.Artifact, error.Pointer, error.Confidential));
         Assert.DoesNotContain(Pasted, string.Join("\n", load.Diagnostics) + string.Join("\n", logs.Entries.Select(e => e.Message)), StringComparison.Ordinal);
     }
 

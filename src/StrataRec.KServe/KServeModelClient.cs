@@ -95,13 +95,6 @@ public sealed class KServeModelClient : IServiceClient, ILoadable, IDisposable
             throw new IOException($"The server at {Endpoint} did not give the metadata of model '{Model}'{Of(version)}: {ex.StatusCode}: {ex.Status.Detail}", ex);
         }
 
-        // A server may answer for the model whatever the version asked (KServe's Python server does).
-        if (version is not null && metadata.Versions.Count > 0 && !metadata.Versions.Contains(version))
-        {
-            throw new BindingException("/model", $"The server at {Endpoint} serves model '{Model}' in version {string.Join(", ", metadata.Versions)}, not version '{version}'.",
-                "ask for a version the server serves, or none for its default");
-        }
-
         return new ServiceSignature(Specs(metadata.Inputs, "input"), Specs(metadata.Outputs, "output"));
     }
 
@@ -127,9 +120,13 @@ public sealed class KServeModelClient : IServiceClient, ILoadable, IDisposable
             return ServiceStatus.Failed($"Model '{Model}'{Of(call.Version)} at {Endpoint}: {ex.StatusCode}: {ex.Status.Detail}");
         }
 
-        if (call.Version is { } asked && answer.ModelVersion.Length > 0 && !string.Equals(answer.ModelVersion, asked, StringComparison.Ordinal))
+        // Only the answer says which version ran: a server may serve its default whatever the version asked (KServe's
+        // Python server does), and the metadata's versions need not be model versions (MLServer's are its dependencies').
+        if (call.Version is { } asked && !string.Equals(answer.ModelVersion, asked, StringComparison.Ordinal))
         {
-            return ServiceStatus.Failed($"Model '{Model}'{Of(call.Version)} at {Endpoint} answered from version '{answer.ModelVersion}'.");
+            return ServiceStatus.Failed(answer.ModelVersion.Length == 0
+                ? $"Model '{Model}'{Of(call.Version)} at {Endpoint} answered without naming its version, so the version it ran is not known."
+                : $"Model '{Model}'{Of(call.Version)} at {Endpoint} answered from version '{answer.ModelVersion}'.");
         }
 
         return Read(call, answer, response) is { } error ? ServiceStatus.Failed(error) : ServiceStatus.Ok;
@@ -333,18 +330,21 @@ public sealed partial class KServeModelClientFactory : BindingFactory<IServiceCl
         const string Endpoint = "write it as http://host:port (HTTP/2 without TLS, e.g. Triton's http://triton.internal:8001) or https://host:port, without a path";
         if (!Uri.TryCreate(settings.Endpoint, UriKind.Absolute, out var endpoint) || endpoint.Scheme is not ("http" or "https"))
         {
-            throw new BindingException("/endpoint", "'endpoint' is not an http:// or https:// URI.", Endpoint);
+            throw new BindingException("/endpoint", "'endpoint' is not an http:// or https:// URI.", Endpoint) { Confidential = true };
         }
 
         if (endpoint.UserInfo.Length > 0 || endpoint.Query.Length > 0 || endpoint.Fragment.Length > 0)
         {
             throw new BindingException("/endpoint", "'endpoint' has a user name, a query or a fragment: a credential is not written in the endpoint.",
-                Endpoint + ", and send a credential as a header from the host's secret store: \"headers\": { \"authorization\": \"secret://<name>\" }");
+                Endpoint + ", and send a credential as a header from the host's secret store: \"headers\": { \"authorization\": \"secret://<name>\" }")
+            {
+                Confidential = true,
+            };
         }
 
         if (endpoint.AbsolutePath != "/")
         {
-            throw new BindingException("/endpoint", "'endpoint' has a path.", Endpoint);
+            throw new BindingException("/endpoint", "'endpoint' has a path.", Endpoint) { Confidential = true };
         }
 
         if (settings.Model is { Length: 0 })
@@ -364,6 +364,12 @@ public sealed partial class KServeModelClientFactory : BindingFactory<IServiceCl
                 {
                     throw new BindingException(pointer, $"'{name}' is not a header kserve_v2@1 can set.",
                         "name a header in lowercase letters, digits and '-', other than content-type, te and grpc-…, which the protocol sets");
+                }
+
+                if (name is "connection" or "keep-alive" or "proxy-connection" or "transfer-encoding" or "upgrade")
+                {
+                    throw new BindingException(pointer, $"'{name}' is a header of an HTTP/1 connection, which HTTP/2 does not carry.",
+                        "drop it: gRPC runs over HTTP/2 (RFC 9113 section 8.2.2)");
                 }
 
                 using (var probe = new HttpRequestMessage())

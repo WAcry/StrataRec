@@ -76,8 +76,8 @@ public sealed class BindingContext
     /// </summary>
     /// <param name="pointer">The value's pointer within the binding, e.g. <c>/password</c>: errors are reported there,
     /// now and when the reference is resolved.</param>
-    /// <exception cref="BindingException">The value is not a <c>secret://</c> reference with a name. The message never
-    /// quotes it.</exception>
+    /// <exception cref="BindingException">The value is not a <c>secret://</c> reference with a name; it is
+    /// <see cref="BindingException.Confidential"/>.</exception>
     public SecretReference SecretReference(JsonElement value, string pointer)
     {
         ArgumentNullException.ThrowIfNull(pointer);
@@ -86,7 +86,10 @@ public sealed class BindingContext
         {
             var setting = SettingName(pointer);
             throw new BindingException(pointer, $"'{setting}' must be a reference to a secret, not a value.",
-                $"write \"{setting}\": \"{Bindings.SecretReference.Scheme}<name>\" and add the secret <name> to the host's secret store");
+                $"write \"{setting}\": \"{Bindings.SecretReference.Scheme}<name>\" and add the secret <name> to the host's secret store")
+            {
+                Confidential = true,
+            };
         }
 
         return new SecretReference(text[Bindings.SecretReference.Scheme.Length..], pointer, Secrets);

@@ -83,6 +83,28 @@ public sealed class DiagnosticLocationCliTests : IDisposable
         Assert.EndsWith("^", lines[at + 2]);
     }
 
+    [Theory]
+    [InlineData("\"headers\": { \"authorization\": \"Bearer p4ss-pasted\" }", "/services/ctr_model/headers/authorization", "\"authorization\"")]
+    [InlineData("\"endpoint\": \"http://admin:p4ss-pasted@triton:8001\"", "/services/ctr_model/endpoint", "\"endpoint\": \"http://admin")]
+    public void Text_ACredentialWrittenAsAValue_IsAtItsSetting_WithoutItsSourceLine(string setting, string pointer, string at)
+    {
+        var endpoint = setting.StartsWith("\"endpoint", StringComparison.Ordinal) ? string.Empty : "\"endpoint\": \"http://triton:8001\", ";
+        var root = Workspace(("bindings/local.jsonc",
+            """
+            "client": "linear@1",
+                  "outputs": { "p_click": { "bias": -1.5, "weights": { "smoothed_ctr": 12.0, "log_followers": 0.05 }, "activation": "sigmoid" } }
+            """,
+            $"\"client\": \"kserve_v2@1\", {endpoint}{setting}"));
+
+        var lines = ValidateText(root, expectedErrors: 1);
+
+        var (line, column) = Position(root, "bindings/local.jsonc", at);
+        var error = lines.FindIndex(l => l.StartsWith($"{root}/bindings/local.jsonc:{line}:{column}: error BINDING_SETTINGS {pointer}: ", StringComparison.Ordinal));
+        Assert.True(error >= 0, string.Join("\n", lines));
+        Assert.StartsWith("    hint: ", lines[error + 1], StringComparison.Ordinal);
+        Assert.DoesNotContain(lines, l => l.Contains("p4ss", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void Json_EveryLocatedDiagnostic_HasFileLineAndColumn()
     {

@@ -51,6 +51,9 @@ public sealed record ConfigDiagnostic(
     /// </summary>
     public string? Brief { get; init; }
 
+    /// <summary>The value at <see cref="Pointer"/> may be a credential written by mistake: a tool shows where it is, never its text.</summary>
+    public bool Confidential { get; init; }
+
     /// <summary><c>error</c>, <c>warning</c> or <c>info</c>, as tools print it.</summary>
     public string SeverityName => Severity switch
     {

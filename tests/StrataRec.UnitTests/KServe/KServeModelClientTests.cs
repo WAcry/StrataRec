@@ -69,24 +69,22 @@ public sealed class KServeModelClientTests
         Assert.Equal("The server at http://triton:8001/ did not give the metadata of model 'ctr': Unavailable: connection refused", down.Message);
     }
 
-    [Fact]
-    public async Task AVersionAskedFor_IsTheVersionServed_OrTheModelFails()
+    [Theory]
+    [InlineData("1", "1", null)]
+    [InlineData(null, "", null)]
+    [InlineData(null, "4", null)]
+    [InlineData("9", "1", "Model 'ctr' version '9' at http://triton:8001/ answered from version '1'.")]
+    [InlineData("9", "", "Model 'ctr' version '9' at http://triton:8001/ answered without naming its version, so the version it ran is not known.")]
+    public async Task AVersionAskedFor_IsServed_OnlyWhenTheAnswerNamesIt(string? asked, string answered, string? error)
     {
-        _server.Metadata = _ => new ModelMetadataResponse { Name = "ctr", Versions = { "1", "2" } };
+        _server.Metadata = _ => new ModelMetadataResponse { Name = "ctr", Versions = { "sklearn/0.20.1" } };
+        _server.Infer = _ => new ModelInferResponse { ModelName = "ctr", ModelVersion = answered };
         var client = Create();
 
-        var unserved = await Assert.ThrowsAsync<BindingException>(async () => await client.DescribeAsync("ctr", "9", Ct));
-        await client.DescribeAsync("ctr", "2", Ct);
-        _server.Infer = request => new ModelInferResponse { ModelName = "ctr", ModelVersion = "1" };
-        var other = await client.CallAsync(Call([], version: "9"), new Outputs(), Ct);
-        var same = await client.CallAsync(Call([], version: "1"), new Outputs(), Ct);
-        var serversDefault = await client.CallAsync(Call([]), new Outputs(), Ct);
+        await client.DescribeAsync("ctr", asked, Ct);
+        var status = await client.CallAsync(Call([], asked), new Outputs(), Ct);
 
-        Assert.Equal("/model", unserved.Pointer);
-        Assert.Equal("The server at http://triton:8001/ serves model 'ctr' in version 1, 2, not version '9'.", unserved.Reason);
-        Assert.Equal("Model 'ctr' version '9' at http://triton:8001/ answered from version '1'.", other.Error);
-        Assert.True(same.Succeeded, same.Error);
-        Assert.True(serversDefault.Succeeded, serversDefault.Error);
+        Assert.Equal(error is null ? ServiceStatus.Ok : ServiceStatus.Failed(error), status);
     }
 
     [Theory]
@@ -114,12 +112,17 @@ public sealed class KServeModelClientTests
     [Fact]
     public async Task ACall_SendsEachInputRawAtItsDeclaredType_AndReadsTheOutputsAsked()
     {
-        _server.Infer = request => Answer(request.Outputs.Select(o => o.Name).ToArray(),
-            ("p_click", "FP32", [2], MemoryMarshal.AsBytes<float>([0.25f, 0.75f]).ToArray()),
-            ("ids", "INT64", [2, 1], MemoryMarshal.AsBytes<long>([7L, -1L]).ToArray()),
-            ("flag", "BOOL", [2], [1, 0]),
-            ("tag", "BYTES", [2], Bytes("é", "")),
-            ("unasked", "FP32", [1], new byte[4]));
+        _server.Infer = request =>
+        {
+            var answer = Answer(request.Outputs.Select(o => o.Name).ToArray(),
+                ("p_click", "FP32", [2], MemoryMarshal.AsBytes<float>([0.25f, 0.75f]).ToArray()),
+                ("ids", "INT64", [2, 1], MemoryMarshal.AsBytes<long>([7L, -1L]).ToArray()),
+                ("flag", "BOOL", [2], [1, 0]),
+                ("tag", "BYTES", [2], Bytes("é", "")),
+                ("unasked", "FP32", [1], new byte[4]));
+            answer.ModelVersion = request.ModelVersion;
+            return answer;
+        };
         var response = new Outputs();
         var call = new ServiceCall
         {
@@ -290,6 +293,9 @@ public sealed class KServeModelClientTests
     [InlineData("""{ "endpoint": "http://triton:8001", "headers": { "authorization": "Bearer p4ss" } }""", "/headers/authorization", "secret://<name>")]
     [InlineData("""{ "endpoint": "http://triton:8001", "headers": { "proxy-authorization": "Basic p4ss" } }""", "/headers/proxy-authorization", "secret://<name>")]
     [InlineData("""{ "endpoint": "http://triton:8001", "headers": { "content-language": "en" } }""", "/headers/content-language", "request header")]
+    [InlineData("""{ "endpoint": "http://triton:8001", "headers": { "connection": "close" } }""", "/headers/connection", "HTTP/2")]
+    [InlineData("""{ "endpoint": "http://triton:8001", "headers": { "upgrade": "h2c" } }""", "/headers/upgrade", "HTTP/2")]
+    [InlineData("""{ "endpoint": "http://triton:8001", "headers": { "x-a": "a\u0000b" } }""", "/headers/x-a", "one line")]
     [InlineData("""{ "endpoint": "http://triton:8001", "model": "" }""", "/model", "leave 'model' out")]
     [InlineData("""{ "endpoint": "http://triton:8001", "headers": { "Authorization": "x" } }""", "/headers/Authorization", "lowercase")]
     [InlineData("""{ "endpoint": "http://triton:8001", "headers": { "grpc-timeout": "1S" } }""", "/headers/grpc-timeout", "which the protocol sets")]

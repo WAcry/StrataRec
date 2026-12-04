@@ -70,13 +70,13 @@ internal sealed class DiagnosticLocator
         var text = Text(path);
         if (diagnostic.Line is { } line)
         {
-            var source = text is not null && diagnostic.Column is not null ? LineOf(text, line) : null;
+            var source = text is not null && diagnostic.Column is not null && !diagnostic.Confidential ? LineOf(text, line) : null;
             return new SourceLocation(file, line, diagnostic.Column ?? 1, exact, source);
         }
 
         var at = text is not null ? JsoncLocator.Locate(text, diagnostic.Pointer, diagnostic.Offset) : null;
         return at is { } found
-            ? new SourceLocation(file, found.Line, found.Column, exact, LineOf(text!, found.Line))
+            ? new SourceLocation(file, found.Line, found.Column, exact, diagnostic.Confidential ? null : LineOf(text!, found.Line))
             : new SourceLocation(file, 1, 1, exact);
     }
 
