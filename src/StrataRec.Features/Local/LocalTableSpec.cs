@@ -16,13 +16,16 @@ namespace StrataRec.Features.Local;
 /// </summary>
 public sealed class LocalTableSpec
 {
+    private readonly Func<ISecretResolver?, IFeatureUpdateSource> _createBootstrap;
+
     private LocalTableSpec(
-        LocalTableSchema schema, LocalFeatureTableOptions options, JsonNode binding, IFeatureUpdateSource bootstrap, object owner,
-        string artifact, string pointer, string baseDirectory)
+        LocalTableSchema schema, LocalFeatureTableOptions options, JsonNode binding, string bootstrapType,
+        Func<ISecretResolver?, IFeatureUpdateSource> createBootstrap, object owner, string artifact, string pointer, string baseDirectory)
     {
         Schema = schema;
         Options = options;
-        Bootstrap = bootstrap;
+        BootstrapType = bootstrapType;
+        _createBootstrap = createBootstrap;
         Owner = owner;
         Artifact = artifact;
         Pointer = pointer;
@@ -65,8 +68,11 @@ public sealed class LocalTableSpec
         }
 
         var directory = BindingContext.PinBaseDirectory(baseDirectory);
-        var source = bootstrapFactory.Create(new BindingContext(sourceName, bootstrap.Settings, directory, secrets: null));
-        return new LocalTableSpec(schema, options, ArtifactSerializer.ToNode(binding), source, bootstrapFactory, artifact, pointer, directory);
+        var settings = bootstrap.Settings;
+        IFeatureUpdateSource Source(ISecretResolver? secrets) => bootstrapFactory.Create(new BindingContext(sourceName, settings, directory, secrets));
+        var checkedSettings = Source(null); // a factory checks the settings when it creates a source
+        return new LocalTableSpec(
+            schema, options, ArtifactSerializer.ToNode(binding), checkedSettings.SourceType, Source, bootstrapFactory, artifact, pointer, directory);
     }
 
     /// <summary>
@@ -101,16 +107,23 @@ public sealed class LocalTableSpec
 
         var what = new JsonObject { ["of"] = kind, ["origin"] = origin, ["memory"] = options.Cache.Memory, ["kept"] = options.Cache.Kept };
         return new LocalTableSpec(
-            schema, options, what, Cache.CacheWriterSource.Instance, owner, artifact, pointer, BindingContext.PinBaseDirectory(baseDirectory));
+            schema, options, what, Cache.CacheWriterSource.Instance.SourceType, static _ => Cache.CacheWriterSource.Instance, owner, artifact, pointer,
+            BindingContext.PinBaseDirectory(baseDirectory));
     }
 
     public LocalTableSchema Schema { get; }
 
     public LocalFeatureTableOptions Options { get; }
 
-    /// <summary>Loads the table (for a <c>cache</c> table, its writer). A table reused from an earlier plan keeps the source
-    /// it was loaded by, which has the same <see cref="Key"/>: the same settings, created by the same factory.</summary>
-    public IFeatureUpdateSource Bootstrap { get; }
+    /// <summary>The <see cref="IFeatureUpdateSource.SourceType"/> of the sources <see cref="CreateBootstrap"/> creates.</summary>
+    public string BootstrapType { get; }
+
+    /// <summary>
+    /// A source that loads the table (for a <c>cache</c> table, its writer), whose secrets resolve with
+    /// <paramref name="secrets"/>: a host runs one per table. A table reused from an earlier plan keeps the source it was
+    /// loaded by, which has the same <see cref="Key"/>: the same settings, created by the same factory.
+    /// </summary>
+    public IFeatureUpdateSource CreateBootstrap(ISecretResolver? secrets) => _createBootstrap(secrets);
 
     /// <summary>
     /// The runtime object whose data the table holds, compared by reference: the bootstrap source's factory for a
@@ -265,7 +278,7 @@ public sealed class LocalTableLoadException : Exception
                 $"the data needs more than max_bytes ({full.MaxBytes} B; the write would have taken the table to {full.RequiredBytes} B)"),
             _ => ExceptionText.Of(inner),
         };
-        return $"Local table {spec.Name} (source '{spec.Schema.Source}' in {spec.Artifact}) failed to load from {spec.Bootstrap.SourceType}: {reason}";
+        return $"Local table {spec.Name} (source '{spec.Schema.Source}' in {spec.Artifact}) failed to load from {spec.BootstrapType}: {reason}";
     }
 }
 

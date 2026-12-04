@@ -273,6 +273,7 @@ public sealed partial class BindingHost : IAsyncDisposable, IDisposable
         private readonly TaskCompletionSource _stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private Task? _run;
         private bool _stopping;
+        private IFeatureUpdateSource? _source;
 
         public TableEntry(BindingHost host, LocalTableSpec spec, LocalFeatureTable table)
         {
@@ -383,7 +384,7 @@ public sealed partial class BindingHost : IAsyncDisposable, IDisposable
                 try
                 {
                     var version = Table.Pin();
-                    LogLoaded(_host._logger, Spec.Name, Spec.Bootstrap.SourceType, version.RecordCount, version.Bytes);
+                    LogLoaded(_host._logger, Spec.Name, Spec.BootstrapType, version.RecordCount, version.Bytes);
                 }
                 catch (Exception)
                 {
@@ -405,8 +406,9 @@ public sealed partial class BindingHost : IAsyncDisposable, IDisposable
                 {
                     // A source may load synchronously before its first await (snapshot_files@1 does), so it starts on a
                     // thread of its own rather than on the caller's or a pool thread.
+                    var source = _source ??= Spec.CreateBootstrap(_host.Options.Secrets);
                     await Task.Factory.StartNew(
-                            () => Spec.Bootstrap.RunAsync(Table.Position, Table.Writer, token), token, TaskCreationOptions.LongRunning, TaskScheduler.Default)
+                            () => source.RunAsync(Table.Position, Table.Writer, token), token, TaskCreationOptions.LongRunning, TaskScheduler.Default)
                         .Unwrap().ConfigureAwait(false);
                     if (Table.IsLoaded)
                     {
@@ -414,7 +416,7 @@ public sealed partial class BindingHost : IAsyncDisposable, IDisposable
                     }
 
                     failure = new InvalidOperationException(
-                        $"{Spec.Bootstrap.SourceType} returned without loading the table: it completed no reload and wrote no checkpoint.");
+                        $"{Spec.BootstrapType} returned without loading the table: it completed no reload and wrote no checkpoint.");
                 }
                 catch (Exception) when (token.IsCancellationRequested)
                 {

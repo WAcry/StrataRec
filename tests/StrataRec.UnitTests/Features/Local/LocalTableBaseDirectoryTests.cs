@@ -77,7 +77,7 @@ public class LocalTableBaseDirectoryTests
     private static async Task<double> Load(LocalTableSpec spec)
     {
         var table = new LocalFeatureTable(spec.Schema, spec.Options);
-        await spec.Bootstrap.RunAsync(UpdatePosition.Empty, table.Writer, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+        await spec.CreateBootstrap(null).RunAsync(UpdatePosition.Empty, table.Writer, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
         var version = table.Pin();
         return version.Read(0, version.Find(EntityKey.FromInt64(1))).AsFloat64();
     }

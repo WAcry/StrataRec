@@ -23,9 +23,7 @@ public class BindingHostTableTests
     public async Task SpecsWithTheSameIdentityAndFactory_ShareOneTable_LoadedOnce()
     {
         using var host = new BindingHost();
-        var first = new ScriptedSource(Load(1));
-        var second = new ScriptedSource(Load(2));
-        var factory = new Sources(first, second, new ScriptedSource(Load(3))); // one per spec, as a real factory creates them
+        var factory = new FreshSources();
         using var a = host.OpenLease();
         using var b = host.OpenLease();
 
@@ -38,9 +36,22 @@ public class BindingHostTableTests
         Assert.Equal(2, host.TableCount);
         Assert.Empty(await a.WaitLoadedAsync(TestContext.Current.CancellationToken));
         Assert.Empty(await b.WaitLoadedAsync(TestContext.Current.CancellationToken));
-        Assert.Equal(1, first.Runs);
-        Assert.Equal(0, second.Runs);
+        Assert.Equal(2, factory.Created.Sum(s => s.Runs));
         Assert.Equal(1.0, Read(tableB, 1));
+    }
+
+    [Fact]
+    public async Task ASourceResolvesTheSecretsItsBindingNames_WithTheHostsStore()
+    {
+        using var host = new BindingHost(new BindingHostOptions { Secrets = new SecretStore(("feed_token", "t0k3n")) });
+        var factory = new SecretSources();
+        using var lease = host.OpenLease();
+
+        var table = lease.Acquire(Spec(factory, bootstrap: """{ "source": "secret@1", "token": "secret://feed_token" }"""));
+
+        Assert.Empty(await lease.WaitLoadedAsync(TestContext.Current.CancellationToken));
+        Assert.Equal(["t0k3n"], factory.Resolved);
+        Assert.Equal(1.0, Read(table, 1));
     }
 
     [Fact]
@@ -491,13 +502,13 @@ public class BindingHostTableTests
         Assert.False(table.IsLoaded);
     }
 
-    private static LocalTableSpec Spec(IBindingFactory<IFeatureUpdateSource> factory, string maxBytes = "1MiB")
+    private static LocalTableSpec Spec(IBindingFactory<IFeatureUpdateSource> factory, string maxBytes = "1MiB", string bootstrap = """{ "source": "scripted@1" }""")
     {
         var entity = StrataRec.Features.Catalog.EntityDefinition.Of(
             "item", StrataRec.Features.Catalog.EntityKeyPartDefinition.EntityId(EntityKeyType.Int64));
         var schema = new LocalTableSchema("item_store", entity.Name, EntityKeyType.Int64, LocalTableMode.Local, new[] { new LocalTableField("score", ColumnType.Float64) });
         var binding = ArtifactSerializer.Deserialize<FeatureSourceBinding>(
-            $$"""{ "mode": "local", "max_bytes": "{{maxBytes}}", "bootstrap": { "source": "scripted@1" } }""");
+            $$"""{ "mode": "local", "max_bytes": "{{maxBytes}}", "bootstrap": {{bootstrap}} }""");
         ByteSize.TryParse(maxBytes, out var bytes);
         return LocalTableSpec.Create(
             schema, new LocalFeatureTableOptions { MaxBytes = bytes }, binding, factory, "item_store", "bindings:test", "/sources/item_store", null);
@@ -575,20 +586,70 @@ public class BindingHostTableTests
         }
     }
 
+    private sealed class SecretStore(params (string Name, string Value)[] secrets) : ISecretResolver
+    {
+        public ValueTask<string?> ResolveAsync(string name, CancellationToken cancellationToken)
+        {
+            foreach (var (n, v) in secrets)
+            {
+                if (n == name)
+                {
+                    return ValueTask.FromResult<string?>(v);
+                }
+            }
+
+            return ValueTask.FromResult<string?>(null);
+        }
+    }
+
+    private sealed class SecretSettings
+    {
+        public required SecretReference Token { get; init; }
+    }
+
+    /// <summary>Sources that resolve their binding's secret when they run, as a stream's credentials are.</summary>
+    private sealed class SecretSources : BindingFactory<IFeatureUpdateSource, SecretSettings>
+    {
+        public ConcurrentQueue<string> Resolved { get; } = new();
+
+        public override string Type => "secret@1";
+
+        protected override IFeatureUpdateSource Create(SecretSettings settings, BindingContext context) => new ScriptedSource(async (from, writer, ct) =>
+        {
+            Resolved.Enqueue((await settings.Token.ResolveAsync(ct)).Reveal());
+            await Load(1)(from, writer, ct);
+        });
+    }
+
     private sealed class UnreadableException : Exception
     {
         public override string Message => throw new InvalidOperationException("the message failed");
     }
 
-    private sealed class Sources(params IFeatureUpdateSource[] sources) : IBindingFactory<IFeatureUpdateSource>
+    private sealed class Sources(IFeatureUpdateSource source) : IBindingFactory<IFeatureUpdateSource>
     {
-        private int _created;
+        public string Type => "scripted@1";
+
+        public Type SettingsType => typeof(NoSettings);
+
+        public IFeatureUpdateSource Create(BindingContext context) => source;
+    }
+
+    /// <summary>A new source each time, as a real factory creates them.</summary>
+    private sealed class FreshSources : IBindingFactory<IFeatureUpdateSource>
+    {
+        public ConcurrentQueue<ScriptedSource> Created { get; } = new();
 
         public string Type => "scripted@1";
 
         public Type SettingsType => typeof(NoSettings);
 
-        public IFeatureUpdateSource Create(BindingContext context) => sources[Math.Min(_created++, sources.Length - 1)];
+        public IFeatureUpdateSource Create(BindingContext context)
+        {
+            var source = new ScriptedSource(Load(1));
+            Created.Enqueue(source);
+            return source;
+        }
     }
 
     /// <summary>
