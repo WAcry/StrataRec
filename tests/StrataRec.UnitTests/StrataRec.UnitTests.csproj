@@ -48,6 +48,7 @@
     <Compile Include="..\Shared\DisposedTokens.cs" LinkBase="Shared" />
     <Compile Include="..\Shared\TestTemp.cs" LinkBase="Shared" />
     <Compile Include="..\Shared\ReleaseStores.cs" LinkBase="Shared" />
+    <Compile Include="..\Shared\Artifacts\*.cs" LinkBase="Shared\Artifacts" />
     <Compile Include="..\Shared\S3\*.cs" LinkBase="Shared\S3" />
     <Compile Include="..\Shared\KServe\*.cs" LinkBase="Shared\KServe" />
   </ItemGroup>

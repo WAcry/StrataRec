@@ -34,11 +34,14 @@
     <ProjectReference Include="..\..\src\StrataRec.Redis\StrataRec.Redis.csproj" />
     <ProjectReference Include="..\..\src\StrataRec.S3\StrataRec.S3.csproj" />
     <ProjectReference Include="..\..\src\StrataRec.KServe\StrataRec.KServe.csproj" />
+    <ProjectReference Include="..\..\src\StrataRec.Elasticsearch\StrataRec.Elasticsearch.csproj" />
+    <ProjectReference Include="..\..\src\StrataRec.Kafka\StrataRec.Kafka.csproj" />
     <ProjectReference Include="..\..\src\StrataRec.Llm\StrataRec.Llm.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <Compile Include="..\Shared\*.cs" LinkBase="Shared" />
+    <Compile Include="..\Shared\Artifacts\*.cs" LinkBase="Shared\Artifacts" />
     <Compile Include="..\Shared\S3\*.cs" LinkBase="Shared\S3" />
     <Compile Include="..\Shared\KServe\*.cs" LinkBase="Shared\KServe" />
     <!-- The sample workspaces; not the build output of a sample project. -->

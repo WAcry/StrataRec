@@ -1,6 +1,4 @@
 using System.Collections.Concurrent;
-using System.ComponentModel;
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using StackExchange.Redis;
@@ -505,21 +503,17 @@ public sealed class RedisServer : IAsyncLifetime
     /// <summary>The password of the default user of <see cref="StartRequirePassAsync"/>'s server.</summary>
     public const string RequiredPassword = "right-secret";
 
-    private static readonly Lazy<string?> WhyDockerUnavailable = new(() => Docker("info", "--format", "{{.ServerVersion}}").ExitCode == 0
-        ? null
-        : "docker is not available to start a Redis configured for this test (redis:7 with --requirepass)");
-
-    private readonly List<string> _containers = new();
+    private readonly Containers _containers = new();
     private ConnectionMultiplexer? _connection;
     private string? _requirePass;
 
     /// <summary>Why the Redis tests cannot run here, or null when they can.</summary>
-    public static string? Unavailable => Environment.GetEnvironmentVariable(Variable) is { Length: > 0 }
-        ? null
-        : DockerUnavailable is null ? null : $"no Redis to test against: set {Variable}=host:port of a Redis server, or make docker available to start redis:7";
+    public static string? Unavailable => Containers.Unavailable(Variable, "Redis", "host:port of a Redis server", "redis:7");
 
     /// <summary>Why this machine cannot start Redis containers, or null when it can.</summary>
-    public static string? DockerUnavailable => WhyDockerUnavailable.Value;
+    public static string? DockerUnavailable => Containers.DockerAvailable
+        ? null
+        : "docker is not available to start a Redis configured for this test (redis:7 with --requirepass)";
 
     public string Endpoint { get; private set; } = string.Empty;
 
@@ -535,7 +529,7 @@ public sealed class RedisServer : IAsyncLifetime
             return;
         }
 
-        Endpoint = Environment.GetEnvironmentVariable(Variable) is { Length: > 0 } endpoint ? endpoint : Start();
+        Endpoint = Containers.Named(Variable) ?? _containers.Start("redis:7", 6379);
         _connection = await ConnectedAsync(Endpoint);
     }
 
@@ -544,7 +538,7 @@ public sealed class RedisServer : IAsyncLifetime
     {
         if (_requirePass is null)
         {
-            var endpoint = Start("redis-server", "--requirepass", RequiredPassword);
+            var endpoint = _containers.Start("redis:7", 6379, command: ["redis-server", "--requirepass", RequiredPassword]);
             await (await ConnectedAsync(endpoint + ",password=" + RequiredPassword)).DisposeAsync();
             _requirePass = endpoint;
         }
@@ -559,67 +553,14 @@ public sealed class RedisServer : IAsyncLifetime
             await _connection.DisposeAsync();
         }
 
-        foreach (var container in _containers)
-        {
-            Docker("rm", "-f", container);
-        }
+        _containers.Dispose();
     }
 
-    private string Start(params string[] command)
-    {
-        var run = Docker(["run", "-d", "--rm", "-p", "127.0.0.1::6379", "redis:7", .. command]);
-        Assert.True(run.ExitCode == 0, "docker run redis:7 failed: " + run.Error);
-        var container = run.Output.Trim();
-        _containers.Add(container);
-        var port = Docker("port", container, "6379/tcp");
-        Assert.True(port.ExitCode == 0, "docker port failed: " + port.Error);
-        return port.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)[0];
-    }
-
-    /// <summary>A server accepts connections a moment after its container starts: retries until it answers, within a generous bound.</summary>
     private static async Task<ConnectionMultiplexer> ConnectedAsync(string configuration)
     {
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(60);
         var connection = await ConnectionMultiplexer.ConnectAsync(configuration + ",abortConnect=false,connectTimeout=2000");
-        while (true)
-        {
-            try
-            {
-                await connection.GetDatabase().PingAsync();
-                return connection;
-            }
-            catch (RedisException) when (DateTime.UtcNow < deadline)
-            {
-                await Task.Delay(100);
-            }
-        }
-    }
-
-    private static (int ExitCode, string Output, string Error) Docker(params string[] arguments)
-    {
-        var start = new ProcessStartInfo("docker") { RedirectStandardOutput = true, RedirectStandardError = true };
-        foreach (var argument in arguments)
-        {
-            start.ArgumentList.Add(argument);
-        }
-
-        try
-        {
-            using var process = Process.Start(start)!;
-            var output = process.StandardOutput.ReadToEndAsync();
-            var error = process.StandardError.ReadToEndAsync();
-            if (!process.WaitForExit(TimeSpan.FromMinutes(2)))
-            {
-                process.Kill();
-                return (-1, string.Empty, "docker " + arguments[0] + " did not finish");
-            }
-
-            return (process.ExitCode, output.GetAwaiter().GetResult(), error.GetAwaiter().GetResult());
-        }
-        catch (Win32Exception ex)
-        {
-            return (-1, string.Empty, ex.Message);
-        }
+        await Containers.ReadyAsync(() => connection.GetDatabase().PingAsync(), TimeSpan.FromSeconds(60));
+        return connection;
     }
 }
 

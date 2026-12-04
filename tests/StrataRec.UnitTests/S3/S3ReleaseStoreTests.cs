@@ -6,7 +6,6 @@ using StrataRec.Artifacts.Storage;
 using StrataRec.Hosting.Manifests;
 using StrataRec.S3;
 using StrataRec.Testing;
-using StrataRec.UnitTests.Artifacts;
 
 namespace StrataRec.UnitTests.S3;
 
