@@ -193,7 +193,7 @@ internal sealed class VectorProgram
                     return SourceSelectInstr.Conditional(t, Visit(a[0]), Visit(a[1]), Visit(a[2]));
                 case IrOp.Conditional:
                     return new SelectInstr(t, Visit(a[0]), Visit(a[1]), Visit(a[2]));
-                case IrOp.Coalesce when a[0].MayBeNonFinite:
+                case IrOp.Coalesce when a[0].Type.Kind is TypeKind.Float or TypeKind.ListFloat:
                     var has = IrNode.Make(IrOp.Has, ExprType.Bool, new[] { a[0] }, node.Start, node.Length);
                     return Lower(IrNode.Make(IrOp.Conditional, t, new[] { has, a[0], a[1] }, node.Start, node.Length));
                 case IrOp.Coalesce when IsSource(t):
@@ -201,7 +201,7 @@ internal sealed class VectorProgram
                 case IrOp.Coalesce:
                     return new CoalesceInstr(t, Visit(a[0]), Visit(a[1]));
                 case IrOp.Has:
-                    return new HasInstr(t, Visit(a[0]), a[0].MayBeNonFinite ? a[0].Type.Kind : null);
+                    return new HasInstr(t, Visit(a[0]), a[0].Type.Kind);
                 case IrOp.Size:
                     return new SizeInstr(a[0].Type.Kind, t, Visit(a[0]));
                 case IrOp.Contains:

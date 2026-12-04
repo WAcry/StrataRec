@@ -346,8 +346,8 @@ public class DifferentialTests(ITestOutputHelper output)
     {
         switch (buffer)
         {
-            case ScalarColumn<double> c: c.Set(row, garbage ? Garbage(random) : ColumnFloat(random, float32: false)); break;
-            case ScalarColumn<float> c: c.Set(row, (float)(garbage ? Garbage(random) : ColumnFloat(random, float32: true))); break;
+            case ScalarColumn<double> c: c.Set(row, garbage ? Garbage(random) : RandomFloat(random)); break;
+            case ScalarColumn<float> c: c.Set(row, (float)(garbage ? Garbage(random) : RandomFloat(random))); break;
             case ScalarColumn<long> c: c.Set(row, garbage ? (random.Next(2) == 0 ? long.MinValue : 0) : RandomInt(random)); break;
             case ScalarColumn<int> c: c.Set(row, garbage ? int.MinValue : (int)Math.Clamp(RandomInt(random), int.MinValue, int.MaxValue)); break;
             case ScalarColumn<bool> c: c.Set(row, random.Next(2) == 0); break;
@@ -373,19 +373,6 @@ public class DifferentialTests(ITestOutputHelper output)
         2 => double.MaxValue,
         _ => BitConverter.Int64BitsToDouble(random.NextInt64()),
     };
-
-    /// <summary>A column holds no NaN or ±∞ (its writers replace them), and the optimizer relies on it.</summary>
-    private static double ColumnFloat(Random random, bool float32)
-    {
-        while (true)
-        {
-            var v = RandomFloat(random);
-            if (float32 ? float.IsFinite((float)v) : double.IsFinite(v))
-            {
-                return v;
-            }
-        }
-    }
 
     private static double RandomFloat(Random random) =>
         random.Next(8) == 0 ? SpecialFloats[random.Next(SpecialFloats.Length)] : Math.Round((random.NextDouble() * 20) - 10, 3);

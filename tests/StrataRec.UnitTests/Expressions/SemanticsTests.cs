@@ -82,6 +82,7 @@ public class SemanticsTests
         var f = new ExprFixture(capacity: 8)
             .Col("col.a", "float64").Col("col.b", "float64").Col("col.n", "float64?").Col("col.k", "bool")
             .Col("col.v", "list<float64>").Col("col.w", "list<float32>?")
+            .Col("col.z", "float64").Col("col.m", "float64?").Col("col.u", "list<float64>")
             .Ctx("ctx.x", "float64", ScalarValue.FromFloat64(double.NaN))
             .Ctx("ctx.v", "list<float64>", ScalarValue.FromFloat64List(new[] { 1.0, double.PositiveInfinity }))
             .Ctx("ctx.w", "list<float32>", ScalarValue.FromFloat32List(new[] { float.NaN }))
@@ -100,6 +101,21 @@ public class SemanticsTests
         w.SetMissing(1);
         w.Set(2, new[] { 0.5f });
         w.Set(3, Array.Empty<float>());
+
+        // A column read is checked too: a node reads what it wrote before its commit, a probe the rows it dropped.
+        f.Fill<double>("col.z", 1, double.NaN, double.PositiveInfinity, -2);
+        f.Fill<double>("col.m", 1.5, null, double.NaN, double.NegativeInfinity);
+        var u = f.Buffer<ListColumn<double>>("col.u");
+        u.Set(0, new[] { 1.0, 2 });
+        u.Set(1, new[] { double.NaN });
+        u.Set(2, Array.Empty<double>());
+        u.Set(3, new[] { 1.0, double.NegativeInfinity });
+        ExprAssert.Rows(f, "has(col.z)", true, false, false, true);
+        ExprAssert.Rows(f, "col.z ?? 7.0", 1.0, 7.0, 7.0, -2.0);
+        ExprAssert.Rows(f, "has(col.m)", true, false, false, false);
+        ExprAssert.Rows(f, "col.m ?? 7.0", 1.5, 7.0, 7.0, 7.0);
+        ExprAssert.Rows(f, "has(col.u)", true, false, true, false);
+        ExprAssert.Rows(f, "size(col.u ?? [9.0, 9.0, 9.0])", 2, 3, 0, 3);
 
         ExprAssert.Rows(f, "(col.a / col.b) ?? 7.0", 0.5, 7.0, 7.0, 7.0);
         ExprAssert.Rows(f, "has(col.a / col.b)", true, false, false, false);

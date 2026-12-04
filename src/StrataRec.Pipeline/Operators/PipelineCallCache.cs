@@ -212,7 +212,7 @@ internal sealed class PipelineCallCache
     /// The format of the keys and records. A change of what a record holds or of what a key is built from changes it: the
     /// records another build wrote are then misses, never misread.
     /// </summary>
-    public const string Format = "stratarec.pipeline_call_cache/2026-11-27.2";
+    public const string Format = "stratarec.pipeline_call_cache/2026-12-04.1";
 
     private const int Kind = 3; // 1 and 2 are a service's call and item records (CachedServiceCall)
     private const int Header = 6; // kind, rows, id kind, columns, values, exposures

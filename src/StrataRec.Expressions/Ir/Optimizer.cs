@@ -65,12 +65,10 @@ internal sealed class Optimizer
 
         switch (node.Op)
         {
+            // No fold on the left side's type (has() of a non-nullable column is true): it would take the column out of
+            // the node's reads, and out of the checks that every row the node reads has it (ROW_SOURCE_AFTER_COLUMN).
             case IrOp.Coalesce when args[0].IsConst:
                 return ScalarOps.HasValue(args[0].Value) ? args[0] : args[1];
-            case IrOp.Coalesce when !args[0].MayLackValue:
-                return args[0];
-            case IrOp.Has when !args[0].MayLackValue:
-                return IrNode.Const(ScalarValue.FromBool(true), ExprType.Bool, node.Start, node.Length);
             case IrOp.And:
                 if (IsBool(args[0], out var a))
                 {

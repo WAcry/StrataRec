@@ -121,6 +121,8 @@ public sealed class UnwrittenAndUncommittedDataTests
     [Theory]
     [InlineData("", "", null)]
     [InlineData("", "\"y\": \"col.score.y\"", "output column 'y'")]
+    [InlineData("", "\"y\": \"has(col.score.y)\"", "output column 'y'")]
+    [InlineData("", "\"y\": \"col.score.y ?? 1.0\"", "output column 'y'")]
     [InlineData("\"use\": { \"order\": 90, \"op\": \"ExpressionScorer@1\", \"config\": { \"output_col\": \"score.z\", \"expr\": \"col.score.y\" } }", "", "'use'")]
     [InlineData("\"again\": { \"order\": 90, \"op\": \"Rows@1\", \"config\": { \"ids\": [4], \"output_col\": \"score.y\" } }", "", "row source 'again'")]
     [InlineData("\"rescore\": { \"order\": 90, \"op\": \"ExpressionScorer@1\", \"config\": { \"output_col\": \"score.y\", \"expr\": \"3.0\" } }", "\"y\": \"col.score.y\"", null)]
