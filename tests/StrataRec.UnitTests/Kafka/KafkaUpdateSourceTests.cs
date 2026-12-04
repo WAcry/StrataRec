@@ -163,8 +163,10 @@ public sealed class KafkaUpdateSourceTests : IDisposable
         _topic.Append(0, Record(1, 1, 1.0), Record(1, 2, 2.0));
         _growing.Position = position;
         var table = Table();
+        var source = Factory(partitionsEvery: TimeSpan.MaxValue) // no later look for partitions: the table holds what the first load read
+            .Create(Context("""{ "topic": "items", "properties": { "bootstrap.servers": "kafka:9092" }, "snapshot": { "source": "growing@1" } }"""));
 
-        await using var run = Run(Source(""", "snapshot": { "source": "growing@1" }"""), table);
+        await using var run = Run(source, table);
         await table.WhenLoaded.WaitAsync(Wait, Ct);
 
         Assert.Equal((2.0, 3.0), (Score(table, 1), Score(table, 3)));
@@ -377,9 +379,9 @@ public sealed class KafkaUpdateSourceTests : IDisposable
     private IFeatureUpdateSource Source(string? snapshot = null, IReadOnlyDictionary<string, Func<IFeatureTableWriter, IKafkaMessageDecoder>>? decoders = null, string? settings = null) =>
         Factory(decoders).Create(Context(settings ?? $$"""{ "topic": "items", "properties": { "bootstrap.servers": "kafka:9092" }{{snapshot}} }"""));
 
-    private KafkaUpdateSourceFactory Factory(IReadOnlyDictionary<string, Func<IFeatureTableWriter, IKafkaMessageDecoder>>? decoders = null) =>
+    private KafkaUpdateSourceFactory Factory(IReadOnlyDictionary<string, Func<IFeatureTableWriter, IKafkaMessageDecoder>>? decoders = null, TimeSpan? partitionsEvery = null) =>
         new(new BindingRegistry().Add(new SnapshotFilesUpdateSourceFactory()).Add(new VaultSnapshots()).Add(_growing).Add(new StubbornSnapshots()),
-            decoders, _topic.Open, TimeSpan.Zero, TimeSpan.Zero);
+            decoders, _topic.Open, TimeSpan.Zero, partitionsEvery ?? TimeSpan.Zero);
 
     private static BindingContext Context(string json)
     {

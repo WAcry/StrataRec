@@ -18,8 +18,8 @@ public sealed partial class BindingHeaders
     /// <summary>
     /// Checks <paramref name="headers"/>, the binding's <c>headers</c>. A name is a lowercase request header: not one of
     /// a body (<c>content-…</c>), of the connection or of a proxy (<c>connection</c>, <c>te</c>,
-    /// <c>accept-encoding</c>, <c>proxy-authorization</c>, …), which the HTTP client writes, and not one
-    /// <paramref name="reserved"/> says the binding's protocol sets.
+    /// <c>proxy-authorization</c>, …), which the HTTP client writes, and not one <paramref name="reserved"/> says the
+    /// binding's protocol sets.
     /// </summary>
     /// <exception cref="BindingException">At the header's pointer under <c>/headers</c>; <see cref="BindingException.Confidential"/>,
     /// as a header may hold a credential, and no message repeats a value.</exception>
@@ -44,7 +44,7 @@ public sealed partial class BindingHeaders
             }
 
             if (name is "connection" or "keep-alive" or "proxy-connection" or "transfer-encoding" or "upgrade" or "te" or "trailer" or "host"
-                    or "http2-settings" or "accept-encoding" or "proxy-authorization" || reserved?.Invoke(name) == true)
+                    or "http2-settings" or "proxy-authorization" || reserved?.Invoke(name) == true)
             {
                 throw Error(pointer, $"'{name}' is a header the client sets itself.", "drop it");
             }

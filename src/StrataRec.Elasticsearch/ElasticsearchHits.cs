@@ -22,7 +22,7 @@ internal static class ElasticsearchHits
         string? shardFailure = null;
         long clusters = 0;
         long failedClusters = 0;
-        var timedOut = false;
+        bool? timedOut = null;
         try
         {
             if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
@@ -84,6 +84,11 @@ internal static class ElasticsearchHits
             return $"answered HTTP {status}" + (error is null ? "." : ": " + error);
         }
 
+        if (timedOut is null)
+        {
+            return $"answered HTTP {status} with an answer that is not a search's: it has no 'timed_out', which every search answers.";
+        }
+
         if (failedClusters > 0)
         {
             return string.Create(CultureInfo.InvariantCulture,
@@ -95,7 +100,7 @@ internal static class ElasticsearchHits
             return string.Create(CultureInfo.InvariantCulture, $"{failedShards} shard(s) failed, so the hits are some shards' only") + (shardFailure is null ? "." : ": " + shardFailure);
         }
 
-        return timedOut ? "The search timed out, so the hits are what it found by then: give it more time, or leave the template's timeout out." : hit;
+        return timedOut.Value ? "The search timed out, so the hits are what it found by then: give it more time, or leave the template's timeout out." : hit;
     }
 
     /// <summary>
@@ -269,7 +274,8 @@ internal static class ElasticsearchHits
             while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
             {
                 Expect(ref reader, JsonTokenType.StartObject, "a hit");
-                error ??= Hit(ref reader, idField, response);
+                var problem = Hit(ref reader, idField, response); // read whole, though an earlier hit failed
+                error ??= problem;
             }
         }
 
@@ -296,9 +302,9 @@ internal static class ElasticsearchHits
                 reader.Read();
                 score = reader.TokenType switch
                 {
-                    JsonTokenType.Number => reader.GetDouble(),
+                    JsonTokenType.Number when reader.TryGetDouble(out var number) && double.IsFinite(number) => number,
                     JsonTokenType.Null => double.NaN,
-                    _ => throw new JsonException("a hit's '_score' is not a number."),
+                    _ => throw new JsonException("a hit's '_score' is not a finite number."),
                 };
             }
             else if (reader.ValueTextEquals("_source"u8) && !idField.IsEmpty)

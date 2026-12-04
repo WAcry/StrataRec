@@ -99,7 +99,7 @@ public sealed partial class ElasticsearchSearchClientFactory : BindingFactory<IS
         var sized = source.ValueKind switch
         {
             JsonValueKind.Object => source.TryGetProperty("size", out var size) && size.ValueKind == JsonValueKind.String && SizeValue().IsMatch(size.GetString()!),
-            JsonValueKind.String => SizeMember().IsMatch(source.GetString()!),
+            JsonValueKind.String => Sized(source.GetString()!),
             _ => throw new BindingException("/template", "'template' is a search request: an object, or a string.", "write it as { \"size\": \"{{size}}\", \"query\": … }"),
         };
 
@@ -112,16 +112,60 @@ public sealed partial class ElasticsearchSearchClientFactory : BindingFactory<IS
         return ("source", Encoding.UTF8.GetBytes(source.GetRawText()));
     }
 
+    /// <summary>Whether a template written as a string has a top-level member <c>size</c> whose value is the parameter <c>size</c>.</summary>
+    private static bool Sized(string template)
+    {
+        var depth = 0;
+        for (var i = 0; i < template.Length; i++)
+        {
+            if (template.AsSpan(i).StartsWith("{{", StringComparison.Ordinal))
+            {
+                var end = template.AsSpan(i).StartsWith("{{{", StringComparison.Ordinal) ? "}}}" : "}}";
+                var close = template.IndexOf(end, i + 2, StringComparison.Ordinal);
+                if (close < 0)
+                {
+                    return false;
+                }
+
+                i = close + end.Length - 1; // a tag's braces are not the JSON's
+                continue;
+            }
+
+            switch (template[i])
+            {
+                case '{' or '[':
+                    depth++;
+                    break;
+                case '}' or ']':
+                    depth--;
+                    break;
+                case '"':
+                    if (depth == 1 && SizeMember().IsMatch(template, i))
+                    {
+                        return true;
+                    }
+
+                    for (i++; i < template.Length && template[i] != '"'; i++)
+                    {
+                        i += template[i] == '\\' ? 1 : 0;
+                    }
+
+                    break;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>A whole string that is the parameter <c>size</c>, written any way Mustache writes it.</summary>
     [GeneratedRegex("^" + SizeReference + "$")]
     private static partial Regex SizeValue();
 
-    /// <summary>The member <c>size</c> of a template written as a string, whose value is the parameter <c>size</c>.</summary>
-    [GeneratedRegex(@"""size""\s*:\s*""?" + SizeReference)]
+    /// <summary>At its start, the member <c>size</c> of a template written as a string, whose whole value is the parameter <c>size</c>.</summary>
+    [GeneratedRegex(@"\G""size""\s*:\s*(""" + SizeReference + @"""|" + SizeReference + @")\s*[,}]")]
     private static partial Regex SizeMember();
 
-    private const string SizeReference =
-        @"(\{\{\s*size\s*\}\}|\{\{\{\s*size\s*\}\}\}|\{\{&\s*size\s*\}\}|\{\{#\s*toJson\s*\}\}\s*size\s*\{\{/\s*toJson\s*\}\})";
+    private const string SizeReference = @"(\{\{\s*size\s*\}\}|\{\{\{\s*size\s*\}\}\}|\{\{&\s*size\s*\}\}|\{\{#toJson\}\}size\{\{/toJson\}\})";
 }
 
 /// <summary>Registers <c>elasticsearch@1</c>.</summary>

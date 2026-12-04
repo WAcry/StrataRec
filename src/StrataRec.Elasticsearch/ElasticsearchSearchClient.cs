@@ -92,7 +92,7 @@ public sealed class ElasticsearchSearchClient : IServiceClient, ILoadable, IDisp
         {
             using var reply = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
             status = (int)reply.StatusCode;
-            (answer, length) = await ReadAsync(reply.Content, Bound(call.Limit), cancellationToken).ConfigureAwait(false);
+            (answer, length) = await ReadAsync(reply.Content, call.Limit, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException)
         {
@@ -141,17 +141,15 @@ public sealed class ElasticsearchSearchClient : IServiceClient, ILoadable, IDisp
         return null;
     }
 
-    /// <summary>The most bytes an answer of <paramref name="limit"/> hits is read to: its ids and scores, never this much.</summary>
-    private static int Bound(int limit) => (int)Math.Min(Array.MaxLength - 1, (64L << 10) + ((long)limit << 12));
-
     /// <summary>The whole answer, in a pooled array the caller returns.</summary>
-    /// <exception cref="IOException">It is longer than <paramref name="bound"/>.</exception>
-    private static async Task<(byte[] Bytes, int Length)> ReadAsync(HttpContent content, int bound, CancellationToken cancellationToken)
+    /// <exception cref="IOException">It is longer than an answer of <paramref name="limit"/> hits is read to.</exception>
+    private static async Task<(byte[] Bytes, int Length)> ReadAsync(HttpContent content, int limit, CancellationToken cancellationToken)
     {
+        var bound = (int)Math.Min(Array.MaxLength - 1, (64L << 10) + ((long)limit << 12)); // 4 KiB a hit's id and score
         var known = content.Headers.ContentLength;
         if (known > bound)
         {
-            throw TooLong(bound);
+            throw TooLong(bound, limit);
         }
 
         var bytes = ArrayPool<byte>.Shared.Rent(known is > 0 ? (int)known : 4096);
@@ -178,7 +176,7 @@ public sealed class ElasticsearchSearchClient : IServiceClient, ILoadable, IDisp
                 length += read;
                 if (length > bound)
                 {
-                    throw TooLong(bound);
+                    throw TooLong(bound, limit);
                 }
             }
 
@@ -191,8 +189,9 @@ public sealed class ElasticsearchSearchClient : IServiceClient, ILoadable, IDisp
         }
     }
 
-    private static IOException TooLong(int bound) =>
-        new(string.Create(CultureInfo.InvariantCulture, $"answered more than {bound} bytes, more than the call's hits can take: the answer is not of this search."));
+    private static IOException TooLong(int bound, int limit) =>
+        new(string.Create(CultureInfo.InvariantCulture,
+            $"answered more than {bound} bytes, the most an answer of {limit} hits is read to (4 KiB a hit): use ids shorter than that."));
 }
 
 internal static class ElasticsearchParams

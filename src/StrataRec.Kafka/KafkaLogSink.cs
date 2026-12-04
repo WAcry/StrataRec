@@ -29,9 +29,9 @@ public sealed class KafkaLogSinkOptions
 /// by the request id; a request's batches go to one partition while the topic's partitions stay as many. Before the
 /// first batch of a schema in a partition, the partition gets the schema's record (<see cref="LogBatchJson.WriteSchema"/>),
 /// as <see cref="JsonLinesLogSink"/> writes it before the first in its file: a batch is sent once its schema's record
-/// is acknowledged. The record is written again every five minutes a partition gets the schema's batches, so a reader
-/// that starts anywhere the topic still has, retention having removed the first one, finds it within five minutes of
-/// batches.
+/// is acknowledged. The record is written again before a batch once the last one is five minutes old, so a reader that
+/// starts where retention left the topic can read every batch but those of its first five minutes, whose schema's
+/// record may be gone.
 /// </summary>
 /// <remarks>
 /// A write returns once its batches are acknowledged. A batch larger than the topic takes is rejected
