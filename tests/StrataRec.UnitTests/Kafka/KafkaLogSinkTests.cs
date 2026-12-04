@@ -90,14 +90,18 @@ public sealed class KafkaLogSinkTests
     }
 
     [Fact]
-    public async Task TheProducerIsIdempotent()
+    public async Task OneIdempotentProducerWrites_ReadingTheTopicsPartitionsOnce_AndIsFlushedWithTheSink()
     {
-        using var sink = Sink();
+        var sink = Sink();
 
         await sink.WriteAsync([Batch("r")], Ct);
+        await sink.WriteAsync([Batch("s")], Ct);
+        sink.Dispose();
+        Sink().Dispose();
 
         Assert.Contains(new KeyValuePair<string, string>("enable.idempotence", "true"), Assert.Single(_producer.Configurations));
         Assert.Contains(new KeyValuePair<string, string>("bootstrap.servers", "kafka:9092"), _producer.Configurations[0]);
+        Assert.Equal((1, 1), (_producer.PartitionReads, _producer.Disposed));
     }
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -148,7 +152,15 @@ public sealed class KafkaLogSinkTests
 
         public Func<Message<byte[], byte[]>, TopicPartition, ErrorCode?> Fail { get; set; } = (_, _) => null;
 
-        public int Partitions(string topic, TimeSpan timeout) => partitions;
+        public int PartitionReads { get; private set; }
+
+        public int Disposed { get; private set; }
+
+        public int Partitions(string topic, TimeSpan timeout)
+        {
+            PartitionReads++;
+            return partitions;
+        }
 
         public Task<DeliveryResult<byte[], byte[]>> ProduceAsync(TopicPartition partition, Message<byte[], byte[]> message, CancellationToken cancellationToken)
         {
@@ -163,8 +175,6 @@ public sealed class KafkaLogSinkTests
             return Task.FromResult(new DeliveryResult<byte[], byte[]> { TopicPartitionOffset = new TopicPartitionOffset(partition, Sent.Count), Message = message });
         }
 
-        public void Dispose()
-        {
-        }
+        public void Dispose() => Disposed++;
     }
 }

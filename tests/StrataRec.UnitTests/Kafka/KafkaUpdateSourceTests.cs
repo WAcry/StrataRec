@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using System.Text;
 using System.Text.Json;
 using Confluent.Kafka;
@@ -126,6 +127,56 @@ public sealed class KafkaUpdateSourceTests : IDisposable
     }
 
     [Fact]
+    public async Task AnOffsetTheTopicDropsWhileItLoads_WithoutASnapshot_FailsTheSource()
+    {
+        _topic.Append(0, Record(1, 1, 1.0), Record(1, 2, 2.0), Record(1, 3, 3.0));
+        var decoders = new Dictionary<string, Func<IFeatureTableWriter, IKafkaMessageDecoder>> { ["retention"] = _ => new Retention(_topic) };
+        var source = Source(decoders: decoders, settings: """{ "topic": "items", "decoder": "retention", "properties": { "bootstrap.servers": "kafka:9092" } }""");
+
+        var failure = await Assert.ThrowsAsync<FeatureUpdateException>(() => source.RunAsync(UpdatePosition.Empty, Table().Writer, Ct));
+
+        Assert.StartsWith("topic items partition 0: The topic no longer has offset 1, where the table is", failure.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AnUpdatesLag_IsRecordedInSeconds_OnceTheTableIsLoaded()
+    {
+        var lags = new List<double>();
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, l) =>
+        {
+            if (instrument.Name == "stratarec.local.update.lag")
+            {
+                l.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<double>((_, lag, _, _) =>
+        {
+            lock (lags)
+            {
+                lags.Add(lag);
+            }
+        });
+        listener.Start();
+        _topic.Age = TimeSpan.FromMinutes(1);
+        _topic.Append(0, Record(1, 1, 1.0));
+        var table = Table();
+
+        await using var run = Run(Source(), table);
+        await table.WhenLoaded.WaitAsync(Wait, Ct);
+        await _topic.AppendAndWaitAsync(0, Record(1, 2, 2.0));
+        _topic.Age = -TimeSpan.FromMinutes(1); // a producer whose clock is ahead
+        await _topic.AppendAndWaitAsync(0, Record(1, 3, 3.0));
+
+        lock (lags)
+        {
+            Assert.Equal(2, lags.Count);
+            Assert.InRange(lags[0], 60, 60 + Wait.TotalSeconds);
+            Assert.Equal(0, lags[1]);
+        }
+    }
+
+    [Fact]
     public async Task ATopicThatDoesNotExist_FailsTheSource_NamingIt()
     {
         _topic.Missing = true;
@@ -163,6 +214,8 @@ public sealed class KafkaUpdateSourceTests : IDisposable
     [InlineData("""{ "topic": "items", "properties": { "bootstrap.servers": "k:9092", "ssl.key.pem": "-----BEGIN hunter2" } }""", "/properties/ssl.key.pem", "secret://")]
     [InlineData("""{ "topic": "items", "properties": { "bootstrap.servers": "k:9092" }, "snapshot": { "uri": "x" } }""", "/snapshot/source", "snapshot_files@1")]
     [InlineData("""{ "topic": "items", "properties": { "bootstrap.servers": "k:9092" }, "snapshot": { "source": "kafka@1" } }""", "/snapshot/source", "no snapshot source")]
+    [InlineData("""{ "topic": "items", "properties": { "bootstrap.servers": "k:9092" }, "snapshot": { "source": 1 } }""", "/snapshot/source", "snapshot_files@1")]
+    [InlineData("""{ "topic": "items", "properties": { "bootstrap.servers": "k:9092" }, "snapshot": { "source": "vault@1", "token": "hunter2" } }""", "/snapshot/token", "secret://")]
     [InlineData("""{ "topic": "items", "properties": { "bootstrap.servers": "k:9092" }, "snapshot": { "source": "snapshot_files@1", "reload": "often" } }""", "/snapshot", "")]
     [InlineData("""{ "topic": "items", "properties": { "bootstrap.servers": "k:9092" }, "decoder": "avro" }""", "/decoder", "json")]
     public void SettingErrors_NameTheSetting(string settings, string pointer, string hint)
@@ -171,7 +224,8 @@ public sealed class KafkaUpdateSourceTests : IDisposable
 
         Assert.StartsWith(pointer, error.Pointer, StringComparison.Ordinal);
         Assert.Contains(hint, error.Reason + " " + error.Hint, StringComparison.Ordinal);
-        Assert.Equal(error.Pointer.StartsWith("/properties/s", StringComparison.Ordinal), error.Confidential);
+        Assert.Equal(hint == "secret://", error.Confidential);
+        Assert.DoesNotContain("kafka@1", error.Hint, StringComparison.Ordinal);
         Assert.DoesNotContain("hunter2", error.Message + error.Hint, StringComparison.Ordinal);
     }
 
@@ -203,7 +257,7 @@ public sealed class KafkaUpdateSourceTests : IDisposable
         Factory(decoders).Create(Context(settings ?? $$"""{ "topic": "items", "properties": { "bootstrap.servers": "kafka:9092" }{{snapshot}} }"""));
 
     private KafkaUpdateSourceFactory Factory(IReadOnlyDictionary<string, Func<IFeatureTableWriter, IKafkaMessageDecoder>>? decoders = null) =>
-        new(new BindingRegistry().Add(new SnapshotFilesUpdateSourceFactory()), decoders, _topic.Open, TimeSpan.Zero);
+        new(new BindingRegistry().Add(new SnapshotFilesUpdateSourceFactory()).Add(new VaultSnapshots()), decoders, _topic.Open, TimeSpan.Zero);
 
     private static BindingContext Context(string json)
     {
@@ -244,6 +298,25 @@ public sealed class KafkaUpdateSourceTests : IDisposable
         }
     }
 
+    private sealed class Retention(FakeTopic topic) : IKafkaMessageDecoder
+    {
+        public void Write(ConsumeResult<byte[]?, byte[]?> message) => topic.Remove(message.Partition.Value, before: 3);
+    }
+
+    /// <summary>A snapshot source whose settings hold a credential.</summary>
+    private sealed class VaultSnapshots : IBindingFactory<IFeatureUpdateSource>
+    {
+        public string Type => "vault@1";
+
+        public Type SettingsType => typeof(NoSettings);
+
+        public IFeatureUpdateSource Create(BindingContext context)
+        {
+            context.SecretReference(context.Settings["token"], "/token");
+            throw new InvalidOperationException("the token is a secret reference");
+        }
+    }
+
     private sealed class Secrets : ISecretResolver
     {
         public ValueTask<string?> ResolveAsync(string name, CancellationToken cancellationToken) =>
@@ -269,6 +342,9 @@ public sealed class KafkaUpdateSourceTests : IDisposable
         public List<IReadOnlyList<KeyValuePair<string, string>>> Configurations { get; } = new();
 
         public bool Missing { get; set; }
+
+        /// <summary>How long before it is read each message was written.</summary>
+        public TimeSpan Age { get; set; }
 
         public IKafkaReader Open(IReadOnlyList<KeyValuePair<string, string>> configuration)
         {
@@ -371,7 +447,7 @@ public sealed class KafkaUpdateSourceTests : IDisposable
                             Topic = "items",
                             Partition = new Partition(p),
                             Offset = new Offset(offset),
-                            Message = new Message<byte[]?, byte[]?> { Value = _messages[p][(int)offset], Timestamp = new Timestamp(DateTime.UtcNow) },
+                            Message = new Message<byte[]?, byte[]?> { Value = _messages[p][(int)offset], Timestamp = new Timestamp(DateTime.UtcNow - Age) },
                         };
                     }
 
