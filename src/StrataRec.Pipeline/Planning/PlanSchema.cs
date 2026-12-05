@@ -360,8 +360,19 @@ public sealed class PlanSchema
             return true;
         }
 
-        var dot = name.StartsWith("param.", StringComparison.Ordinal) ? name.LastIndexOf('.') : -1;
-        return dot > "param.".Length && _unusable.Contains(name[..dot]);
+        // A leaf is named after its map, a dot and its key, and the key may hold dots.
+        if (name.StartsWith("param.", StringComparison.Ordinal))
+        {
+            for (var dot = name.LastIndexOf('.'); dot > "param.".Length; dot = name.LastIndexOf('.', dot - 1))
+            {
+                if (_unusable.Contains(name[..dot]))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /// <param name="kinds">Only the columns of these scalar kinds; null for every column.</param>

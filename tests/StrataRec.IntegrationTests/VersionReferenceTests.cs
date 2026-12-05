@@ -100,17 +100,29 @@ public sealed class VersionReferenceTests
         Assert.EndsWith("/nodes/reader/config", error.Pointer, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void APinWhoseLayersHaveMoreCombinationsThanTheLimit_IsAnErrorAtTheReader()
+    /// <summary>The reader is added by an arm, and reported there: in the arm that writes the pin when another adds the node without one.</summary>
+    [Theory]
+    [InlineData(false, "8 combinations")]
+    [InlineData(true, "12 combinations")]
+    public void APinWhoseLayersHaveMoreCombinationsThanTheLimit_IsAnErrorAtTheReader(bool anotherArmAddsTheNodeToo, string combinations)
     {
         var (request, environment) = Fading(stopAt: 2, readerArm: "d", extraLayers: 0, maxCombinationsChecked: 4);
+        if (anotherArmAddsTheNodeToo)
+        {
+            // A row source: the sample's output and taps would need their columns in its row.
+            request.Pipeline.Output.Columns.Clear();
+            request.Pipeline.LogTaps.Clear();
+            environment.Operators.Add(new AppendFactory());
+            request.Experiments.Single(e => e.Experiment.ExperimentId == "d").Experiment.Arms["alt"] =
+                JsonNode.Parse("""{ "nodes": { "reader": { "order": 900, "op": "Append@1" } } }""")!.AsObject();
+        }
 
         var unified = PlanCompiler.Compile(request, environment);
 
         Assert.False(unified.Succeeded);
         var error = Assert.Single(unified.Diagnostics, d => d.IsError);
         Assert.Equal(("COMBINATION_CHECK_LIMIT", "experiment:d", "/arms/t/nodes/reader/config"), (error.Code, error.Artifact, error.Pointer));
-        Assert.Contains("8 combinations", error.Message, StringComparison.Ordinal);
+        Assert.Contains(combinations, error.Message, StringComparison.Ordinal);
     }
 
     [Fact]

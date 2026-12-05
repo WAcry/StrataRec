@@ -468,31 +468,48 @@ public sealed class DeclarationTests
         Assert.Contains("only 'a/t' declares it", error.Message, StringComparison.Ordinal);
     }
 
-    /// <summary>'param.weights.mobile.k' would name an entry of either map.</summary>
+    /// <summary>'param.weights.mobile.k' would name an entry of either map. That is the one error: its values and readers add none.</summary>
     [Theory]
-    [InlineData(false, "pipeline:home_feed", "/param_schema/weights.mobile")]
-    [InlineData(true, "experiment:a", "/arms/t/param_schema/weights.mobile")]
-    public void AParameterNamedAsAnEntryOfAMapParameter_IsRejected_WhereItIsDeclared(bool byAnArm, string artifact, string pointer)
+    [InlineData("the pipeline", "map<string,float64>", """{ "k": 2.0 }""", "pipeline:home_feed", "/param_schema/weights.mobile")]
+    [InlineData("the pipeline", "map<string,float64>", """{ "eu.k": 2.0 }""", "pipeline:home_feed", "/param_schema/weights.mobile")]
+    [InlineData("an arm", "map<string,float64>", """{ "k": 2.0 }""", "experiment:a", "/arms/t/param_schema/weights.mobile")]
+    [InlineData("an arm", "map<string,string>", """{ "k": "ok" }""", "experiment:a", "/arms/t/param_schema/weights.mobile")]
+    public void AParameterNamedAsAnEntryOfAMapParameter_IsRejected_WhereItIsDeclared(string by, string type, string entries, string artifact, string pointer)
     {
         var host = HomeFeedTestHost.Load();
         var pipeline = host.Request.Pipeline;
         pipeline.ParamSchema["weights"] = new ParamSpec { Type = "map<string,float64>" };
         pipeline.Params["weights"] = JsonNode.Parse("""{ "seed": 1.0 }""");
-        if (!byAnArm)
+        var key = JsonNode.Parse(entries)!.AsObject().Single().Key;
+        if (by == "the pipeline")
         {
-            pipeline.ParamSchema["weights.mobile"] = new ParamSpec { Type = "map<string,float64>" };
-            pipeline.Params["weights.mobile"] = JsonNode.Parse("""{ "k": 2.0 }""");
+            pipeline.ParamSchema["weights.mobile"] = new ParamSpec { Type = type };
+            pipeline.Params["weights.mobile"] = JsonNode.Parse(entries);
+            pipeline.Output.Columns["w"] = "param.weights.mobile." + key;
         }
 
-        var request = With(host.Request, byAnArm
-            ? [Treatment("a", """{ "param_schema": { "weights.mobile": { "type": "map<string,float64>" } }, "params": { "weights.mobile": { "k": 2.0 } } }""")]
-            : []);
+        var request = With(host.Request, by == "an arm"
+            ? [Treatment("a", $$"""{ "param_schema": { "weights.mobile": { "type": "{{type}}" } }, "params": { "weights.mobile": {{entries}} } }""")]
+            : [], validateArmsIndependently: true);
 
         var unified = PlanCompiler.Compile(request, host.Environment);
 
         var error = Assert.Single(unified.Diagnostics, d => d.IsError);
         Assert.Equal(("PARAM_NAME_CONFLICT", artifact, pointer), (error.Code, error.Artifact, error.Pointer));
         Assert.Contains("'weights_mobile'", error.Hint, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AParameterWithoutABaselineValue_IsAnErrorOfThePipeline_NotOfTheArmThatGivesItOne()
+    {
+        var host = HomeFeedTestHost.Load();
+        host.Request.Pipeline.ParamSchema["x"] = new ParamSpec { Type = "float64" };
+        var request = With(host.Request, [Treatment("a", """{ "params": { "x": 2.0 } }""")], validateArmsIndependently: true);
+
+        var unified = PlanCompiler.Compile(request, host.Environment);
+
+        var error = Assert.Single(unified.Diagnostics, d => d.IsError);
+        Assert.Equal(("PARAM_NO_VALUE", "pipeline:home_feed", "/params/x"), (error.Code, error.Artifact, error.Pointer));
     }
 
     [Fact]

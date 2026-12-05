@@ -901,11 +901,16 @@ internal sealed partial class UnifiedCompilation
             var list = new List<(int, ScalarValue)>();
             foreach (var ov in arm.ParamOverrides)
             {
+                // A parameter declared with an error is reported at its declaration: a value for it is checked against nothing.
+                if (schema.IsUnusable("param." + ov.Leaf))
+                {
+                    continue;
+                }
+
                 if (!schema.TryGetParam(ov.Leaf, out var leaf))
                 {
-                    // A parameter declared with an error (an unknown type) is reported at its declaration; an invalid
-                    // arm's own declarations were dropped with it, and its leaves were checked against them already.
-                    if (arm.Valid && !schema.IsUnusable("param." + ov.Leaf))
+                    // An invalid arm's own declarations were dropped with it, and its leaves were checked against them already.
+                    if (arm.Valid)
                     {
                         var declared = new List<string>(schema.Params.Count);
                         foreach (var p in schema.Params)
@@ -1697,35 +1702,46 @@ internal sealed partial class UnifiedCompilation
 
         foreach (var d in _diagnostics.RemoveFrom(start))
         {
-            Report(AddedBy(d.Pointer) is { } arm ? d with { Artifact = arm.Artifact, Pointer = arm.PointerPrefix + d.Pointer } : d, Array.Empty<ArmPatch>());
+            ArmPatch? arm = null;
+            if (JsonPointer.TryParse(d.Pointer, out var pointer) && pointer.Depth >= 2
+                && _additions.TryGetValue(pointer.Tokens[0], out var entries) && entries.TryGetValue(pointer.Tokens[1], out var added))
+            {
+                arm = added.Arm;
+            }
+
+            Report(arm is null ? d : d with { Artifact = arm.Artifact, Pointer = arm.PointerPrefix + d.Pointer }, Array.Empty<ArmPatch>());
         }
     }
 
-    /// <summary>The arm that adds what <paramref name="pointer"/> is in: the pipeline and the catalog do not have it.</summary>
-    private ArmPatch? AddedBy(string pointer)
+    /// <summary>
+    /// The arm to report the subject of a rule in when the pipeline does not have it: one whose patch adds the node, tap or
+    /// column <paramref name="pointer"/> is in, and of those one that writes that location.
+    /// </summary>
+    private ArmPatch? SubjectAddedBy(string pointer)
     {
         if (!JsonPointer.TryParse(pointer, out var parsed))
         {
             return null;
         }
 
+        ArmPatch? adding = null;
         foreach (var arm in _arms)
         {
-            if (!arm.Valid)
-            {
-                continue;
-            }
-
             foreach (var op in arm.Footprint)
             {
-                if (op.Kind == PatchOpKind.Add && op.Path.IsPrefixOf(parsed))
+                if (arm.Valid && op.Kind == PatchOpKind.Add && op.Path.IsPrefixOf(parsed))
                 {
-                    return arm;
+                    if (parsed.TryEvaluate(arm.Patch, out _))
+                    {
+                        return arm;
+                    }
+
+                    adding ??= arm;
                 }
             }
         }
 
-        return null;
+        return adding;
     }
 
     private ImmutableArray<LayerInfo> LayerInfos()
