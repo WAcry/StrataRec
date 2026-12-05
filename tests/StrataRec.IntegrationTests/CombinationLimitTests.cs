@@ -621,6 +621,34 @@ public sealed class CombinationLimitTests
         Assert.Equal(("FALLBACK_OUTPUTS", "pipeline:home_feed with k/t + l/t + r/t", "/nodes/spare"), (found.Code, found.Artifact, found.Pointer));
     }
 
+    /// <summary>
+    /// One arm makes the tap log the writer's version, one moves the node it attaches after earlier, one moves the
+    /// writer later: only the three together capture the tap before the writer runs.
+    /// </summary>
+    [Fact]
+    public void PastTheLimit_ATapPinningAVersion_CapturedBeforeItsWriterOnlyWhereThreeArmsMeet_IsRejected()
+    {
+        var host = Bare();
+        var pipeline = host.Request.Pipeline;
+        pipeline.Columns["x"] = new ColumnSpec { Type = "float64?" };
+        pipeline.Nodes["writer"] = new NodeSpec { Order = 100, Op = "ExpressionScorer@1", Config = new JsonObject { ["output_col"] = "x", ["expr"] = "1.0" } };
+        pipeline.Nodes["mark"] = new NodeSpec { Order = 400, Op = "ExpressionFilter@1", Config = new JsonObject { ["predicate"] = "true" } };
+        pipeline.LogTaps["audit"] = ArtifactSerializer.Deserialize<LogTapSpec>("""{ "group": "all", "attach": { "after": "mark" }, "columns": { "id": "col.entity_id" } }""");
+        var placements = new List<ExperimentPlacement>
+        {
+            Treatment("pin", """{ "log_taps": { "audit": { "columns": { "x": "col.x@writer" } } } }"""),
+            Treatment("early", """{ "nodes": { "mark": { "order": 200 } } }"""),
+            Treatment("late", """{ "nodes": { "writer": { "order": 300 } } }"""),
+        };
+        placements.AddRange(Filters(10));
+
+        var compilation = PlanCompiler.Compile(With(host.Request, placements), host.Environment);
+
+        Assert.False(compilation.Report.CombinationCheckExhaustive);
+        var found = Assert.Single(compilation.Diagnostics, d => d.IsError);
+        Assert.Equal(("TAP_PINNED_NOT_PRODUCED", "experiment:pin", "/arms/t/log_taps/audit"), (found.Code, found.Artifact, found.Pointer));
+    }
+
     /// <summary>Rows appended after everything that relies on x: the arms rewriting x before it decide nothing about them.</summary>
     [Theory]
     [InlineData("a reader")]

@@ -1787,15 +1787,15 @@ public sealed class PlanBuilder
 
         void Scope(
             string subject, string pointer, SortedSet<string> involved, string? tap = null, IReadOnlyCollection<string>? moreTaps = null,
-            Func<IVariantChoice, bool>? mayBreak = null, bool whereverTheyRun = false)
+            Func<IVariantChoice, bool>? mayBreak = null, bool alone = false)
         {
             // What a node does at its position includes its fallback's, and where a fallback runs is its referrers' to
             // decide. No further: the other nodes falling back to a node's fallback decide nothing about that node.
-            // A rule that asks only what the nodes are, not where they run (a pinned version), takes them alone.
+            // A rule their own variants decide (a pinned version: what the node writes, and its order) takes them alone.
             var closed = new SortedSet<string>(involved, StringComparer.Ordinal);
             foreach (var id in involved)
             {
-                if (whereverTheyRun)
+                if (alone)
                 {
                     break;
                 }
@@ -1980,7 +1980,7 @@ public sealed class PlanBuilder
                 foreach (var declarer in declarers.GetValueOrDefault(logical) ?? none)
                 {
                     Scope($"node '{declarer}' declaring column '{column.Name}'", column.Pointer, new SortedSet<string>(StringComparer.Ordinal) { declarer },
-                        whereverTheyRun: true);
+                        alone: true);
                 }
 
                 if (outputReads.Contains(logical))
@@ -2219,7 +2219,7 @@ public sealed class PlanBuilder
                     if (pins.Add((id, read.Node)))
                     {
                         Scope($"node '{id}' reading the version of '{read.Node}'", node.Pointer + "/config",
-                            new SortedSet<string>(StringComparer.Ordinal) { id, read.Node }, whereverTheyRun: true);
+                            new SortedSet<string>(StringComparer.Ordinal) { id, read.Node }, alone: true);
                     }
                 }
             }
@@ -2228,7 +2228,7 @@ public sealed class PlanBuilder
         foreach (var (name, read) in output.VersionReads)
         {
             Scope($"output column '{name}' reading the version of '{read.Node}'", "/output/columns/" + JsonPointer.Escape(name),
-                new SortedSet<string>(StringComparer.Ordinal) { read.Node }, whereverTheyRun: true);
+                new SortedSet<string>(StringComparer.Ordinal) { read.Node }, alone: true);
         }
 
         foreach (var (tapId, variants) in taps)
@@ -2294,7 +2294,8 @@ public sealed class PlanBuilder
 
             foreach (var node in pinned)
             {
-                Scope($"tap '{tapId}' reading the version of '{node}'", pointer, new SortedSet<string>(StringComparer.Ordinal) { node }, tapId, whereverTheyRun: true);
+                // Captured after the node it pins: the orders of that node and of the one the tap attaches after decide it.
+                Scope($"tap '{tapId}' reading the version of '{node}'", pointer, With(attach, new[] { node }), tapId, alone: true);
             }
 
             foreach (var logical in bound)
