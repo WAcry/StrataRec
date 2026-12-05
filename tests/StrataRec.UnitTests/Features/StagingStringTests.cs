@@ -4,6 +4,7 @@ using StrataRec.Core.Memory;
 using StrataRec.Core.Types;
 using StrataRec.Features.Connectors;
 using StrataRec.Features.Runtime;
+using StrataRec.UnitTests.Core;
 
 namespace StrataRec.UnitTests.Features;
 
@@ -149,5 +150,37 @@ public sealed class StagingStringTests
         }
 
         Assert.True(many - few < 1024, $"5,000 keys: {few} B; 50,000 keys: {many} B");
+    }
+
+    [Fact]
+    public void AStagingAreaGivenBackEarly_ReturnsEveryArrayItRented_TheListsItsChunksMadeIncluded()
+    {
+        var pool = new LedgerPool();
+        var memory = new RequestMemory(pool);
+        var area = new StagingArea([.. Fields, new("score", 3, ColumnType.Float64)], keyCount: 5, chunkSize: 2, memory);
+        var writer = new StagingBuffer(area);
+        for (var chunk = 0; chunk < area.ChunkCount; chunk++)
+        {
+            writer.Bind(chunk);
+            for (var key = 0; key < writer.KeyCount; key++)
+            {
+                writer.SetString(0, key, "music");
+                writer.SetStringList(2, key, ["red", "hat"]);
+                writer.GetValues<double>(3).Span[key] = key;
+                writer.SetValid(3, key);
+            }
+        }
+
+        memory.Hold(); // a chunk's connector may still be writing: nothing goes back
+        var rented = pool.Out.Length;
+        area.ReturnEarly();
+        Assert.Equal(rented, pool.Out.Length);
+        Assert.Equal(1, memory.Release());
+
+        area.ReturnEarly();
+        Assert.Empty(pool.Out);
+
+        memory.Release();
+        pool.AssertEveryArrayCameBackOnce();
     }
 }

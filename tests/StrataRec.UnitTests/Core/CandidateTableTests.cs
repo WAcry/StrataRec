@@ -500,35 +500,4 @@ public class CandidateTableTests
 
         return tags;
     }
-
-    /// <summary>Knows which arrays are out, and counts the ones that come back when they are not (twice, or never
-    /// rented): a request's last release swallows what its pool throws.</summary>
-    private sealed class LedgerPool : IBufferPool
-    {
-        public HashSet<Array> Out { get; } = new(ReferenceEqualityComparer.Instance);
-
-        public int Strays { get; private set; }
-
-        public void AssertEveryArrayCameBackOnce()
-        {
-            Assert.Empty(Out);
-            Assert.Equal(0, Strays);
-        }
-
-        public T[] Rent<T>(int minimumLength)
-        {
-            var array = new T[Math.Max(1, minimumLength)];
-            Out.Add(array);
-            return array;
-        }
-
-        public void Return<T>(T[] array, bool clearArray)
-        {
-            Strays += Out.Remove(array) ? 0 : 1;
-            if (clearArray)
-            {
-                Array.Clear(array);
-            }
-        }
-    }
 }

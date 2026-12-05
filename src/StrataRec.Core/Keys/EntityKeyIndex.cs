@@ -36,6 +36,7 @@ public sealed class EntityKeyIndex
     private string[] _strings = Array.Empty<string>();
     private int[] _hashes = Array.Empty<int>();
     private int[] _values = Array.Empty<int>();
+    private int _slotsLease, _valuesLease, _int64KeysLease, _stringsLease, _hashesLease;
     private int _count;
 
     /// <param name="keyType">The type of every key this index holds.</param>
@@ -65,6 +66,27 @@ public sealed class EntityKeyIndex
         _slotMask = _shift = _maxCount = _count = 0;
     }
 
+    /// <summary>
+    /// Gives the arrays of a request's index back before the request ends, as <see cref="RequestMemory.ReturnEarly{T}"/>
+    /// does: for an index nothing looks a key up in any more. It is empty until the next <see cref="Reset"/>.
+    /// </summary>
+    internal void ReturnEarly()
+    {
+        if (_scratch)
+        {
+            ReturnArrays();
+            return;
+        }
+
+        _memory.ReturnEarly(_slots, _slotsLease);
+        _memory.ReturnEarly(_values, _valuesLease);
+        _memory.ReturnEarly(_int64Keys, _int64KeysLease);
+        _memory.ReturnEarly(_strings, _stringsLease);
+        _memory.ReturnEarly(_hashes, _hashesLease);
+        Forget();
+        _slotMask = _shift = _maxCount = _count = 0;
+    }
+
     private void GiveBackAll()
     {
         GiveBack(_slots);
@@ -74,10 +96,15 @@ public sealed class EntityKeyIndex
         GiveBack(_hashes);
         if (_scratch)
         {
-            _slots = _values = _hashes = Array.Empty<int>();
-            _int64Keys = Array.Empty<long>();
-            _strings = Array.Empty<string>();
+            Forget();
         }
+    }
+
+    private void Forget()
+    {
+        _slots = _values = _hashes = Array.Empty<int>();
+        _int64Keys = Array.Empty<long>();
+        _strings = Array.Empty<string>();
     }
 
     public EntityKeyType KeyType { get; private set; }
@@ -406,12 +433,12 @@ public sealed class EntityKeyIndex
 
     private void Allocate(int slotCount)
     {
-        _slots = RentArray<int>(slotCount);
+        _slots = RentArray<int>(slotCount, out _slotsLease);
         _slots.AsSpan(0, slotCount).Clear();
         _slotMask = slotCount - 1;
         _shift = 64 - BitOperations.Log2((uint)slotCount);
         _maxCount = slotCount / 2;
-        _values = RentArray<int>(_maxCount);
+        _values = RentArray<int>(_maxCount, out _valuesLease);
         RentKeys();
     }
 
@@ -419,16 +446,25 @@ public sealed class EntityKeyIndex
     {
         if (_stringKeys)
         {
-            _strings = RentArray<string>(_maxCount);
-            _hashes = RentArray<int>(_maxCount);
+            _strings = RentArray<string>(_maxCount, out _stringsLease);
+            _hashes = RentArray<int>(_maxCount, out _hashesLease);
         }
         else
         {
-            _int64Keys = RentArray<long>(_maxCount);
+            _int64Keys = RentArray<long>(_maxCount, out _int64KeysLease);
         }
     }
 
-    private T[] RentArray<T>(int length) => _scratch ? _memory.RentScratch<T>(length) : _memory.Rent<T>(length);
+    private T[] RentArray<T>(int length, out int lease)
+    {
+        if (_scratch)
+        {
+            lease = -1;
+            return _memory.RentScratch<T>(length);
+        }
+
+        return _memory.Rent<T>(length, out lease);
+    }
 
     private void GiveBack<T>(T[] array)
     {

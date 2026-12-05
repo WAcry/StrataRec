@@ -55,4 +55,6 @@ public sealed class ScalarColumn<T> : ColumnBuffer
 
         Replace(ref _values, ref _lease, next, lease);
     }
+
+    private protected override void ReturnValues() => Memory.ReturnEarly(_values, _lease);
 }

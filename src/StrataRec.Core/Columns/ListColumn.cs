@@ -183,6 +183,13 @@ public sealed class ListColumn<T> : ListColumn
         }
     }
 
+    private protected override void ReturnValues()
+    {
+        Memory.ReturnEarly(_starts, _startsLease);
+        Memory.ReturnEarly(_lengths, _lengthsLease);
+        Memory.ReturnEarly(_arena, _arenaLease);
+    }
+
     /// <summary>Room for <paramref name="elements"/> and for the lists of <paramref name="rows"/> rows still to be written.</summary>
     private long ArenaLength(long elements, int rows) => Math.Max(16, elements + ((long)rows * (Type.IsFixedLength ? Type.FixedLength : 4)));
 

@@ -141,11 +141,31 @@ public abstract class ColumnBuffer
         Capacity = newCapacity;
     }
 
+    /// <summary>
+    /// Gives the column's arrays back before the request ends, as <see cref="RequestMemory.ReturnEarly{T}"/> does: for a
+    /// column nothing reads or writes any more. The column is not used afterwards.
+    /// </summary>
+    internal void ReturnEarly()
+    {
+        if (_validity is { } validity)
+        {
+            Memory.ReturnEarly(validity, _validityLease);
+        }
+
+        ReturnValues();
+    }
+
     /// <summary>Copies the value (and validity) of <paramref name="sourceRow"/> in <paramref name="source"/> into <paramref name="row"/>.</summary>
     public abstract void CopyFrom(ColumnBuffer source, int sourceRow, int row);
 
     /// <summary>Moves values into new buffers of <paramref name="newCapacity"/> rows; <see cref="Capacity"/> is updated afterwards.</summary>
     protected abstract void GatherValues(ReadOnlySpan<int> rows, int newCapacity);
+
+    /// <summary>Gives back the arrays of the values (<see cref="ReturnEarly"/>); one that gives none back keeps them
+    /// until the request ends.</summary>
+    private protected virtual void ReturnValues()
+    {
+    }
 
     public static ColumnBuffer Create(ColumnType type, int capacity, RequestMemory memory) => type.Kind switch
     {

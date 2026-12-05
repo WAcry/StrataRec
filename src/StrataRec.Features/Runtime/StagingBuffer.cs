@@ -17,6 +17,8 @@ internal sealed class StagingArea
     private readonly Field[] _fields;
     private readonly ColumnBuffer?[]? _lists;
     private readonly ulong[] _written;
+    private readonly int _writtenLease;
+    private readonly int _listsLease;
     private readonly int _bitsPerChunk;
     private readonly int _bitsPerField;
 
@@ -30,7 +32,7 @@ internal sealed class StagingArea
         ChunkCount = Math.Max(1, Batching.Count(keyCount, chunkSize));
         _bitsPerChunk = Bits.WordCount(Math.Max(1, Math.Min(chunkSize, keyCount))) * 64;
         _bitsPerField = checked(ChunkCount * _bitsPerChunk);
-        _written = memory.RentCleared<ulong>(Math.Max(1, checked(fields.Length * (_bitsPerField / 64))));
+        _written = memory.RentCleared<ulong>(Math.Max(1, checked(fields.Length * (_bitsPerField / 64))), out _writtenLease);
         _fields = new Field[fields.Length];
         var rows = Math.Max(1, keyCount);
         var hasLists = false;
@@ -52,8 +54,32 @@ internal sealed class StagingArea
 
         if (hasLists)
         {
-            _lists = memory.RentCleared<ColumnBuffer?>(checked(fields.Length * ChunkCount));
+            _lists = memory.RentCleared<ColumnBuffer?>(checked(fields.Length * ChunkCount), out _listsLease);
         }
+    }
+
+    /// <summary>
+    /// Gives the area's arrays back before the request ends, as <see cref="RequestMemory.ReturnEarly{T}"/> does: for a
+    /// fetch that has been backfilled, which nothing of the request reads any more.
+    /// </summary>
+    public void ReturnEarly()
+    {
+        foreach (var field in _fields)
+        {
+            field.Column?.ReturnEarly();
+        }
+
+        if (_lists is { } lists)
+        {
+            for (var i = 0; i < _fields.Length * ChunkCount; i++)
+            {
+                lists[i]?.ReturnEarly();
+            }
+
+            _memory.ReturnEarly(lists, _listsLease);
+        }
+
+        _memory.ReturnEarly(_written, _writtenLease);
     }
 
     public int KeyCount { get; }

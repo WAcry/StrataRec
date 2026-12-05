@@ -136,16 +136,22 @@ public sealed class RequestAllocationTests
     }
 
     [Fact]
-    public async Task ARequestThatCutItsRows_HoldsLessWhileItCallsItsModel_ThanOneToldNotToCompact()
+    public async Task ARequestThatCutItsRows_HoldsLessWhileItCallsItsModel_ThanOneToldNotToCompact_AndNothingOfItsFetches()
     {
-        var compacted = await OutAtTheModelCall(compact: "auto");
-        var kept = await OutAtTheModelCall(compact: "never");
+        var (compacted, rented) = await OutAtTheModelCall(compact: "auto");
+        var (kept, _) = await OutAtTheModelCall(compact: "never");
 
         Assert.True(compacted * 4 < kept * 3, $"out at the model call: {compacted} B after the compaction, {kept} B without one");
+
+        // What its fetches rented to ask for the features and to receive them went back as each was backfilled.
+        Assert.True(compacted * 4 < rented, $"out at the model call: {compacted} B of the {rented} B the request rents");
     }
 
-    /// <summary>The bytes a 4,000-candidate request has out when its model is called, after <c>coarse_top_k</c> kept 30 rows.</summary>
-    private static async Task<long> OutAtTheModelCall(string compact)
+    /// <summary>
+    /// The bytes a 4,000-candidate request has out when its model is called, after <c>coarse_top_k</c> kept 30 rows, and
+    /// the bytes it rents in all.
+    /// </summary>
+    private static async Task<(long Out, long Rented)> OutAtTheModelCall(string compact)
     {
         var host = HomeFeedTestHost.LoadModified(root =>
         {
@@ -173,7 +179,7 @@ public sealed class RequestAllocationTests
 
         Assert.Equal(10, result.Items.Count);
         Assert.Equal(0, pool.Outstanding);
-        return Assert.Single(models.OutAtCalls);
+        return (Assert.Single(models.OutAtCalls), pool.TotalBytes);
     }
 
     /// <summary>The CTR model (linear@1), noting what the pool has out each time it is called.</summary>

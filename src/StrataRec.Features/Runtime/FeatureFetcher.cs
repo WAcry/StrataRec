@@ -65,6 +65,7 @@ public sealed partial class FeatureFetcher : IIoTracker
     private readonly FeatureState[] _state;
     private readonly string?[] _errors;
     private readonly List<PendingFetch> _pending = new();
+    private readonly List<PendingFetch> _done = new();
     private readonly List<Task> _io = new(); // guarded by lock (_io): connector calls, cache reads' resolutions, the context fetch
     private readonly ExpressionCounters _counters;
     private readonly IFeatureCallHook? _hook;
@@ -350,6 +351,8 @@ public sealed partial class FeatureFetcher : IIoTracker
             {
                 _memory.ReturnScratch(rows);
             }
+
+            ReturnDone();
         }
     }
 
@@ -618,7 +621,7 @@ public sealed partial class FeatureFetcher : IIoTracker
             return new PendingFetch(group, features, scope, index, chunkSize, 0, null, Array.Empty<ValueTask<CallResult<FetchStatus>>>(), Array.Empty<bool>(), noSharedKey, 0);
         }
 
-        var all = index.Batch(_memory);
+        var all = index.Batch(_memory, out var keyBuffer, out var keyLease);
         var calls = _memory.Rent<ValueTask<CallResult<FetchStatus>>>(chunkCount);
         var chunkFailed = _memory.RentCleared<bool>(chunkCount);
         var deadline = DeadlineOf(group, out var budget);
@@ -630,7 +633,11 @@ public sealed partial class FeatureFetcher : IIoTracker
                 RecordUnsent(group, ChunkKeys(all, chunkSize, c), fields, NoTimeLeft, IoOutcome.Timeout);
             }
 
-            return new PendingFetch(group, features, scope, index, chunkSize, chunkCount, null, calls, chunkFailed, noSharedKey, budget);
+            return new PendingFetch(group, features, scope, index, chunkSize, chunkCount, null, calls, chunkFailed, noSharedKey, budget)
+            {
+                KeyBuffer = keyBuffer,
+                KeyLease = keyLease,
+            };
         }
 
         // The bound ends at the deadline taken with the budget, so neither the staging's setup nor the hook delays it.
@@ -662,7 +669,11 @@ public sealed partial class FeatureFetcher : IIoTracker
             bound?.Release(); // the fetch's own reference; every sent chunk holds one until its connector completes
         }
 
-        return new PendingFetch(group, features, scope, index, chunkSize, chunkCount, staging, calls, chunkFailed, noSharedKey, budget);
+        return new PendingFetch(group, features, scope, index, chunkSize, chunkCount, staging, calls, chunkFailed, noSharedKey, budget)
+        {
+            KeyBuffer = keyBuffer,
+            KeyLease = keyLease,
+        };
     }
 
     private static EntityKeyBatch ChunkKeys(in EntityKeyBatch keys, int chunkSize, int chunk)
@@ -756,6 +767,45 @@ public sealed partial class FeatureFetcher : IIoTracker
     void IIoTracker.Track(Task done) => TrackIo(done);
 
     private async ValueTask CompleteAsync(PendingFetch pending)
+    {
+        try
+        {
+            await BackfillAsync(pending).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (pending.KeyBuffer is not null)
+            {
+                _done.Add(pending);
+            }
+
+            ReturnDone();
+        }
+    }
+
+    /// <summary>
+    /// Gives back what the completed fetches rented (staging, keys, key index), which nothing of the request reads any
+    /// more, once no call of the request is running: an abandoned chunk writes its staging and reads its keys until it
+    /// really ends, and the fetches wait here until then.
+    /// </summary>
+    private void ReturnDone()
+    {
+        if (_done.Count == 0 || !_memory.NoCallRunning)
+        {
+            return;
+        }
+
+        foreach (var fetch in _done)
+        {
+            fetch.Keys.ReturnEarly();
+            _memory.ReturnEarly(fetch.KeyBuffer!, fetch.KeyLease);
+            fetch.Staging?.ReturnEarly();
+        }
+
+        _done.Clear();
+    }
+
+    private async ValueTask BackfillAsync(PendingFetch pending)
     {
         var group = pending.Group;
         var failedChunks = 0;
@@ -1375,6 +1425,11 @@ public sealed partial class FeatureFetcher : IIoTracker
         public bool[] ChunkFailed { get; } = chunkFailed;
 
         public bool NoSharedKey { get; } = noSharedKey;
+
+        /// <summary>The rented buffer every chunk's keys are a window of, and where it is on the ledger; null with no key.</summary>
+        public EntityKey[]? KeyBuffer { get; init; }
+
+        public int KeyLease { get; init; }
     }
 
     /// <summary>Feature or group indices in an array rented from the request memory, valid up to <see cref="Count"/>.</summary>

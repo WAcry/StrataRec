@@ -101,7 +101,17 @@ internal struct FetchKeys
     }
 
     /// <summary>The keys as a batch, in a buffer rented from <paramref name="memory"/>: valid while the request holds it.</summary>
-    public readonly EntityKeyBatch Batch(RequestMemory memory) => Fill(memory.Rent<EntityKey>(BufferLength()));
+    public readonly EntityKeyBatch Batch(RequestMemory memory) => Batch(memory, out _, out _);
+
+    /// <summary>As <see cref="Batch(RequestMemory)"/>, for a caller that gives the buffer back early: it is at <paramref name="lease"/>.</summary>
+    public readonly EntityKeyBatch Batch(RequestMemory memory, out EntityKey[] buffer, out int lease) =>
+        Fill(buffer = memory.Rent<EntityKey>(BufferLength(), out lease));
+
+    /// <summary>
+    /// Gives back early the index of keys with one varying part, when these keys made it for themselves
+    /// (<see cref="Reset"/> on keys that were not <see cref="Prepared"/>) and nothing looks a key up any more.
+    /// </summary>
+    public readonly void ReturnEarly() => _single?.ReturnEarly();
 
     /// <summary>The keys as a batch in an array of its own, for a recording, which outlives the request's memory.</summary>
     public readonly EntityKeyBatch Copy() => Fill(new EntityKey[BufferLength()]);

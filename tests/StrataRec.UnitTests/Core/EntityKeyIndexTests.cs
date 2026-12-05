@@ -378,6 +378,35 @@ public class EntityKeyIndexTests
         Assert.Throws<InvalidOperationException>(held.ReturnArrays);
     }
 
+    [Theory]
+    [InlineData(EntityKeyType.Int64)]
+    [InlineData(EntityKeyType.String)]
+    public void ARequestsIndexGivenBackEarly_ReturnsItsArrays_AndIsEmptyUntilItIsReset(EntityKeyType type)
+    {
+        var pool = new LedgerPool();
+        var memory = new RequestMemory(pool);
+        var index = new EntityKeyIndex(type, 100, memory);
+        var key = type == EntityKeyType.String ? EntityKey.FromString("a") : EntityKey.FromInt64(7);
+        Assert.True(index.TryAdd(key, 3));
+
+        index.ReturnEarly();
+        Assert.Empty(pool.Out);
+        Assert.Equal(0, index.Count);
+
+        index.Reset(type, 10);
+        Assert.False(index.TryGetValue(key, out _));
+        Assert.True(index.TryAdd(key, 4) && index.TryGetValue(key, out var value) && value == 4);
+
+        memory.Hold(); // while a call of the request is running nothing goes back
+        var rented = pool.Out.Length;
+        index.ReturnEarly();
+        Assert.Equal(rented, pool.Out.Length);
+
+        memory.Release();
+        memory.Release();
+        pool.AssertEveryArrayCameBackOnce();
+    }
+
     private sealed class TrackingPool : IBufferPool
     {
         private readonly HashSet<Array> _out = new(ReferenceEqualityComparer.Instance);
