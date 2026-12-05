@@ -29,6 +29,7 @@ dotnet test --project tests/StrataRec.UnitTests -c Release --filter-class "*Allo
 
 ```sh
 dotnet run -c Release --project tests/StrataRec.Benchmarks -- --filter '*PipelineBenchmarks*'    # 端到端，500 和 5,000 个候选
+dotnet run -c Release --project tests/StrataRec.Benchmarks -- --filter '*FeatureSupplyBenchmarks*' # 端到端，到设计量级的 100,000 个候选
 dotnet run -c Release --project tests/StrataRec.Benchmarks -- --filter '*ExpressionBenchmarks*'  # 表达式后端
 dotnet run -c Release --project tests/StrataRec.Benchmarks -- --list flat                        # 全部基准
 ```
@@ -36,6 +37,7 @@ dotnet run -c Release --project tests/StrataRec.Benchmarks -- --list flat       
 - 基线在另一个检出里跑（`git worktree add <临时目录> <基线提交>`），同一台机器、前后各一次，比较均值和每次操作的分配；差异在误差范围内就是没有差异。
 - 共享的 CI 机器太吵，CI 只验证基准还能构建和运行，不设回归阈值。尾延迟、GC 行为取决于部署环境，不在仓库里测。
 - 没有覆盖这条路径的基准时，加一个比猜测可靠；基准用 `tests/StrataRec.Benchmarks/HomeFeedBenchWorkspace.cs` 的工作区。
+- 基准的每次操作要从同一个起点开始：一个请求只做一次的事（回填一个列表列，它的存储只增不减），在基准里每次操作用新的。新写的基准第一次跑时设 `DOTNET_GCHeapHardLimit`（例如 `0x300000000`，12 GiB）：写错了只让基准自己失败，不会耗尽共享机器的内存。
 
 ## 4. 记下结论
 
