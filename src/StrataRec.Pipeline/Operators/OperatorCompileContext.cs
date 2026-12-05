@@ -140,8 +140,13 @@ public sealed class OperatorCompileContext
     /// </summary>
     /// <param name="configKey">Pointer suffix under <c>/config</c> for diagnostics, e.g. <c>/score_col</c>.</param>
     /// <param name="hint">The fix a column of another type is reported with, when the operator has a better one than naming the types.</param>
+    /// <exception cref="ArgumentException"><paramref name="kinds"/> names no type.</exception>
     public bool TryReadColumn(string name, string configKey, ColumnKinds kinds, out ColumnRef column, bool requireNonNullable = false, string? hint = null) =>
-        TryReadColumn(name, configKey, (ColumnKinds?)kinds, out column, requireNonNullable, hint);
+        TryReadColumn(name, configKey, (ColumnKinds?)Some(kinds), out column, requireNonNullable, hint);
+
+    private ColumnKinds Some(ColumnKinds kinds) => kinds != ColumnKinds.None
+        ? kinds
+        : throw new ArgumentException($"Operator '{Descriptor.Id}' names no type it takes: no column could be configured for it.", nameof(kinds));
 
     private bool TryReadColumn(string name, string configKey, ColumnKinds? kinds, out ColumnRef column, bool requireNonNullable, string? hint)
     {
@@ -155,8 +160,15 @@ public sealed class OperatorCompileContext
             }
 
             Error(configKey, "COLUMN_UNKNOWN", $"Column '{name}' is not declared, produced or a catalog feature.",
-                NameSuggestions.DidYouMean(name, _schema.KnownColumnNames()));
+                NameSuggestions.DidYouMean(name, kinds is { } of ? ColumnNamesOf(of) : _schema.KnownColumnNames()));
             return false;
+        }
+
+        // Recorded before its type is judged: what the read refers to (its own version, say) is checked from the record.
+        var own = ReadsOwnOutput(symbol, configKey);
+        if (!own)
+        {
+            RecordSymbol(symbol);
         }
 
         if (kinds is { } taken && !symbol.Type.IsOneOf(taken))
@@ -169,18 +181,31 @@ public sealed class OperatorCompileContext
         if (requireNonNullable && symbol.Type.Nullable)
         {
             Error(configKey, "COLUMN_NULLABLE", $"Column '{name}' is nullable ({symbol.Type}), but {Descriptor.Id} needs a value for every row.",
-                "declare a default for the column or feature, or derive a non-nullable feature with '??'");
+                "declare the column or feature with a type without '?' and a default, or derive a non-nullable feature with '??'");
             return false;
         }
 
-        if (ReadsOwnOutput(symbol, configKey))
+        if (own)
         {
             return false;
         }
 
-        RecordSymbol(symbol);
         column = new ColumnRef(symbol.Id, symbol.FixedSlot, symbol.Type, name);
         return true;
+    }
+
+    private List<string> ColumnNamesOf(ColumnKinds kinds)
+    {
+        var names = new List<string>();
+        foreach (var known in _schema.KnownColumnNames())
+        {
+            if (_scope.TryResolve("col." + known, out var symbol) && symbol.Type.IsOneOf(kinds))
+            {
+                names.Add(known);
+            }
+        }
+
+        return names;
     }
 
     /// <summary>
@@ -200,17 +225,17 @@ public sealed class OperatorCompileContext
     /// <see cref="TryWriteColumn(string, string, ColumnType?, out OutputColumn)"/>.
     /// </summary>
     /// <param name="hint">The fix a column of another type is reported with, when the operator has a better one than naming the types.</param>
-    /// <exception cref="ArgumentException"><paramref name="implicitType"/> is not one of <paramref name="kinds"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="implicitType"/> is not one of <paramref name="kinds"/>, or they name no type.</exception>
     /// <exception cref="InvalidOperationException">The operator declares neither <see cref="Effects.ColumnWriter"/> nor
     /// <see cref="Effects.RowSource"/>.</exception>
     public bool TryWriteColumn(string name, string configKey, ColumnKinds kinds, out OutputColumn column, ColumnType? implicitType = null, string? hint = null)
     {
-        if (implicitType is { } type && !type.IsOneOf(kinds))
+        if (implicitType is { } type && !type.IsOneOf(Some(kinds)))
         {
             throw new ArgumentException($"Operator '{Descriptor.Id}' would declare '{name}' as {type}, which is not {ColumnType.NamesOf(kinds)}.", nameof(implicitType));
         }
 
-        return TryWriteColumn(name, configKey, implicitType, kinds, out column, hint);
+        return TryWriteColumn(name, configKey, implicitType, Some(kinds), out column, hint);
     }
 
     private bool TryWriteColumn(string name, string configKey, ColumnType? implicitType, ColumnKinds? kinds, out OutputColumn column, string? hint)
@@ -239,7 +264,9 @@ public sealed class OperatorCompileContext
             if (implicitType is null)
             {
                 Error(configKey, "COLUMN_UNDECLARED", $"Output column '{name}' is not declared.",
-                    $"declare it under /columns, e.g. \"{name}\": {{ \"type\": \"float64\", \"default\": 0.0 }}");
+                    kinds is { } written && !ColumnType.Float64.IsOneOf(written)
+                        ? $"declare it under /columns as {ColumnType.NamesOf(written)}"
+                        : $"declare it under /columns, e.g. \"{name}\": {{ \"type\": \"float64\", \"default\": 0.0 }}");
                 return false;
             }
 

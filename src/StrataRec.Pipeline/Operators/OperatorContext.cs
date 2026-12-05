@@ -159,10 +159,21 @@ public sealed class OperatorContext : IServiceCallScope
     /// <param name="present">One flag per row for a column that may lack values: whether the row has one; a row without
     /// one, or every row of a column not produced in this request, reads as NaN. Empty for a column the operator
     /// resolved with <c>requireNonNullable</c>.</param>
-    /// <exception cref="InvalidOperationException">Without <paramref name="present"/>: the column is nullable, or a row
-    /// has no value. The column is not numeric.</exception>
+    /// <exception cref="InvalidOperationException">Without <paramref name="present"/>, where there are rows: the column
+    /// is nullable, or a row has no value. The column is not numeric, whatever the rows.</exception>
     public void ReadFloats(in ColumnRef column, ReadOnlySpan<int> rows, Span<double> values, Span<bool> present = default)
     {
+        if (!column.Type.IsOneOf(ColumnKinds.Number))
+        {
+            throw new InvalidOperationException($"Column '{column.Name}' is {column.Type}: node '{NodeId}' cannot read it as numbers.");
+        }
+
+        // No row has no flag either: an empty `present` says nothing about the operator then.
+        if (rows.IsEmpty)
+        {
+            return;
+        }
+
         if (present.IsEmpty && column.Type.Nullable)
         {
             throw new InvalidOperationException(
@@ -172,7 +183,7 @@ public sealed class OperatorContext : IServiceCallScope
 
         if (Read(column) is not { } buffer)
         {
-            if (present.IsEmpty && !rows.IsEmpty)
+            if (present.IsEmpty)
             {
                 throw new InvalidOperationException($"Column '{column.Name}' was not produced in this request, and node '{NodeId}' needs a value in every row.");
             }
@@ -656,12 +667,22 @@ public sealed class OperatorContext : IServiceCallScope
             return Task.FromException<ServiceStatus>(new ArgumentNullException(nameof(service)));
         }
 
+        ReadOnlyMemory<EntityKey> items;
+        try
+        {
+            items = KeysOf(rows);
+        }
+        catch (Exception ex) when (ex is IndexOutOfRangeException or ArgumentException)
+        {
+            return Task.FromException<ServiceStatus>(ex); // as the other overload reports a bad argument: through the task
+        }
+
         var call = new ServiceCall
         {
             Service = service.Name,
             Inputs = inputs,
             BatchSize = rows.Length,
-            Items = KeysOf(rows),
+            Items = items,
             Outputs = outputs,
             RequestId = RequestId,
             Options = new ServiceCallOptions(Seed: Seed),

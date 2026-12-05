@@ -125,14 +125,15 @@ public sealed class ServiceResponse : IServiceResponse
     /// element type (<see cref="TensorValues.TypeOf{T}"/>): one per row of a call about <paramref name="count"/> rows.
     /// </summary>
     /// <param name="problem">When false, what the service answered instead, to follow <c>"service 'x' answered "</c>
-    /// in the node's failure: no such output, another element type, or another number of values.</param>
+    /// in the node's failure: no such output, a text, another element type, another number of values, or a string
+    /// output with a row left unwritten.</param>
     public bool TryGetValues<T>(string name, int count, out ReadOnlyMemory<T> values, [NotNullWhen(false)] out string? problem)
     {
         var type = TensorValues.TypeOf<T>();
         values = default;
         if (!TryGetValues(name, out var answered))
         {
-            problem = $"no output '{name}'";
+            problem = TryGetText(name, out _) ? $"output '{name}' as text, not {TensorValues.Name(type)}" : $"no output '{name}'";
         }
         else if (answered.ElementType != type)
         {
@@ -141,6 +142,10 @@ public sealed class ServiceResponse : IServiceResponse
         else if (answered.Length != count)
         {
             problem = $"{answered.Length} value(s) of output '{name}' for {count} row(s)";
+        }
+        else if (typeof(T) == typeof(string) && answered.As<string>().Span.IndexOf((string)null!) is >= 0 and var unwritten)
+        {
+            problem = $"no value for row {unwritten} of output '{name}'";
         }
         else
         {

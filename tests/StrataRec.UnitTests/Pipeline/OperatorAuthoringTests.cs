@@ -1,4 +1,5 @@
 using StrataRec.Artifacts.Model;
+using StrataRec.Core.Columns;
 using StrataRec.Core.Diagnostics;
 using StrataRec.Core.Keys;
 using StrataRec.Core.Memory;
@@ -185,6 +186,7 @@ public sealed class OperatorAuthoringTests
     [InlineData("other", "service 'flags' answered no output 'other'")]
     [InlineData("score", "service 'flags' answered output 'score' as float32, not bool")]
     [InlineData("short", "service 'flags' answered 3 value(s) of output 'short' for 4 row(s)")]
+    [InlineData("note", "service 'flags' answered output 'note' as text, not bool")]
     public async Task AnOutputThatIsNotOneValuePerRowOfTheTypeRead_SaysWhatTheServiceAnswered(string output, string failure)
     {
         var plan = Compile(new FlagFilterFactory(new FlagClient(), outputs: [output]), "{}", string.Empty, op: "FlagFilter@1", onFailure: "skip", output: null);
@@ -195,6 +197,101 @@ public sealed class OperatorAuthoringTests
         Assert.Equal(NodeOutcomeKind.Failed, outcome.Kind);
         Assert.StartsWith(failure + " (", outcome.Detail, StringComparison.Ordinal);
         Assert.Equal(4, result.Items.Count);
+    }
+
+    [Fact]
+    public void AStringOutputWithARowLeftUnwritten_IsNotOneValuePerRow()
+    {
+        var response = new ServiceResponse(new RequestMemory());
+        response.GetValues<string>("tags", 3).Span[..2].Fill("ok");
+
+        Assert.False(response.TryGetValues<string>("tags", 3, out _, out var problem));
+        Assert.Equal("no value for row 2 of output 'tags'", problem);
+    }
+
+    [Fact]
+    public async Task ACallAboutARowTheTableDoesNotHave_FailsThroughItsTask()
+    {
+        var factory = new FlagFilterFactory(new FlagClient(), outputs: ["keep"]) { BadRow = true };
+        var plan = Compile(factory, "{}", string.Empty, op: "FlagFilter@1", onFailure: "skip", output: null);
+
+        var result = await Run(plan);
+
+        Assert.Equal(NodeOutcomeKind.Failed, result.Outcomes.Single(o => o.NodeId == "scale").Kind);
+        Assert.False(factory.ThrewBeforeTheTask);
+    }
+
+    [Fact]
+    public async Task ReadingANullableColumn_WhenNoRowIsLeft_ReadsNothing()
+    {
+        var plan = Compile(new ScaleFactory(), """{ "in": "item.f64", "out": "x.out", "nullable": true }""", """ "x.out": { "type": "float64?" } """,
+            """ "cut": { "order": 150, "op": "ExpressionFilter@1", "config": { "predicate": "false" } }, """);
+
+        var result = await Run(plan);
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Empty(result.Items);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(""" "when": "(ctx.request.user ?? '') == 'nobody'", """)]
+    public async Task AColumnThatIsNoNumber_IsNotReadAsNumbers_WhetherOrNotItWasProduced(string when)
+    {
+        var plan = Compile(new ScaleFactory(), """{ "in": "x.text", "out": "x.out", "nullable": true, "any": true }""",
+            """ "x.text": { "type": "string?" }, "x.out": { "type": "float64?" } """,
+            $$""" "pre": { "order": 150, "op": "ExpressionScorer@1", {{when}} "config": { "output_col": "x.text", "expr": "'a'" } }, """,
+            onFailure: "skip");
+
+        var outcome = (await Run(plan)).Outcomes.Single(o => o.NodeId == "scale");
+
+        Assert.Equal(NodeOutcomeKind.Failed, outcome.Kind);
+        Assert.Contains("Column 'x.text' is string?: node 'scale' cannot read it as numbers.", outcome.Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void APresentSpanShorterThanTheRows_IsRefusedBeforeAnythingIsReadOrWritten()
+    {
+        var column = new ScalarColumn<double>(ColumnType.Float64, 2, new RequestMemory());
+        ColumnValues.WriteFloats(column, [0, 1], [5, 7]);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => ColumnValues.WriteFloats(column, [0, 1], [10, 20], [false]));
+        var read = new double[] { -1, -1 };
+        Assert.Throws<ArgumentOutOfRangeException>(() => ColumnValues.ReadFloats(column, [0, 1], read, new bool[1]));
+
+        Assert.Equal([-1, -1], read);
+        Assert.Equal(0, ColumnValues.ReadFloats(column, [0, 1], read));
+        Assert.Equal([5, 7], read);
+    }
+
+    [Theory]
+    [InlineData("""{ "in": "item.f32", "out": "x.flag", "writes": "bool" }""", "COLUMN_UNDECLARED", "declare it under /columns as bool")]
+    [InlineData("""{ "in": "item.f33", "out": "x.out" }""", "COLUMN_UNKNOWN", "did you mean 'item.f32'?")]
+    [InlineData("""{ "in": "item.tagg", "out": "x.out" }""", "COLUMN_UNKNOWN", null)]
+    [InlineData("""{ "in": "item.f64", "out": "x.out" }""", "COLUMN_NULLABLE",
+        "declare the column or feature with a type without '?' and a default, or derive a non-nullable feature with '??'")]
+    public void TheFixOfAnError_IsOneTheOperatorsKindsAccept(string config, string code, string? hint)
+    {
+        var compilation = TryCompile(new ScaleFactory(), config, """ "x.out": { "type": "float64?" } """);
+
+        var error = Assert.Single(compilation.Diagnostics, d => d.Severity == DiagnosticSeverity.Error);
+        Assert.Equal((code, hint), (error.Code, error.Hint));
+    }
+
+    [Fact]
+    public void AnOperatorThatNamesNoKind_IsADefectOfTheOperator_NotAnErrorOfTheConfiguration() =>
+        Assert.Throws<ArgumentException>(() => TryCompile(new ScaleFactory(), """{ "in": "item.f32", "out": "x.out", "writes": "none" }""", """ "x.out": { "type": "float64?" } """));
+
+    [Theory]
+    [InlineData("MmrDiversifier@1", """{ "score_col": "item.tag", "embedding_col": "missing.vec", "lambda": 1 }""",
+        new[] { "COLUMN_TYPE_MISMATCH /nodes/scale/config/score_col", "COLUMN_UNKNOWN /nodes/scale/config/embedding_col" })]
+    [InlineData("TopK@1", """{ "score_col": "x.text@scale", "k": 1 }""",
+        new[] { "COLUMN_TYPE_MISMATCH /nodes/scale/config/score_col", "VERSION_REF_SELF /nodes/scale/config" })]
+    public void ABuiltInOperator_ReportsEachMistakeOfItsConfig_NotOnlyTheFirst(string op, string config, string[] errors)
+    {
+        var compilation = TryCompile(new ScaleFactory(), config, """ "x.text": { "type": "string?" } """, op: op);
+
+        Assert.Equal(errors, compilation.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Select(d => $"{d.Code} {d.Pointer}").Order(StringComparer.Ordinal));
     }
 
     [Fact]
@@ -291,6 +388,12 @@ public sealed class OperatorAuthoringTests
         public string? Declare { get; init; }
 
         public string? Hint { get; init; }
+
+        /// <summary>Resolves the input whatever its type, and reads it as numbers all the same: a defective operator.</summary>
+        public bool Any { get; init; }
+
+        /// <summary>The kinds it says it writes: "bool", "none" (a defective operator), or floats.</summary>
+        public string? Writes { get; init; }
     }
 
     /// <summary><c>Scale@1</c> doubles a numeric column into a float column.</summary>
@@ -309,8 +412,11 @@ public sealed class OperatorAuthoringTests
                 return null;
             }
 
-            var ok = context.TryReadColumn(config.In, "/in", ColumnKinds.Number, out var input, requireNonNullable: !config.Nullable, hint: config.Hint);
-            ok &= context.TryWriteColumn(config.Out, "/out", ColumnKinds.Float, out var output, config.Declare is { } type ? ColumnType.Parse(type) : null, config.Hint);
+            var ok = config.Any
+                ? context.TryReadColumn(config.In, "/in", out var input)
+                : context.TryReadColumn(config.In, "/in", ColumnKinds.Number, out input, requireNonNullable: !config.Nullable, hint: config.Hint);
+            var writes = config.Writes switch { "bool" => ColumnKinds.Bool, "none" => ColumnKinds.None, _ => ColumnKinds.Float };
+            ok &= context.TryWriteColumn(config.Out, "/out", writes, out var output, config.Declare is { } type ? ColumnType.Parse(type) : null, config.Hint);
             return ok ? new Scale(this, config, input, output) : null;
         }
 
@@ -343,6 +449,11 @@ public sealed class OperatorAuthoringTests
     {
         public long Seed;
 
+        /// <summary>Asks about a row the table does not have: a defective operator.</summary>
+        public bool BadRow;
+
+        public bool ThrewBeforeTheTask;
+
         public OperatorDescriptor Descriptor { get; } = new("FlagFilter", 1, Effects.RowFilter, typeof(NoConfig), "Keeps the rows a service flags.");
 
         public Operator? Compile(OperatorCompileContext context) => new FlagFilter(this, new BoundService("flags", client, IoRoles.Model, null), outputs);
@@ -356,7 +467,18 @@ public sealed class OperatorAuthoringTests
                 owner.Seed = context.Seed;
                 var response = new ServiceResponse(context.Memory);
                 NamedInput[] inputs = [NamedInput.FromFloat32("weights", [1, 2], new float[] { 1, 2 })];
-                var status = await context.CallAsync(service, rows, outputs, response, inputs);
+                Task<ServiceStatus> call;
+                try
+                {
+                    call = context.CallAsync(service, owner.BadRow ? [int.MaxValue] : rows, outputs, response, inputs);
+                }
+                catch (Exception)
+                {
+                    owner.ThrewBeforeTheTask = true;
+                    throw;
+                }
+
+                var status = await call;
                 if (!status.Succeeded)
                 {
                     context.Fail(status.Error ?? "failed");
@@ -389,6 +511,7 @@ public sealed class OperatorAuthoringTests
 
             response.GetValues<float>("score", call.BatchSize).Span.Fill(1f);
             response.GetValues<bool>("short", call.BatchSize - 1).Span.Fill(true);
+            response.SetText("note", "yes");
             return ValueTask.FromResult(ServiceStatus.Ok);
         }
     }

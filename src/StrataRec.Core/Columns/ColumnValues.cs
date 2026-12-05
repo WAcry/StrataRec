@@ -203,12 +203,15 @@ public static class ColumnValues
     /// <c>values[i]</c> is the value of <c>rows[i]</c>, NaN where the row has none. An int64 beyond 2^53 is rounded to
     /// the nearest float64.
     /// </summary>
+    /// <param name="values">At least one per row, and not the column's own storage.</param>
     /// <param name="present">Empty, or one flag per row: whether the row has a value.</param>
     /// <returns>How many of the rows have no value.</returns>
     /// <exception cref="InvalidOperationException">The column is not numeric.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">A span is shorter than the rows; nothing was read.</exception>
     public static int ReadFloats(ColumnBuffer column, ReadOnlySpan<int> rows, Span<double> values, Span<bool> present = default)
     {
         values = values[..rows.Length];
+        present = present.IsEmpty ? present : present[..rows.Length];
         switch (column)
         {
             case ScalarColumn<double> c: Widen(c.Values, rows, values); break;
@@ -218,12 +221,7 @@ public static class ColumnValues
             default: throw new InvalidOperationException($"A {column.Type} column is not read as numbers: it is not int32, int64, float32 or float64.");
         }
 
-        if (!present.IsEmpty)
-        {
-            present = present[..rows.Length];
-            present.Fill(true);
-        }
-
+        present.Fill(true);
         if (column.Validity is not { } validity)
         {
             return 0;
@@ -259,11 +257,14 @@ public static class ColumnValues
     /// Writes <c>values[i]</c> to <c>rows[i]</c> of a float32 or float64 column, as the column holds it (a float32
     /// column's rounded; beyond its range is an infinity, which the non-finite rule then handles).
     /// </summary>
+    /// <param name="values">At least one per row, and not the column's own storage.</param>
     /// <param name="present">Empty to write every row, or one flag per row: a row whose flag is false is left missing.</param>
     /// <exception cref="InvalidOperationException">The column is not float32 or float64.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">A span is shorter than the rows; nothing was written.</exception>
     public static void WriteFloats(ColumnBuffer column, ReadOnlySpan<int> rows, ReadOnlySpan<double> values, ReadOnlySpan<bool> present = default)
     {
         values = values[..rows.Length];
+        present = present.IsEmpty ? present : present[..rows.Length];
         switch (column)
         {
             case ScalarColumn<double> c:
@@ -292,7 +293,6 @@ public static class ColumnValues
             return;
         }
 
-        present = present[..rows.Length];
         for (var i = 0; i < rows.Length; i++)
         {
             column.SetValidity(rows[i], present[i]);

@@ -159,11 +159,14 @@ public sealed class MmrDiversifierFactory : IOperatorFactory
 
     public Operator? Compile(OperatorCompileContext context)
     {
-        var config = context.BindConfig<MmrDiversifierConfig>();
-        if (config is null
-            || !context.TryReadColumn(config.ScoreCol, "/score_col", ColumnKinds.Number, out var score,
-                hint: "use the score the rows are ranked by, e.g. \"score_col\": \"score.final\"")
-            || !context.TryReadColumn(config.EmbeddingCol, "/embedding_col", out var embedding))
+        if (context.BindConfig<MmrDiversifierConfig>() is not { } config)
+        {
+            return null;
+        }
+
+        var scored = context.TryReadColumn(config.ScoreCol, "/score_col", ColumnKinds.Number, out var score,
+            hint: "use the score the rows are ranked by, e.g. \"score_col\": \"score.final\"");
+        if (!context.TryReadColumn(config.EmbeddingCol, "/embedding_col", out var embedding) || !scored)
         {
             return null;
         }
