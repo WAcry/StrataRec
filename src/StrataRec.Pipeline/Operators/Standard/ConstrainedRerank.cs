@@ -327,6 +327,11 @@ public sealed class ConstrainedRerankFactory : IOperatorFactory
         private int[]? _lastOfGroup;
         private int[]? _previousOfGroup;
 
+        // OverWindow's answer for group g of rule r at a rank: _decided[_groupBase[r] + g] = rank × 2 + 1 when over, rank × 2
+        // when not. The same for every row of the group (a rank is chosen once, and nothing is placed meanwhile); without it
+        // each row walks the group's pins again, quadratic in the rows (2 s at 100,000 rows, half of them pinned).
+        private int[]? _decided;
+
         /// <param name="limits">Per rule: its window (0 for none), max, first rank (0 for none) and whether it is soft.</param>
         public Placement(int n, (int Window, int Max, int NotBefore, bool Soft)[] limits, RequestMemory memory)
         {
@@ -366,6 +371,8 @@ public sealed class ConstrainedRerankFactory : IOperatorFactory
             var groupCount = Math.Max(1, _groupBase[_ruleCount]);
             _inWindow = memory.RentScratch<int>(groupCount);
             _inWindow.AsSpan(0, _groupBase[_ruleCount]).Clear();
+            _decided = memory.RentScratch<int>(groupCount);
+            _decided.AsSpan(0, _groupBase[_ruleCount]).Clear();
             _firstOfGroup = memory.RentScratch<int>(groupCount);
             _lastOfGroup = memory.RentScratch<int>(groupCount);
             _nextOfGroup = memory.RentScratch<int>(Math.Max(1, _n * _ruleCount));
@@ -514,9 +521,20 @@ public sealed class ConstrainedRerankFactory : IOperatorFactory
         /// in some window of ranks: the ranks placed before it, and the pinned rows waiting for later ranks.</summary>
         private bool OverWindow(int r, int group, int rank, int nextPin)
         {
+            var slot = _groupBase[r] + group;
+            ref var decided = ref _decided![slot];
+            if (decided >> 1 != rank)
+            {
+                decided = (rank << 1) | (Decide(r, slot, rank, nextPin) ? 1 : 0);
+            }
+
+            return (decided & 1) != 0;
+        }
+
+        private bool Decide(int r, int slot, int rank, int nextPin)
+        {
             var window = _window[r];
             var max = _max[r];
-            var slot = _groupBase[r] + group;
             if (_inWindow![slot] >= max) // ranks rank − window + 1 .. rank − 1
             {
                 return true;
@@ -593,6 +611,7 @@ public sealed class ConstrainedRerankFactory : IOperatorFactory
             if (_inWindow is not null)
             {
                 memory.ReturnScratch(_inWindow);
+                memory.ReturnScratch(_decided!);
                 memory.ReturnScratch(_firstOfGroup!);
                 memory.ReturnScratch(_lastOfGroup!);
                 memory.ReturnScratch(_nextOfGroup!);
