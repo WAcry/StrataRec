@@ -52,6 +52,27 @@ public sealed class RequestPrefetchTests
         Assert.Empty(unweighted.TriggeredExperiments);
     }
 
+    /// <summary>The control's node has no condition: it runs, so the experiment is triggered whatever the other arm's says.</summary>
+    [Theory]
+    [InlineData("a_control", "z_test")]
+    [InlineData("z_control", "a_test")]
+    public async Task ARequestInAnArmWhoseNodeHasNoCondition_IsTriggered_WithoutReadingAnotherArmsCondition(string control, string test)
+    {
+        var host = Host();
+        var arms = new JsonObject
+        {
+            [control] = new JsonObject(),
+            [test] = JsonNode.Parse("""{ "nodes": { "engagement_boost": { "when": "ctx.region.boost > 1.0" } } }"""),
+        };
+        var plan = Plan(host, With(host.Request, [new ExperimentPlacement(Experiment("e", arms), "layer_e")]));
+
+        var inControl = await Run(plan, arms: ["e/" + control]);
+
+        Assert.Empty(RegionCalls(inControl));
+        Assert.Equal(["e"], inControl.TriggeredExperiments);
+        Assert.Equal(Chain, RegionCalls(await Run(plan, arms: ["e/" + test])));
+    }
+
     [Fact]
     public async Task WhatOnlyAFallbackReads_IsFetchedWhereTheNodeThatFallsBackToItRuns()
     {

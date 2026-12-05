@@ -1116,6 +1116,12 @@ internal sealed class PipelineExecutor
             }
 
             var info = state.Plan.Experiments[experiment];
+            if (!fallback && ExecutionPlan.HasUnconditionalArm(slot, state.Arms, info))
+            {
+                state.Triggered[experiment] = true;
+                continue;
+            }
+
             string? untrue = null;
             for (var a = 0; a < info.ArmIndices.Length; a++)
             {
@@ -1137,7 +1143,7 @@ internal sealed class PipelineExecutor
 
                 // Looking at an arm the request does not have says nothing of the run: only a node the run reaches
                 // marks it degraded (EvaluateWhenAsync). What these conditions read is in the request's context
-                // prefetch only because ExecutionPlan.ContextFeaturesOf lists the same arms' nodes.
+                // prefetch only because ExecutionPlan.ContextFeaturesOf lists them under the same test as above.
                 var fill = await EnsureContextAsync(state, when, cancellationToken).ConfigureAwait(false);
                 if (Reaches(state, when, fill))
                 {

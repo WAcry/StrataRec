@@ -1483,7 +1483,7 @@ public sealed class PlanBuilder
                     _diagnostics.Error("TAP_FEATURE_NOT_FETCHED", artifact, "/log_taps/" + JsonPointer.Escape(tap.TapId),
                         $"Tap '{tap.TapId}' reads context feature '{_features[f].Definition.Name}', which no node or output column reads; taps never trigger fetches.",
                         UnusedFallbackReading(f, fallbacks) is { } unused
-                            ? $"fallback '{unused}' reads it, but no node falls back to '{unused}' here, so no request fetches it: log a context feature that a node or the output reads wherever the tap runs"
+                            ? $"fallback '{unused}' reads it, but no node falls back to '{unused}' here, so nothing a request runs here reads it: log a context feature that a node or the output reads wherever the tap runs"
                             : "log a context feature that a node or the output reads wherever the tap runs (an arm that adds the reader can add the tap's field too)");
                 }
             }

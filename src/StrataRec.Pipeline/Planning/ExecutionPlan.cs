@@ -253,7 +253,7 @@ public sealed class ExecutionPlan
     /// The context features the run of a request in <paramref name="arms"/> (those <see cref="Yields"/> left) can read,
     /// ascending: its context prefetch starts with them, and reading another throws. Those of each node selected and its
     /// fallback, of the output, and of the <c>when</c> of every arm's node at the sites of the experiments the request is
-    /// in (recording a trigger evaluates them). A tap adds none.
+    /// in where recording a trigger evaluates them (<see cref="HasUnconditionalArm"/>). A tap adds none.
     /// </summary>
     internal ReadOnlySpan<int> ContextFeaturesOf(in RequestArms arms)
     {
@@ -272,8 +272,10 @@ public sealed class ExecutionPlan
 
     private int[] ContextFeaturesIn(in RequestArms arms)
     {
-        var features = Features.Features.Count;
-        Span<bool> read = features <= 1024 ? stackalloc bool[features] : new bool[features];
+        // One bit per feature of the plan, candidate features included: on the stack up to 16,384 of them.
+        var words = (Features.Features.Count + 63) >> 6;
+        Span<ulong> read = words <= 256 ? stackalloc ulong[words] : new ulong[words];
+        read.Clear();
         var count = 0;
         foreach (var slot in Timeline)
         {
@@ -294,6 +296,11 @@ public sealed class ExecutionPlan
                 }
 
                 var info = Experiments[experiment];
+                if (HasUnconditionalArm(slot, arms, info))
+                {
+                    continue;
+                }
+
                 foreach (var arm in info.ArmIndices)
                 {
                     if (slot.SelectWith(arms, info.LayerIndex, arm) is { } other)
@@ -308,7 +315,7 @@ public sealed class ExecutionPlan
         var result = new int[count];
         for (int f = 0, next = 0; next < count; f++)
         {
-            if (read[f])
+            if ((read[f >> 6] & (1UL << f)) != 0)
             {
                 result[next++] = f;
             }
@@ -316,17 +323,35 @@ public sealed class ExecutionPlan
 
         return result;
 
-        static void Add(ImmutableArray<int> features, Span<bool> read, ref int count)
+        static void Add(ImmutableArray<int> features, Span<ulong> read, ref int count)
         {
             foreach (var f in features)
             {
-                if (!read[f])
+                ref var word = ref read[f >> 6];
+                if ((word & (1UL << f)) == 0)
                 {
-                    read[f] = true;
+                    word |= 1UL << f;
                     count++;
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// Whether some arm of the experiment has, at <paramref name="slot"/>, a node without a <c>when</c>: it runs whatever
+    /// the request, so the experiment is triggered there and no arm's condition is evaluated to tell.
+    /// </summary>
+    internal static bool HasUnconditionalArm(TimelineSlot slot, in RequestArms arms, ExperimentInfo info)
+    {
+        foreach (var arm in info.ArmIndices)
+        {
+            if (slot.SelectWith(arms, info.LayerIndex, arm) is { When: null })
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>Whether a request in <paramref name="arms"/> is in an arm of experiment <paramref name="experiment"/> (by index).</summary>
