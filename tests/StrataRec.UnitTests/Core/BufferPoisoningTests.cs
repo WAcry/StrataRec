@@ -74,6 +74,30 @@ public sealed class BufferPoisoningTests
         Assert.Equal(new Array[] { first, second }, pool.Returned);
     }
 
+    [Fact]
+    public void ALease_IsWhereItWas_AfterTheLedgerHasGrown_AndOnePastTheLastIsNoLease()
+    {
+        var pool = new LedgerPool();
+        var memory = new RequestMemory(pool);
+        var rented = new (long[] Buffer, int Lease)[200];
+        for (var i = 0; i < rented.Length; i++)
+        {
+            rented[i] = (memory.Rent<long>(1, out var lease), lease);
+            memory.ReturnEarly(rented[0].Buffer, lease + 1);
+        }
+
+        Assert.Equal(rented.Length, pool.Out.Length);
+
+        memory.ReturnEarly(rented[0].Buffer, rented[0].Lease);
+        memory.ReturnEarly(rented[100].Buffer, rented[100].Lease);
+        memory.ReturnEarly(rented[199].Buffer, rented[199].Lease);
+        Assert.Equal(rented.Length - 3, pool.Out.Length);
+        Assert.DoesNotContain(rented[100].Buffer, pool.Out);
+
+        memory.Release();
+        pool.AssertEveryArrayCameBackOnce();
+    }
+
     private sealed class KeepingPool : IBufferPool
     {
         public List<Array> Returned { get; } = new();

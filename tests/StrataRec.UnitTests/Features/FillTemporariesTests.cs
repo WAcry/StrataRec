@@ -107,7 +107,7 @@ public class FillTemporariesTests
     }
 
     [Fact]
-    public async Task WhileAChunkTheFetchGaveUpOnIsRunning_WhatTheFetchRentedStaysRented_UntilTheFillAfterTheChunkEnds()
+    public async Task WhileAChunkTheFetchGaveUpOnIsRunning_WhatTheFetchRentedStaysRented_UntilAFillAfterTheChunkEnds()
     {
         var late = new TaskCompletionSource<FetchStatus>(); // continuations inline: the call lets go of the memory where it answers
         Action? writeLate = null;
@@ -122,11 +122,8 @@ public class FillTemporariesTests
             ScriptedConnector.WriteAll(keys, fields, writer, (key, _) => key * 0.5);
             return ValueTask.FromResult(FetchStatus.Ok);
         });
-        var rig = new FeatureTestRig()
-            .Source("item_store", connector, maxBatch: 2)
-            .Source("other_store", ScriptedConnector.Values((key, _) => key * 2.0));
+        var rig = new FeatureTestRig().Source("item_store", connector, maxBatch: 2);
         var score = rig.Physical("item.score", FeatureTestRig.Item, ColumnType.Float64, "item_store");
-        var other = rig.Physical("item.other", FeatureTestRig.Item, ColumnType.Float32, "other_store", ScalarValue.FromFloat64(0));
         rig.Build();
         var pool = new LedgerPool();
         var request = rig.NewRequest([1, 2, 3, 4], pool: pool);
@@ -144,14 +141,13 @@ public class FillTemporariesTests
         Assert.Equal(1.5, request.Value(score, 2).AsFloat64());
 
         late.SetResult(FetchStatus.Ok);
-        Assert.Equal(FeatureState.Ok, (await request.EnsureAsync(other)).State);
+        await request.EnsureAsync(score); // a fill with nothing left to fetch
 
-        // Both fetches are backfilled and no call is running: the request holds the two columns.
+        // The fetch is backfilled and no call is running: the request holds the column.
         Assert.Single(pool.Out.OfType<double[]>());
-        Assert.Single(pool.Out.OfType<float[]>());
         Assert.Empty(pool.Out.OfType<EntityKey[]>());
+        Assert.True(request.Value(score, 0).IsMissing);
         Assert.Equal(1.5, request.Value(score, 2).AsFloat64());
-        Assert.Equal(8f, request.Value(other, 3).AsFloat32());
 
         request.Fetcher.EndRequest();
         request.Memory.Release();

@@ -348,6 +348,7 @@ public class CandidateTableTests
         // Doubles, floats and strings are only in the columns' values and the lists' elements.
         var replaced = pool.Out.Where(a => a is double[] or float[] or string[]).Append(validity).ToArray();
         Assert.Equal(6, replaced.Length);
+        var bitmaps = pool.Out.Count(a => a.GetType() == typeof(ulong[])); // validity and fill state
 
         table.Rows.Replace(new[] { 700, 3, 999, 41 }, allowDrop: true);
         table.Compact();
@@ -357,9 +358,18 @@ public class CandidateTableTests
         Assert.All(names, Assert.Null);
         AssertWritten(table, [701, 4, 1_000, 42]);
 
+        Assert.Equal(bitmaps, pool.Out.Count(a => a.GetType() == typeof(ulong[])));
+
         // The lists written after the compaction go behind the survivors' elements, not over them.
         AppendWritten(table, 2_001, 200);
         AssertWritten(table, [701, 4, 1_000, 42, .. Enumerable.Range(2_001, 200).Select(key => (long)key)]);
+
+        // A second compaction gives back what the first one rented.
+        table.Rows.Truncate(3);
+        table.Compact();
+        Assert.Equal(bitmaps, pool.Out.Count(a => a.GetType() == typeof(ulong[])));
+        Assert.Equal(5, pool.Out.Count(a => a is double[] or float[] or string[]));
+        AssertWritten(table, [701, 4, 1_000]);
 
         memory.Release();
         pool.AssertEveryArrayCameBackOnce();
@@ -406,12 +416,15 @@ public class CandidateTableTests
         var vector = Enumerable.Range(0, 16_384).Select(i => (float)i).ToArray();
         vectors.Set(first + 100, vector);
         var before = pool.Out.OfType<float[]>().Sum(a => a.Length);
+        var elements = pool.Out.OfType<float[]>().MaxBy(a => a.Length)!;
 
         table.Rows.Replace(new[] { first + 100 }, allowDrop: true);
         table.Compact();
 
+        // Nothing would be freed (the dropped rows had no element, the array is no longer than needed): they stay.
         Assert.Equal(vector, vectors.Get(0).ToArray());
         Assert.True(pool.Out.OfType<float[]>().Sum(a => a.Length) <= before);
+        Assert.Contains(elements, pool.Out);
 
         memory.Release();
         pool.AssertEveryArrayCameBackOnce();
@@ -441,6 +454,25 @@ public class CandidateTableTests
         Assert.Equal([1f, 2f, 3f, 4f], vectors.Get(added).ToArray());
         Assert.Equal(before, pool.Out.OfType<float[]>().Sum(a => a.Length));
 
+        memory.Release();
+        pool.AssertEveryArrayCameBackOnce();
+    }
+
+    [Theory]
+    [InlineData("float64?")]
+    [InlineData("string?")]
+    [InlineData("list<int64>?")]
+    public void AColumnGivenBackEarly_ReturnsEveryArrayItRented_ItsValidityIncluded(string type)
+    {
+        var pool = new LedgerPool();
+        var memory = new RequestMemory(pool);
+        var column = ColumnBuffer.Create(ColumnType.Parse(type), 8, memory);
+        column.SetMissing(3);
+        Assert.NotNull(column.Validity);
+
+        column.ReturnEarly();
+
+        Assert.Empty(pool.Out);
         memory.Release();
         pool.AssertEveryArrayCameBackOnce();
     }

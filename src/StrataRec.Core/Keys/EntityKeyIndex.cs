@@ -72,12 +72,6 @@ public sealed class EntityKeyIndex
     /// </summary>
     internal void ReturnEarly()
     {
-        if (_scratch)
-        {
-            ReturnArrays();
-            return;
-        }
-
         _memory.ReturnEarly(_slots, _slotsLease);
         _memory.ReturnEarly(_values, _valuesLease);
         _memory.ReturnEarly(_int64Keys, _int64KeysLease);
