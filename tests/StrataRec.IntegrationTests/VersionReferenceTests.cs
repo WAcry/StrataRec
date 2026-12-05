@@ -109,8 +109,7 @@ public sealed class VersionReferenceTests
 
         Assert.False(unified.Succeeded);
         var error = Assert.Single(unified.Diagnostics, d => d.IsError);
-        Assert.Equal("COMBINATION_CHECK_LIMIT", error.Code);
-        Assert.Equal("/nodes/reader/config", error.Pointer);
+        Assert.Equal(("COMBINATION_CHECK_LIMIT", "experiment:d", "/arms/t/nodes/reader/config"), (error.Code, error.Artifact, error.Pointer));
         Assert.Contains("8 combinations", error.Message, StringComparison.Ordinal);
     }
 

@@ -242,7 +242,8 @@ internal sealed partial class UnifiedCompilation
                     names.Add($"{_layers[layer]} (changes {ChangedBy(layer, scope)})");
                 }
 
-                _diagnostics.Error("COMBINATION_CHECK_LIMIT", _pipelineLabel, scope.Pointer,
+                var added = AddedBy(scope.Pointer);
+                _diagnostics.Error("COMBINATION_CHECK_LIMIT", added?.Artifact ?? _pipelineLabel, added?.PointerPrefix + scope.Pointer,
                     $"The data flow of {scope.Subject} depends on arms in {list.Count} layers ({string.Join("; ", names)}): " +
                     $"{(product == long.MaxValue ? "too many" : product.ToString(System.Globalization.CultureInfo.InvariantCulture))} combinations, " +
                     $"more than the {_request.MaxCombinationsChecked} that can be checked.",

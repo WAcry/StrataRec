@@ -1697,15 +1697,35 @@ internal sealed partial class UnifiedCompilation
 
         foreach (var d in _diagnostics.RemoveFrom(start))
         {
-            ArmPatch? arm = null;
-            if (JsonPointer.TryParse(d.Pointer, out var pointer) && pointer.Depth >= 2
-                && _additions.TryGetValue(pointer.Tokens[0], out var entries) && entries.TryGetValue(pointer.Tokens[1], out var added))
+            Report(AddedBy(d.Pointer) is { } arm ? d with { Artifact = arm.Artifact, Pointer = arm.PointerPrefix + d.Pointer } : d, Array.Empty<ArmPatch>());
+        }
+    }
+
+    /// <summary>The arm that adds what <paramref name="pointer"/> is in: the pipeline and the catalog do not have it.</summary>
+    private ArmPatch? AddedBy(string pointer)
+    {
+        if (!JsonPointer.TryParse(pointer, out var parsed))
+        {
+            return null;
+        }
+
+        foreach (var arm in _arms)
+        {
+            if (!arm.Valid)
             {
-                arm = added.Arm;
+                continue;
             }
 
-            Report(arm is null ? d : d with { Artifact = arm.Artifact, Pointer = arm.PointerPrefix + d.Pointer }, Array.Empty<ArmPatch>());
+            foreach (var op in arm.Footprint)
+            {
+                if (op.Kind == PatchOpKind.Add && op.Path.IsPrefixOf(parsed))
+                {
+                    return arm;
+                }
+            }
         }
+
+        return null;
     }
 
     private ImmutableArray<LayerInfo> LayerInfos()

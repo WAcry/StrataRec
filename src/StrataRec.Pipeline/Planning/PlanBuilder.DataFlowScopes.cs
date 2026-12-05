@@ -602,7 +602,8 @@ public sealed partial class PlanBuilder
 
             // `from` and `until`: the earliest and the latest order it may rely on the column at. What can only do so
             // before the first row is appended relies on none of them, whatever the arms between do.
-            void Relying(string what, long from, long until, SortedSet<string> more, string? tap = null, string? laterWriter = null)
+            void Relying(
+                string what, long from, long until, SortedSet<string> more, Func<IVariantChoice, bool> relies, string? tap = null, string? laterWriter = null)
             {
                 if ((early.Count == 0 && laterWriter is null) || until < appends.Earliest)
                 {
@@ -612,7 +613,7 @@ public sealed partial class PlanBuilder
                 Scope($"column '{column.Name}', row source '{rowSource}' and {what}", column.Pointer, With(With(produced, new[] { rowSource }), more), tap,
                     mayBreak: choice =>
                     {
-                        if (!NodeMay(choice, rowSource, v => IsRowSource(v) && !Writer(v)))
+                        if (!relies(choice) || !NodeMay(choice, rowSource, v => IsRowSource(v) && !Writer(v)))
                         {
                             return false;
                         }
@@ -628,19 +629,22 @@ public sealed partial class PlanBuilder
 
             foreach (var reader in readers.GetValueOrDefault(logical) ?? none)
             {
-                var reads = RunsAt(reader, v => v.RequiredOutputs.IndexOf(logical) >= 0);
-                Relying($"its reader '{reader}'", reads.Earliest, Until(reads), new SortedSet<string>(StringComparer.Ordinal) { reader });
+                bool Reads(CompiledNode node) => node.RequiredOutputs.IndexOf(logical) >= 0;
+                var reads = RunsAt(reader, Reads);
+                Relying($"its reader '{reader}'", reads.Earliest, Until(reads), new SortedSet<string>(StringComparer.Ordinal) { reader },
+                    choice => NodeMay(choice, reader, Reads));
             }
 
             foreach (var tapId in tapReaders.GetValueOrDefault(logical) ?? none)
             {
-                var captured = CapturedAt(tapId, t => t.ReadOutputs.IndexOf(logical) >= 0);
-                Relying($"tap '{tapId}'", captured.Earliest, captured.Latest, tapAttach[tapId], tapId);
+                bool Logs(CompiledTap tap) => tap.ReadOutputs.IndexOf(logical) >= 0;
+                var captured = CapturedAt(tapId, Logs);
+                Relying($"tap '{tapId}'", captured.Earliest, captured.Latest, tapAttach[tapId], choice => TapMay(choice, tapId, Logs), tapId);
             }
 
             if (outputRelies.Contains(logical))
             {
-                Relying("the output", long.MaxValue, long.MaxValue, none);
+                Relying("the output", long.MaxValue, long.MaxValue, none, static _ => true);
             }
 
             foreach (var later in produced)
@@ -648,7 +652,7 @@ public sealed partial class PlanBuilder
                 if (later != rowSource && rowSources.Contains(later) && Any(later, v => IsRowSource(v) && Writer(v)))
                 {
                     var writes = AppendsAt(later);
-                    Relying($"row source '{later}' writing it", writes.Earliest, Until(writes), none, laterWriter: later);
+                    Relying($"row source '{later}' writing it", writes.Earliest, Until(writes), none, static _ => true, laterWriter: later);
                 }
             }
         }
@@ -852,7 +856,19 @@ public sealed partial class PlanBuilder
             {
                 // Where a variant logging the feature may be captured: a row source that never appends before the latest
                 // of them adds no row it logs.
-                var (capturedFrom, until) = CapturedAt(tapId, t => t.ReadFeatures.IndexOf(feature) >= 0);
+                bool Logs(CompiledTap tap) => tap.ReadFeatures.IndexOf(feature) >= 0;
+                var (capturedFrom, until) = CapturedAt(tapId, Logs);
+
+                // What the position a tap is captured after appends is logged only by a tap of the rows that survived it;
+                // no other node appends at that order (ORDER_DEPENDENCY).
+                var appendsUntil = until - 1;
+                foreach (var tap in variants)
+                {
+                    if (Logs(tap) && tap.Scope == TapScope.Survived)
+                    {
+                        appendsUntil = until;
+                    }
+                }
                 var name = _features[feature].Definition.Name;
                 var readBy = featureReaders.GetValueOrDefault(feature);
                 var deciding = With(attach, readBy ?? none);
@@ -862,7 +878,7 @@ public sealed partial class PlanBuilder
                 // filled the rows that entered it, which are the live ones unless its position appends. A tap at the
                 // output also finds what the output's columns read.
                 Func<IVariantChoice, bool>? mayBreak = _features[feature].IsContext ? null : choice =>
-                    TapMay(choice, tapId, t => t.ReadFeatures.IndexOf(feature) >= 0 && !(t.AttachOutput && outputFetched.Contains(feature)))
+                    TapMay(choice, tapId, t => Logs(t) && !(t.AttachOutput && outputFetched.Contains(feature)))
                     && NoneRulesOut(choice, readBy, (c, v) =>
                     {
                         if (v.Order is not { } order || !fetchedBy[v].Contains(feature))
@@ -875,7 +891,7 @@ public sealed partial class PlanBuilder
                             return tap.Scope != TapScope.Survived || !MayAppend(c, v);
                         }
 
-                        return order < capturedFrom && !MaySkip(v) && !MayAppendBetween(c, order, until);
+                        return order < capturedFrom && !MaySkip(v) && !MayAppendBetween(c, order, appendsUntil);
                     });
                 Scope($"tap '{tapId}' reading feature '{name}'", pointer, deciding, tapId, mayBreak: mayBreak);
 

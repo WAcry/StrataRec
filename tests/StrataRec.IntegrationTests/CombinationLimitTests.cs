@@ -87,16 +87,19 @@ public sealed class CombinationLimitTests
         Assert.Contains("'x'", error.Message);
     }
 
-    [Fact]
-    public void PastTheLimit_ARuleWhoseNodesThreeLayersDecide_CannotBeCheckedInTheLimit_IsAnErrorAtItsSubject()
+    [Theory]
+    [InlineData(false, "pipeline:home_feed", "/nodes/node")]
+    [InlineData(true, "experiment:k", "/arms/t/nodes/node")]
+    public void PastTheLimit_ARuleWhoseNodesThreeLayersDecide_CannotBeCheckedInTheLimit_IsAnErrorAtItsSubject_WhereItIsWritten(
+        bool addedByTheArm, string artifact, string pointer)
     {
         // A node and its fallback are checked in every combination of the arms that change either: 8 here, with a limit of 4.
-        var (request, environment) = JointFallbackRequest(extraLayers: 0, maxCombinationsChecked: 4);
+        var (request, environment) = JointFallbackRequest(extraLayers: 0, maxCombinationsChecked: 4, addedByTheArm);
 
         var unified = PlanCompiler.Compile(request, environment);
 
         var error = Assert.Single(unified.Diagnostics, d => d.IsError);
-        Assert.Equal(("COMBINATION_CHECK_LIMIT", "pipeline:home_feed", "/nodes/node"), (error.Code, error.Artifact, error.Pointer));
+        Assert.Equal(("COMBINATION_CHECK_LIMIT", artifact, pointer), (error.Code, error.Artifact, error.Pointer));
         Assert.Contains("8 combinations", error.Message);
         Assert.Contains("layer_k (changes node 'node'); layer_l (changes node 'spare'); layer_r (changes node 'spare')", error.Message);
         Assert.Contains("layer", error.Hint);
@@ -109,6 +112,7 @@ public sealed class CombinationLimitTests
     [Theory]
     [InlineData("a parameter", "param.extra", """{ "param_schema": { "extra": { "type": "float64" } }, "params": { "extra": 1.0 } }""")]
     [InlineData("a feature, in a fallback nothing falls back to", "col.item.extra ?? 0.0", """{ "derived_features": { "item.extra": { "type": "float64", "expr": "1.0" } } }""")]
+    [InlineData("a context feature, in a fallback nothing falls back to", "ctx.user.extra ?? 0.0", """{ "derived_features": { "user.extra": { "type": "float64", "expr": "1.0" } } }""")]
     public void PastTheLimit_ANameAnotherLayersArmDeclares_BoundOnlyWhereThreeArmsMeet_IsRejected(string name, string input, string declaration)
     {
         var host = Bare();
@@ -866,16 +870,232 @@ public sealed class CombinationLimitTests
         Assert.Equal(1 + 13 + 78 + 1, compilation.Report.CombinationsChecked);
     }
 
-    private static (PlanCompileRequest Request, PlanEnvironment Environment) JointFallbackRequest(int extraLayers, int? maxCombinationsChecked = null)
+    /// <summary>
+    /// One arm appends rows after every writer of x, and with that no longer logs or reads x. Only what relies on x where
+    /// the rows are appended counts.
+    /// </summary>
+    [Theory]
+    [InlineData("a tap")]
+    [InlineData("a reader")]
+    public void AtTheDesignScale_AnArmAppendingRowsWithoutAColumn_AndNoLongerRelyingOnIt_IsAccepted_WhileArmsOfManyLayersRewriteIt(string relying)
     {
         var host = Bare();
         var pipeline = host.Request.Pipeline;
+        pipeline.Columns["x"] = new ColumnSpec { Type = "float64", Flow = true, Default = 0.0 };
+        pipeline.Nodes["base"] = new NodeSpec { Order = 100, Op = "ExpressionScorer@1", Config = new JsonObject { ["output_col"] = "x", ["expr"] = "1.0" } };
+        pipeline.Nodes["reader"] = new NodeSpec
+        {
+            Order = 400, Op = "ExpressionFilter@1", Config = new JsonObject { ["predicate"] = relying == "a reader" ? "col.x >= 0.0" : "true" },
+        };
+        pipeline.LogTaps["audit"] = ArtifactSerializer.Deserialize<LogTapSpec>(relying == "a tap"
+            ? """{ "group": "all", "attach": { "output": true }, "columns": { "x": "col.x", "id": "col.entity_id" } }"""
+            : """{ "group": "all", "attach": { "output": true }, "columns": { "id": "col.entity_id" } }""");
+        var placements = TenLayersOfTen((layer, e) =>
+            $$"""{ "order": {{200 + (layer * 10) + e}}, "op": "ExpressionScorer@1", "config": { "output_col": "x", "expr": "col.x + 1.0" } }""");
+        const string tail = """ "tail": { "order": 350, "op": "ListSource@1", "config": { "ids": "[9001]", "max_items": 1 } } """;
+        placements[0] = new ExperimentPlacement(Experiment("e0_0", new JsonObject
+        {
+            ["t"] = JsonNode.Parse(relying == "a tap"
+                ? $$"""{ "nodes": { {{tail}} }, "log_taps": { "audit": { "columns": { "x": null } } } }"""
+                : $$"""{ "nodes": { {{tail}}, "reader": { "config": { "predicate": "true" } } } }"""),
+        }), "layer0");
+
+        var compilation = PlanCompiler.Compile(With(host.Request, placements), host.Environment);
+
+        Assert.True(compilation.Succeeded, string.Join("\n", compilation.Diagnostics.Where(d => d.IsError).Take(5)));
+        Assert.Equal(BaselineArmsAndPairs, compilation.Report.CombinationsChecked);
+    }
+
+    /// <summary>
+    /// Arm a moves a row source behind the first writer of x, arm b removes the node that wrote x again for its rows, and
+    /// arm c makes a tap or a node rely on x: the rows are relied on without x only where the three meet.
+    /// </summary>
+    [Theory]
+    [InlineData("a tap")]
+    [InlineData("a reader")]
+    public void PastTheLimit_RowsLeftWithoutAColumn_ThatOnlyAnArmMakesSomethingRelyOn_AreRejectedWhereThreeArmsMeet(string relying)
+    {
+        var host = Bare();
+        var pipeline = host.Request.Pipeline;
+        pipeline.Columns["x"] = new ColumnSpec { Type = "float64", Flow = true, Default = 0.0 };
+        pipeline.Nodes["late"] = ArtifactSerializer.Deserialize<NodeSpec>("""{ "order": 840, "op": "ListSource@1", "config": { "ids": "[9001]", "max_items": 1 } }""");
+        pipeline.Nodes["first"] = new NodeSpec { Order = 850, Op = "ExpressionScorer@1", Config = new JsonObject { ["output_col"] = "x", ["expr"] = "1.0" } };
+        pipeline.Nodes["again"] = new NodeSpec { Order = 860, Op = "ExpressionScorer@1", Config = new JsonObject { ["output_col"] = "x", ["expr"] = "2.0" } };
+        pipeline.Nodes["reader"] = new NodeSpec { Order = 900, Op = "ExpressionFilter@1", Config = new JsonObject { ["predicate"] = "true" } };
+        pipeline.LogTaps["audit"] = ArtifactSerializer.Deserialize<LogTapSpec>("""{ "group": "all", "attach": { "after": "reader" }, "columns": { "id": "col.entity_id" } }""");
+        var placements = new List<ExperimentPlacement>
+        {
+            Treatment("a", """{ "nodes": { "late": { "order": 855 } } }"""),
+            Treatment("b", """{ "nodes": { "again": null } }"""),
+            Treatment("c", relying == "a tap"
+                ? """{ "log_taps": { "audit": { "columns": { "x": "col.x" } } } }"""
+                : """{ "nodes": { "reader": { "config": { "predicate": "col.x >= 0.0" } } } }"""),
+        };
+        placements.AddRange(Filters(10));
+
+        var compilation = PlanCompiler.Compile(With(host.Request, placements), host.Environment);
+
+        Assert.False(compilation.Report.CombinationCheckExhaustive);
+        var found = Assert.Single(compilation.Diagnostics, d => d.IsError);
+        Assert.Equal(("ROW_SOURCE_AFTER_COLUMN", "experiment:a", "/arms/t/nodes/late"), (found.Code, found.Artifact, found.Pointer));
+        Assert.Contains("together with b/t, c/t", found.Message, StringComparison.Ordinal);
+    }
+
+    private static string ReadsCategory(int order) =>
+        $$"""{ "order": {{order}}, "op": "ExpressionFilter@1", "config": { "predicate": "(col.item.category ?? '') != 'blocked'" } }""";
+
+    /// <summary>
+    /// A tap of the rows that entered a row source, or that it dropped, logs none of the rows it appends: a feature read
+    /// before it is there for them all.
+    /// </summary>
+    [Theory]
+    [InlineData("entered")]
+    [InlineData("dropped")]
+    public void AtTheDesignScale_ATapOfTheRowsThatEnteredARowSource_LogsAFeatureReadBeforeIt_WhileArmsOfManyLayersReadTheFeature(string scope)
+    {
+        var host = Bare();
+        var pipeline = host.Request.Pipeline;
+        pipeline.Nodes["seed"] = ArtifactSerializer.Deserialize<NodeSpec>("""{ "order": 10, "op": "ListSource@1", "config": { "ids": "[1]", "max_items": 1 } }""");
+        pipeline.Nodes["base"] = ArtifactSerializer.Deserialize<NodeSpec>(ReadsCategory(100));
+        pipeline.Nodes["more"] = ArtifactSerializer.Deserialize<NodeSpec>("""{ "order": 350, "op": "ListSource@1", "config": { "ids": "[2]", "max_items": 1 } }""");
+        pipeline.LogTaps["audit"] = ArtifactSerializer.Deserialize<LogTapSpec>(
+            $$"""{ "group": "all", "attach": { "after": "more" }, "rows": { "scope": "{{scope}}", "max_rows": 5 }, "columns": { "c": "col.item.category" } }""");
+
+        var compilation = PlanCompiler.Compile(
+            With(host.Request, TenLayersOfTen((layer, e) => ReadsCategory(200 + (layer * 10) + e))), host.Environment);
+
+        Assert.True(compilation.Succeeded, string.Join("\n", compilation.Diagnostics.Where(d => d.IsError).Take(5)));
+        Assert.Equal(BaselineArmsAndPairs, compilation.Report.CombinationsChecked);
+    }
+
+    /// <summary>
+    /// Arm c makes the tap log a feature a node read at 100. Rows appended since are without it: by the position the tap
+    /// is captured after (arms a and b make its fallback a row source), which only a tap of the surviving rows logs, or
+    /// by a row source before it (arm a adds it, arm b removes the node that read the feature for its rows).
+    /// </summary>
+    [Theory]
+    [InlineData("survived", "at the node the tap is captured after", true)]
+    [InlineData("entered", "at the node the tap is captured after", false)]
+    [InlineData("entered", "before the node the tap is captured after", true)]
+    public void PastTheLimit_RowsAppendedAfterAFeaturesReader_AreRejectedWhereThreeArmsMeet_OnlyIfTheTapLogsThem(string scope, string appended, bool rejected)
+    {
+        var host = Bare();
+        var pipeline = host.Request.Pipeline;
+        pipeline.Nodes["seed"] = ArtifactSerializer.Deserialize<NodeSpec>("""{ "order": 10, "op": "ListSource@1", "config": { "ids": "[1]", "max_items": 1 } }""");
+        pipeline.Nodes["base"] = ArtifactSerializer.Deserialize<NodeSpec>(ReadsCategory(100));
+        pipeline.Nodes["refill"] = ArtifactSerializer.Deserialize<NodeSpec>(ReadsCategory(250));
+        pipeline.Nodes["cap"] = new NodeSpec { Order = 300, Op = "ExpressionFilter@1", Config = new JsonObject { ["predicate"] = "true" } };
+        pipeline.Nodes["spare"] = ArtifactSerializer.Deserialize<NodeSpec>("""{ "role": "fallback", "op": "ExpressionFilter@1", "config": { "predicate": "true" } }""");
+        pipeline.LogTaps["audit"] = ArtifactSerializer.Deserialize<LogTapSpec>(
+            $$"""{ "group": "all", "attach": { "after": "cap" }, "rows": { "scope": "{{scope}}", "max_rows": 5 }, "columns": { "id": "col.entity_id" } }""");
+        var placements = appended.StartsWith("at the node", StringComparison.Ordinal)
+            ? new List<ExperimentPlacement>
+            {
+                Treatment("a", """{ "nodes": { "spare": { "op": "ListSource@1", "config": { "predicate": null, "ids": "[2]", "max_items": 1 } } } }"""),
+                Treatment("b", """{ "nodes": { "cap": { "on_failure": "fallback", "fallback": "spare" } } }"""),
+            }
+            : new List<ExperimentPlacement>
+            {
+                Treatment("a", """{ "nodes": { "extra": { "order": 200, "op": "ListSource@1", "config": { "ids": "[2]", "max_items": 1 } } } }"""),
+                Treatment("b", """{ "nodes": { "refill": null } }"""),
+            };
+        placements.Add(Treatment("c", """{ "log_taps": { "audit": { "columns": { "c": "col.item.category" } } } }"""));
+        placements.AddRange(Filters(10));
+
+        var compilation = PlanCompiler.Compile(With(host.Request, placements), host.Environment);
+
+        Assert.False(compilation.Report.CombinationCheckExhaustive);
+        if (!rejected)
+        {
+            Assert.True(compilation.Succeeded, string.Join("\n", compilation.Diagnostics.Where(d => d.IsError).Take(5)));
+            return;
+        }
+
+        var found = Assert.Single(compilation.Diagnostics, d => d.IsError);
+        Assert.Equal(("TAP_FEATURE_NOT_FETCHED", "experiment:c"), (found.Code, found.Artifact));
+        Assert.Contains("together with a/t, b/t", found.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A fallback an arm makes a row source appends wherever a node falls back to it. One does before the feature's
+    /// reader; arm b makes the reader itself the second, and arm c removes the node that read the feature again.
+    /// </summary>
+    [Fact]
+    public void PastTheLimit_AFallbackMadeARowSource_AppendingWhereASecondNodeFallsBackToIt_IsRejectedWhereThreeArmsMeet()
+    {
+        var host = Bare();
+        var pipeline = host.Request.Pipeline;
+        pipeline.Nodes["seed"] = ArtifactSerializer.Deserialize<NodeSpec>("""{ "order": 10, "op": "ListSource@1", "config": { "ids": "[1]", "max_items": 1 } }""");
+        pipeline.Nodes["aaa"] = ArtifactSerializer.Deserialize<NodeSpec>(
+            """{ "order": 30, "op": "ExpressionFilter@1", "on_failure": "fallback", "fallback": "spare", "config": { "predicate": "true" } }""");
+        pipeline.Nodes["reader"] = ArtifactSerializer.Deserialize<NodeSpec>(ReadsCategory(100));
+        pipeline.Nodes["refill"] = ArtifactSerializer.Deserialize<NodeSpec>(ReadsCategory(250));
+        pipeline.Nodes["spare"] = ArtifactSerializer.Deserialize<NodeSpec>("""{ "role": "fallback", "op": "ExpressionFilter@1", "config": { "predicate": "true" } }""");
+        pipeline.LogTaps["audit"] = ArtifactSerializer.Deserialize<LogTapSpec>("""{ "group": "all", "attach": { "output": true }, "columns": { "c": "col.item.category" } }""");
+        var placements = new List<ExperimentPlacement>
+        {
+            Treatment("a", """{ "nodes": { "spare": { "op": "ListSource@1", "config": { "predicate": null, "ids": "[2]", "max_items": 1 } } } }"""),
+            Treatment("b", """{ "nodes": { "reader": { "on_failure": "fallback", "fallback": "spare" } } }"""),
+            Treatment("c", """{ "nodes": { "refill": null } }"""),
+        };
+        placements.AddRange(Filters(10));
+
+        var compilation = PlanCompiler.Compile(With(host.Request, placements), host.Environment);
+
+        Assert.False(compilation.Report.CombinationCheckExhaustive);
+        var found = Assert.Single(compilation.Diagnostics, d => d.IsError);
+        Assert.Equal(("TAP_FEATURE_NOT_FETCHED", "pipeline:home_feed with a/t + b/t + c/t", "/log_taps/audit"), (found.Code, found.Artifact, found.Pointer));
+    }
+
+    /// <summary>
+    /// A tap logs a request column where it is captured, at 300. Arms a and b remove two of its writers before that and
+    /// arm c moves the third behind it; one more writes it at 400, after the tap.
+    /// </summary>
+    [Fact]
+    public void PastTheLimit_ATapLoggingARequestColumn_CapturedBeforeEveryWriterOnlyWhereThreeArmsMeet_IsRejected()
+    {
+        static NodeSpec Counts(int order) => ArtifactSerializer.Deserialize<NodeSpec>(
+            $$"""{ "order": {{order}}, "op": "RequestAggregate@1", "config": { "values": { "n": { "fn": "count" } } } }""");
+        var host = Bare();
+        var pipeline = host.Request.Pipeline;
+        pipeline.RequestColumns["n"] = new ColumnSpec { Type = "int64", Flow = true };
+        pipeline.Nodes["w1"] = Counts(100);
+        pipeline.Nodes["w2"] = Counts(120);
+        pipeline.Nodes["w3"] = Counts(140);
+        pipeline.Nodes["last"] = Counts(400);
+        pipeline.Nodes["mark"] = new NodeSpec { Order = 300, Op = "ExpressionFilter@1", Config = new JsonObject { ["predicate"] = "true" } };
+        pipeline.LogTaps["audit"] = ArtifactSerializer.Deserialize<LogTapSpec>("""{ "group": "all", "attach": { "after": "mark" }, "context": { "n": "req.n" } }""");
+        var placements = new List<ExperimentPlacement>
+        {
+            Treatment("a", """{ "nodes": { "w1": null } }"""),
+            Treatment("b", """{ "nodes": { "w2": null } }"""),
+            Treatment("c", """{ "nodes": { "w3": { "order": 350 } } }"""),
+        };
+        placements.AddRange(Filters(10));
+
+        var compilation = PlanCompiler.Compile(With(host.Request, placements), host.Environment);
+
+        Assert.False(compilation.Report.CombinationCheckExhaustive);
+        var found = Assert.Single(compilation.Diagnostics, d => d.IsError);
+        Assert.Equal(("TAP_COLUMN_NOT_PRODUCED", "pipeline:home_feed with a/t + b/t + c/t", "/log_taps/audit"), (found.Code, found.Artifact, found.Pointer));
+    }
+
+    private static (PlanCompileRequest Request, PlanEnvironment Environment) JointFallbackRequest(
+        int extraLayers, int? maxCombinationsChecked = null, bool nodeAddedByTheArm = false)
+    {
+        const string node = """ "order": 100, "op": "ExpressionFilter@1", "config": { "predicate": "true" } """;
+        var host = Bare();
+        var pipeline = host.Request.Pipeline;
         pipeline.Columns["x"] = new ColumnSpec { Type = "float64?" };
-        pipeline.Nodes["node"] = new NodeSpec { Order = 100, Op = "ExpressionFilter@1", Config = new JsonObject { ["predicate"] = "true" } };
+        if (!nodeAddedByTheArm)
+        {
+            pipeline.Nodes["node"] = ArtifactSerializer.Deserialize<NodeSpec>($$"""{ {{node}} }""");
+        }
+
         pipeline.Nodes["spare"] = ArtifactSerializer.Deserialize<NodeSpec>("""{ "role": "fallback", "op": "Joint@1", "config": { "output": "x" } }""");
         var placements = new List<ExperimentPlacement>
         {
-            Treatment("k", """{ "nodes": { "node": { "on_failure": "fallback", "fallback": "spare" } } }"""),
+            Treatment("k", $$"""{ "nodes": { "node": { {{(nodeAddedByTheArm ? node + "," : string.Empty)}} "on_failure": "fallback", "fallback": "spare" } } }"""),
             Treatment("l", """{ "nodes": { "spare": { "config": { "left": true } } } }"""),
             Treatment("r", """{ "nodes": { "spare": { "config": { "right": true } } } }"""),
         };
