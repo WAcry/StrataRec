@@ -242,6 +242,30 @@ public sealed class OperatorAuthoringTests
     }
 
     [Fact]
+    public async Task ACallWhoseItemsTheHostsPoolRefuses_FailsThroughItsTask_AndNeverReachesTheService()
+    {
+        var client = new FlagClient();
+        var factory = new FlagFilterFactory(client, outputs: ["keep"]);
+        var plan = Compile(factory, "{}", string.Empty, op: "FlagFilter@1", onFailure: "skip", output: null);
+
+        var result = await Run(plan, new PipelineExecutor(new RefusingItems(factory)));
+
+        Assert.Equal(NodeOutcomeKind.Failed, result.Outcomes.Single(o => o.NodeId == "scale").Kind);
+        Assert.False(factory.ThrewBeforeTheTask);
+        Assert.Empty(client.Calls);
+    }
+
+    /// <summary>Refuses the buffer the operator's call rents for its items.</summary>
+    private sealed class RefusingItems(FlagFilterFactory factory) : IBufferPool
+    {
+        public T[] Rent<T>(int minimumLength) => factory.Calling && typeof(T) == typeof(EntityKey)
+            ? throw new InvalidOperationException("No buffer for the items.")
+            : SharedArrayBufferPool.Instance.Rent<T>(minimumLength);
+
+        public void Return<T>(T[] array, bool clearArray) => SharedArrayBufferPool.Instance.Return(array, clearArray);
+    }
+
+    [Fact]
     public async Task ReadingANullableColumn_WhenNoRowIsLeft_ReadsNothing()
     {
         var plan = Compile(new ScaleFactory(), """{ "in": "item.f64", "out": "x.out", "nullable": true }""", """ "x.out": { "type": "float64?" } """,
@@ -327,7 +351,7 @@ public sealed class OperatorAuthoringTests
         Assert.Equal("service", (await Assert.ThrowsAsync<ArgumentNullException>(() => call)).ParamName);
     }
 
-    private static ValueTask<PipelineResult> Run(ExecutionPlan plan) => new PipelineExecutor().ExecuteAsync(plan, new PipelineRequest
+    private static ValueTask<PipelineResult> Run(ExecutionPlan plan, PipelineExecutor? executor = null) => (executor ?? new PipelineExecutor()).ExecuteAsync(plan, new PipelineRequest
     {
         RequestId = "r",
         Inputs = new RequestInputs(),
@@ -489,6 +513,9 @@ public sealed class OperatorAuthoringTests
 
         public bool ThrewBeforeTheTask;
 
+        /// <summary>Set while the operator starts its call.</summary>
+        public bool Calling;
+
         public OperatorDescriptor Descriptor { get; } = new("FlagFilter", 1, Effects.RowFilter, typeof(NoConfig), "Keeps the rows a service flags.");
 
         public Operator? Compile(OperatorCompileContext context) => new FlagFilter(this, new BoundService("flags", client, IoRoles.Model, null), outputs);
@@ -503,6 +530,7 @@ public sealed class OperatorAuthoringTests
                 var response = new ServiceResponse(context.Memory);
                 NamedInput[] inputs = [NamedInput.FromFloat32("weights", [1, 2], new float[] { 1, 2 })];
                 Task<ServiceStatus> call;
+                owner.Calling = true;
                 try
                 {
                     call = context.CallAsync(service, owner.BadRow is { } bad ? [bad] : rows, outputs, response, inputs);
@@ -511,6 +539,10 @@ public sealed class OperatorAuthoringTests
                 {
                     owner.ThrewBeforeTheTask = true;
                     throw;
+                }
+                finally
+                {
+                    owner.Calling = false;
                 }
 
                 var status = await call;

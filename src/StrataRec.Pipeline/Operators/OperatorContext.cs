@@ -675,9 +675,9 @@ public sealed class OperatorContext : IServiceCallScope
         {
             items = KeysOf(rows);
         }
-        catch (ArgumentOutOfRangeException ex)
+        catch (Exception ex)
         {
-            return Task.FromException<ServiceStatus>(ex); // as the other overload reports a bad argument: through the task
+            return Task.FromException<ServiceStatus>(ex); // as the other overload reports what is wrong with a call: through the task
         }
 
         var call = new ServiceCall
