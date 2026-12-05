@@ -141,8 +141,9 @@ public sealed class ListColumn<T> : ListColumn
     }
 
     /// <summary>
-    /// The elements move too, one row's after another's, when that leaves them in a shorter array and the one they
-    /// leave goes back now; otherwise they stay where they are.
+    /// The elements move too, one row's after another's, when that frees something (the room of the dropped rows'
+    /// elements, or a longer array than they need) and the array they leave goes back now; otherwise they stay where
+    /// they are.
     /// </summary>
     protected override void GatherValues(ReadOnlySpan<int> rows, int newCapacity)
     {
@@ -154,7 +155,7 @@ public sealed class ListColumn<T> : ListColumn
 
         // A copy beside an array that a running call keeps rented would only add to what the request holds.
         var length = (int)Math.Min(_arena.Length, ArenaLength(used, newCapacity - rows.Length));
-        var move = length < _arena.Length && Memory.NoCallRunning;
+        var move = (used < _arenaUsed || length < _arena.Length) && Memory.NoCallRunning;
         var arenaLease = _arenaLease;
         var arena = move ? Memory.Rent<T>(length, out arenaLease) : _arena;
         var starts = Memory.RentCleared<int>(newCapacity, out var startsLease);

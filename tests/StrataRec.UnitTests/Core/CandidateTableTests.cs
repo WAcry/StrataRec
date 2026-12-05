@@ -393,10 +393,12 @@ public class CandidateTableTests
         pool.AssertEveryArrayCameBackOnce();
     }
 
-    [Fact]
-    public void Compact_NeverLeavesAListsElementsInALongerArray()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Compact_NeverLeavesAListsElementsInALongerArray(bool powersOfTwo)
     {
-        var pool = new LedgerPool();
+        var pool = new LedgerPool(powersOfTwo);
         var memory = new RequestMemory(pool);
         var table = new CandidateTable(new TableSchema(EntityKeyType.Int64, new[] { ColumnType.Int64, ColumnType.Parse("list<float32>") }), 128, memory);
         var first = table.AppendRows(Enumerable.Range(1, 128).Select(key => (long)key).ToArray());
@@ -410,6 +412,34 @@ public class CandidateTableTests
 
         Assert.Equal(vector, vectors.Get(0).ToArray());
         Assert.True(pool.Out.OfType<float[]>().Sum(a => a.Length) <= before);
+
+        memory.Release();
+        pool.AssertEveryArrayCameBackOnce();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Compact_LeavesTheRoomOfTheDroppedRowsElements_ToTheListsWrittenAfterIt(bool powersOfTwo)
+    {
+        var pool = new LedgerPool(powersOfTwo);
+        var memory = new RequestMemory(pool);
+        var table = new CandidateTable(new TableSchema(EntityKeyType.Int64, new[] { ColumnType.Int64, ColumnType.Parse("list<float32>") }), 128, memory);
+        var first = table.AppendRows(Enumerable.Range(1, 64).Select(key => (long)key).ToArray());
+        var vectors = (ListColumn<float>)table.GetOrCreateSlot(1);
+        var vector = Enumerable.Range(0, 256).Select(i => (float)i).ToArray();
+        vectors.Set(first, vector);
+        vectors.Set(first + 1, vector); // the two fill the array the column started with
+        var before = pool.Out.OfType<float[]>().Sum(a => a.Length);
+
+        table.Rows.Truncate(1);
+        table.Compact();
+        var added = table.AppendRows(new[] { 1_000L });
+        vectors.Set(added, [1f, 2f, 3f, 4f]);
+
+        Assert.Equal(vector, vectors.Get(0).ToArray());
+        Assert.Equal([1f, 2f, 3f, 4f], vectors.Get(added).ToArray());
+        Assert.Equal(before, pool.Out.OfType<float[]>().Sum(a => a.Length));
 
         memory.Release();
         pool.AssertEveryArrayCameBackOnce();

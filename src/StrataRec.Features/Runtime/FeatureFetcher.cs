@@ -65,7 +65,7 @@ public sealed partial class FeatureFetcher : IIoTracker
     private readonly FeatureState[] _state;
     private readonly string?[] _errors;
     private readonly List<PendingFetch> _pending = new();
-    private readonly List<PendingFetch> _done = new();
+    private List<PendingFetch>? _done;
     private readonly List<Task> _io = new(); // guarded by lock (_io): connector calls, cache reads' resolutions, the context fetch
     private readonly ExpressionCounters _counters;
     private readonly IFeatureCallHook? _hook;
@@ -768,77 +768,38 @@ public sealed partial class FeatureFetcher : IIoTracker
 
     private async ValueTask CompleteAsync(PendingFetch pending)
     {
-        try
-        {
-            await BackfillAsync(pending).ConfigureAwait(false);
-        }
-        finally
-        {
-            if (pending.KeyBuffer is not null)
-            {
-                _done.Add(pending);
-            }
-
-            ReturnDone();
-        }
-    }
-
-    /// <summary>
-    /// Gives back what the completed fetches rented (staging, keys, key index), which nothing of the request reads any
-    /// more, once no call of the request is running: an abandoned chunk writes its staging and reads its keys until it
-    /// really ends, and the fetches wait here until then.
-    /// </summary>
-    private void ReturnDone()
-    {
-        if (_done.Count == 0 || !_memory.NoCallRunning)
-        {
-            return;
-        }
-
-        foreach (var fetch in _done)
-        {
-            fetch.Keys.ReturnEarly();
-            _memory.ReturnEarly(fetch.KeyBuffer!, fetch.KeyLease);
-            fetch.Staging?.ReturnEarly();
-        }
-
-        _done.Clear();
-    }
-
-    private async ValueTask BackfillAsync(PendingFetch pending)
-    {
-        var group = pending.Group;
-        var failedChunks = 0;
-        var partial = false;
-        string? error = null;
-        for (var c = 0; c < pending.ChunkCount; c++)
-        {
-            var status = StatusOf(group, pending.BudgetMs, await pending.Calls[c].ConfigureAwait(false));
-            if (status.Outcome == FetchOutcome.Failed)
-            {
-                pending.ChunkFailed[c] = true;
-                failedChunks++;
-            }
-
-            partial |= status.Outcome == FetchOutcome.Partial;
-            error ??= status.Error;
-        }
-
-        if (CountsValues && failedChunks < pending.ChunkCount && pending.Staging is { } staging)
-        {
-            CountFetchedValues(pending, staging);
-        }
-
-        // The failed chunks' keys are treated like keys absent from the response; their staging is never read.
-        var degraded = failedChunks > 0 || partial;
-        if (!SettleKey(group, pending.Features, failedChunks > 0 && failedChunks == pending.ChunkCount, ref degraded, ref error))
-        {
-            return;
-        }
-
         var scratch = default(BackfillScratch);
         try
         {
+            var group = pending.Group;
+            var failedChunks = 0;
+            var partial = false;
+            string? error = null;
+            for (var c = 0; c < pending.ChunkCount; c++)
+            {
+                var status = StatusOf(group, pending.BudgetMs, await pending.Calls[c].ConfigureAwait(false));
+                if (status.Outcome == FetchOutcome.Failed)
+                {
+                    pending.ChunkFailed[c] = true;
+                    failedChunks++;
+                }
+
+                partial |= status.Outcome == FetchOutcome.Partial;
+                error ??= status.Error;
+            }
+
+            if (CountsValues && failedChunks < pending.ChunkCount && pending.Staging is { } staging)
+            {
+                CountFetchedValues(pending, staging);
+            }
+
+            // The failed chunks' keys are treated like keys absent from the response; their staging is never read.
+            var degraded = failedChunks > 0 || partial;
+            if (!SettleKey(group, pending.Features, failedChunks > 0 && failedChunks == pending.ChunkCount, ref degraded, ref error))
+            {
+                return;
+            }
+
             for (var i = 0; i < pending.Features.Length; i++)
             {
                 var f = pending.Features[i];
@@ -858,7 +819,36 @@ public sealed partial class FeatureFetcher : IIoTracker
                 _memory.ReturnScratch(scratch.Keys);
                 _memory.ReturnScratch(scratch.Copied!);
             }
+
+            if (pending.KeyBuffer is not null)
+            {
+                (_done ??= new()).Add(pending);
+            }
+
+            ReturnDone();
         }
+    }
+
+    /// <summary>
+    /// Gives back what the completed fetches rented (staging, keys, key index), which nothing of the request reads any
+    /// more, once no call of the request is running: an abandoned chunk writes its staging and reads its keys until it
+    /// really ends, and the fetches wait here until then.
+    /// </summary>
+    private void ReturnDone()
+    {
+        if (_done is not { Count: > 0 } done || !_memory.NoCallRunning)
+        {
+            return;
+        }
+
+        foreach (var fetch in done)
+        {
+            fetch.Keys.ReturnEarly();
+            _memory.ReturnEarly(fetch.KeyBuffer!, fetch.KeyLease);
+            fetch.Staging?.ReturnEarly();
+        }
+
+        done.Clear();
     }
 
     /// <summary>
