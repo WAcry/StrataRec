@@ -55,6 +55,101 @@ public sealed class TapCombinationTests
     }
 
     [Fact]
+    public async Task ATapLoggingAContextFeatureOnlyAFallbackReads_IsAccepted_OnlyWhereANodeFallsBackToIt()
+    {
+        var host = HomeFeedTestHost.Load();
+        host.Request.Pipeline.Nodes["ctr_backup"].Config!["expr"] = "col.item.smoothed_ctr + 0.0 * ctx.user.tenure_days";
+        host.Request.Pipeline.LogTaps["served"].Context!["tenure"] = "ctx.user.tenure_days";
+
+        var baseline = Plan(host, With(host.Request, Array.Empty<ExperimentPlacement>()));
+        Assert.Equal(420.0, Single(await Serve(baseline), "served").Context.Single(c => c.Name == "tenure").Value.AsFloat64());
+
+        // Without ctr_ranker nothing falls back to ctr_backup: no request of the arm runs it, or fetches for it.
+        var request = With(host.Request, new[]
+        {
+            Treatment("e", """
+                {
+                  "nodes": {
+                    "ctr_ranker": null,
+                    "ctr_plain": { "order": 400, "op": "ExpressionScorer@1", "config": { "output_col": "score.ctr", "expr": "col.item.smoothed_ctr" } }
+                  },
+                  "log_taps": { "ranker_inputs": null }
+                }
+                """),
+        });
+        Assert.Contains(PlanCompiler.CompileMerged(request, new[] { "e/t" }, host.Environment).Diagnostics,
+            d => d.IsError && d.Code == "TAP_FEATURE_NOT_FETCHED");
+
+        var unified = PlanCompiler.Compile(request, host.Environment);
+
+        var error = Assert.Single(unified.Diagnostics, d => d.IsError);
+        Assert.Equal(("TAP_FEATURE_NOT_FETCHED", "/log_taps/served"), (error.Code, error.Pointer));
+        Assert.Contains("no node falls back to 'ctr_backup'", error.Hint, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The served tap logs <c>user.tenure_days</c>, which two filters and the fallback ctr_backup read. Three arms each
+    /// take one reader away, one of them by leaving no node that falls back to ctr_backup, and a hundred more in ten
+    /// layers each add a reader: no request fetches the feature only where the three meet, alone.
+    /// </summary>
+    [Theory]
+    [InlineData(3, true)]
+    [InlineData(2, false)]
+    public void PastTheLimit_ATapsContextFeature_LeftToAFallbackNoNodeFallsBackTo_OnlyWhereThreeArmsMeet_IsRejected(int taken, bool rejected)
+    {
+        static string ReadsTenure(int order) =>
+            $$"""{ "order": {{order}}, "op": "ExpressionFilter@1", "on_failure": "skip", "config": { "predicate": "ctx.user.tenure_days >= 0.0" } }""";
+
+        var host = HomeFeedTestHost.Load();
+        var pipeline = host.Request.Pipeline;
+        pipeline.Nodes["ctr_backup"].Config!["expr"] = "col.item.smoothed_ctr + 0.0 * ctx.user.tenure_days";
+        pipeline.LogTaps["served"].Context!["tenure"] = "ctx.user.tenure_days";
+        pipeline.Nodes["r0"] = ArtifactSerializer.Deserialize<NodeSpec>(ReadsTenure(960));
+        pipeline.Nodes["r1"] = ArtifactSerializer.Deserialize<NodeSpec>(ReadsTenure(961));
+        string[] takes =
+        [
+            """
+            {
+              "nodes": {
+                "ctr_ranker": null,
+                "ctr_plain": { "order": 400, "op": "ExpressionScorer@1", "config": { "output_col": "score.ctr", "expr": "col.item.smoothed_ctr" } }
+              },
+              "log_taps": { "ranker_inputs": null }
+            }
+            """,
+            """{ "nodes": { "r0": null } }""",
+            """{ "nodes": { "r1": null } }""",
+        ];
+        var placements = new List<ExperimentPlacement>();
+        for (var i = 0; i < taken; i++)
+        {
+            placements.Add(Treatment("w" + i, takes[i]));
+        }
+
+        for (var layer = 0; layer < 10; layer++)
+        {
+            for (var e = 0; e < 10; e++)
+            {
+                placements.Add(new ExperimentPlacement(
+                    Experiment($"e{layer}_{e}", new JsonObject { ["t"] = JsonNode.Parse($$"""{ "nodes": { "n{{layer}}_{{e}}": {{ReadsTenure(970 + layer)}} } }""") }), "layer" + layer));
+            }
+        }
+
+        var compilation = PlanCompiler.Compile(With(host.Request, placements), host.Environment);
+
+        Assert.False(compilation.Report.CombinationCheckExhaustive);
+        if (!rejected)
+        {
+            Assert.True(compilation.Succeeded, string.Join("\n", compilation.Diagnostics.Where(d => d.IsError).Take(5)));
+            return;
+        }
+
+        var found = Assert.Single(compilation.Diagnostics, d => d.IsError);
+        Assert.Equal(("TAP_FEATURE_NOT_FETCHED", "pipeline:home_feed with w0/t + w1/t + w2/t"), (found.Code, found.Artifact));
+        Assert.Contains("no node falls back to 'ctr_backup'", found.Hint, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ATapLoggingTheKeyOfAChainOnlyAQueryReads_IsAccepted_AndLogsIt()
     {
         var host = HomeFeedTestHost.LoadModified(root =>

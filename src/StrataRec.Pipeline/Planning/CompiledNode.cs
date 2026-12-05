@@ -116,6 +116,15 @@ public sealed class CompiledNode
     /// </summary>
     public required ImmutableArray<int> FilledFeatures { get; init; }
 
+    /// <summary>
+    /// The context features among <see cref="ReadFeatures"/> and what those are computed from or keyed by, ascending:
+    /// what a request that may run the node prefetches for it (<see cref="ExecutionPlan.ContextFeaturesOf"/>).
+    /// </summary>
+    internal ImmutableArray<int> ContextFeatures { get; set; } = [];
+
+    /// <summary><see cref="ContextFeatures"/> of what <see cref="When"/> alone reads.</summary>
+    internal ImmutableArray<int> WhenContextFeatures { get; set; } = [];
+
     /// <summary>Non-nullable output columns read through bindings; must be produced before the node runs.</summary>
     public required ImmutableArray<int> RequiredOutputs { get; init; }
 

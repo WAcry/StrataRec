@@ -428,7 +428,7 @@ internal sealed class PipelineExecutor
                 Reads = replay is null ? request.Reads : null,
             };
 
-            fetcher.StartContextFetch(plan.ContextFeatures.AsSpan(), cancellationToken);
+            fetcher.StartContextFetch(plan.ContextFeaturesOf(request.Arms), cancellationToken);
             if (ConsumesLogs(request))
             {
                 await TapCapture.SelectAsync(state, cancellationToken).ConfigureAwait(false);
@@ -1136,7 +1136,8 @@ internal sealed class PipelineExecutor
                 }
 
                 // Looking at an arm the request does not have says nothing of the run: only a node the run reaches
-                // marks it degraded (EvaluateWhenAsync).
+                // marks it degraded (EvaluateWhenAsync). What these conditions read is in the request's context
+                // prefetch only because ExecutionPlan.ContextFeaturesOf lists the same arms' nodes.
                 var fill = await EnsureContextAsync(state, when, cancellationToken).ConfigureAwait(false);
                 if (Reaches(state, when, fill))
                 {
@@ -1160,12 +1161,7 @@ internal sealed class PipelineExecutor
         }
     }
 
-    private static bool IsAssigned(RequestState state, int experimentIndex)
-    {
-        var experiment = state.Plan.Experiments[experimentIndex];
-        var arm = state.Arms.ArmIn(experiment.LayerIndex);
-        return arm >= 0 && state.Plan.Arms[arm].ExperimentIndex == experimentIndex;
-    }
+    private static bool IsAssigned(RequestState state, int experimentIndex) => state.Plan.InExperiment(state.Arms, experimentIndex);
 
     private static void Record(RequestState state, CompiledNode node, NodeOutcomeKind category, string? detail, string? producedBy, long started, int rowsIn)
     {

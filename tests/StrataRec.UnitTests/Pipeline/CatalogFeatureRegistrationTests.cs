@@ -121,7 +121,7 @@ public sealed class CatalogFeatureRegistrationTests
         Assert.Equal([key], account.KeyFeatures);
         Assert.Equal([key], account.ContextKeyFeatures);
         Assert.Equal([key], plan.Features.Features[tier].Dependencies);
-        Assert.Equal([key, tier], plan.ContextFeatures.Order());
+        Assert.Equal([key, tier], plan.ContextFeaturesOf(default).ToArray().Order());
         Assert.True(account.KeyLayout[0].IsShared);
     }
 

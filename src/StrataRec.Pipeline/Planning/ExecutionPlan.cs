@@ -167,6 +167,9 @@ public sealed class OutputPlan
     /// <summary>The pinned versions the output's columns read (<c>col.x@node</c>), with the column that reads each.</summary>
     public ImmutableArray<(string Column, VersionRead Read)> VersionReads { get; init; } = [];
 
+    /// <summary><see cref="CompiledNode.ContextFeatures"/> of what the output's expressions read.</summary>
+    internal ImmutableArray<int> ContextFeatures { get; set; } = [];
+
     /// <summary>
     /// Experiments overriding a parameter the output reads (<c>limit_param</c>, or a parameter in an output column or
     /// value); a parameter trigger site.
@@ -226,9 +229,6 @@ public sealed class ExecutionPlan
     /// </summary>
     public ArmYields Yields { get; init; } = ArmYields.None;
 
-    /// <summary>Context features needed by any variant, the output or log taps; prefetched at request start.</summary>
-    public required ImmutableArray<int> ContextFeatures { get; init; }
-
     public IReadOnlyList<ConfigDiagnostic> Warnings { get; init; } = Array.Empty<ConfigDiagnostic>();
 
     public TimeSpan CompileTime { get; init; }
@@ -248,6 +248,93 @@ public sealed class ExecutionPlan
 
     /// <summary>The inputs the pipeline accepts (<c>request_schema</c>) and the rules a request's inputs follow.</summary>
     public required RequestSchema RequestSchema { get; init; }
+
+    /// <summary>
+    /// The context features the run of a request in <paramref name="arms"/> (those <see cref="Yields"/> left) can read,
+    /// ascending: its context prefetch starts with them, and reading another throws. Those of each node selected and its
+    /// fallback, of the output, and of the <c>when</c> of every arm's node at the sites of the experiments the request is
+    /// in (recording a trigger evaluates them). A tap adds none.
+    /// </summary>
+    internal ReadOnlySpan<int> ContextFeaturesOf(in RequestArms arms)
+    {
+        for (var layer = 0; layer < arms.LayerCount; layer++)
+        {
+            if (arms.ArmIn(layer) >= 0)
+            {
+                return ContextFeaturesIn(arms);
+            }
+        }
+
+        return _unassignedContext ?? Interlocked.CompareExchange(ref _unassignedContext, ContextFeaturesIn(RequestArms.None), null) ?? _unassignedContext;
+    }
+
+    private int[]? _unassignedContext;
+
+    private int[] ContextFeaturesIn(in RequestArms arms)
+    {
+        var features = Features.Features.Count;
+        Span<bool> read = features <= 1024 ? stackalloc bool[features] : new bool[features];
+        var count = 0;
+        foreach (var slot in Timeline)
+        {
+            if (slot.Select(arms) is { } node)
+            {
+                Add(node.ContextFeatures, read, ref count);
+                if (SelectFallback(node, arms) is { } fallback)
+                {
+                    Add(fallback.ContextFeatures, read, ref count);
+                }
+            }
+
+            foreach (var experiment in slot.SiteExperiments)
+            {
+                if (!InExperiment(arms, experiment))
+                {
+                    continue;
+                }
+
+                var info = Experiments[experiment];
+                foreach (var arm in info.ArmIndices)
+                {
+                    if (slot.SelectWith(arms, info.LayerIndex, arm) is { } other)
+                    {
+                        Add(other.WhenContextFeatures, read, ref count);
+                    }
+                }
+            }
+        }
+
+        Add(Output.ContextFeatures, read, ref count);
+        var result = new int[count];
+        for (int f = 0, next = 0; next < count; f++)
+        {
+            if (read[f])
+            {
+                result[next++] = f;
+            }
+        }
+
+        return result;
+
+        static void Add(ImmutableArray<int> features, Span<bool> read, ref int count)
+        {
+            foreach (var f in features)
+            {
+                if (!read[f])
+                {
+                    read[f] = true;
+                    count++;
+                }
+            }
+        }
+    }
+
+    /// <summary>Whether a request in <paramref name="arms"/> is in an arm of experiment <paramref name="experiment"/> (by index).</summary>
+    internal bool InExperiment(in RequestArms arms, int experiment)
+    {
+        var arm = arms.ArmIn(Experiments[experiment].LayerIndex);
+        return arm >= 0 && Arms[arm].ExperimentIndex == experiment;
+    }
 
     internal Execution.PlanTelemetry Telemetry =>
         _telemetry ?? Interlocked.CompareExchange(ref _telemetry, Execution.PlanTelemetry.Create(this), null) ?? _telemetry!;

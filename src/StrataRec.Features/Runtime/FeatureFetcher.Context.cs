@@ -24,16 +24,23 @@ public sealed partial class FeatureFetcher
     /// </summary>
     private Task?[]? _contextReady;
 
+    /// <summary>Per feature index, whether the context prefetch was started with it (<see cref="StartContextFetch"/>),
+    /// itself or as what another is computed from or keyed by; null until it starts.</summary>
+    private bool[]? _prefetched;
+
     /// <summary>Set by <see cref="EndRequest"/>: a chained context group whose key is stored later is not sent.</summary>
     private volatile bool _ended;
 
     /// <summary>
     /// Starts fetching context features (and computes context-derived ones) concurrently with recall, each group
-    /// once what its key reads is stored.
+    /// once what its key reads is stored. Call once, with every context feature the request reads: these, with what
+    /// they are computed from and keyed by, are the only context features it has. Reading another throws
+    /// <see cref="InvalidOperationException"/>, as reading any does before this is called.
     /// </summary>
     public void StartContextFetch(ReadOnlySpan<int> features, CancellationToken cancellationToken)
     {
         var closure = Closure(features, out var member, scratch: false); // read by the background fetch after this returns
+        _prefetched = member;
         if (!AnyContext(closure))
         {
             _contextTask = Task.CompletedTask;
@@ -67,13 +74,13 @@ public sealed partial class FeatureFetcher
             if (_plan.Features[f].IsContext)
             {
                 // Awaited even when complete, so a fault is observed; a completed task does not yield.
-                await (_contextReady?[f] ?? _contextTask!).ConfigureAwait(false);
+                await StoredTask(f).ConfigureAwait(false);
             }
         }
     }
 
     /// <summary>
-    /// The task that has stored context feature <paramref name="feature"/>, one the plan prefetches: its group's, a
+    /// The task that has stored context feature <paramref name="feature"/>, one the request prefetches: its group's, a
     /// derived one's computed early (<see cref="FeatureRuntimeInfo.ComputedEarly"/>, a key or an operator reads it), or
     /// for any other derived one the whole prefetch's. Features stored together share a task. For an operator that
     /// reads context features while it runs rather than before it starts: it waits for these tasks, then reads each
@@ -81,8 +88,8 @@ public sealed partial class FeatureFetcher
     /// </summary>
     /// <remarks>Call it on the operator's flow while the request runs. An operator that stopped waiting reads nothing
     /// more of the request's, so nothing it does outlives the request's memory.</remarks>
-    /// <exception cref="InvalidOperationException">The feature is not a context feature, or the prefetch has not
-    /// started (<see cref="StartContextFetch"/>).</exception>
+    /// <exception cref="InvalidOperationException">The feature is not a context feature, or the prefetch was not
+    /// started with it (<see cref="StartContextFetch"/>).</exception>
     public Task ContextStoredTask(int feature)
     {
         if (!_plan.Features[feature].IsContext)
@@ -90,8 +97,29 @@ public sealed partial class FeatureFetcher
             throw new InvalidOperationException($"Feature '{_plan.Features[feature].Definition.Name}' is not a context feature: only those are waited for this way.");
         }
 
-        return _contextReady?[feature] ?? _contextTask
-            ?? throw new InvalidOperationException("Context features are waited for before the context prefetch has started: they would never be stored.");
+        return StoredTask(feature);
+    }
+
+    /// <summary>
+    /// The task of a context feature the prefetch was started with. Every read of a context feature asks here, so one
+    /// the request does not prefetch is never read as missing or as its default: nothing asked its source.
+    /// </summary>
+    private Task StoredTask(int feature)
+    {
+        if (_prefetched is not { } prefetched)
+        {
+            throw new InvalidOperationException(
+                $"Context feature '{_plan.Features[feature].Definition.Name}' is read before the context prefetch has started: it would never be stored.");
+        }
+
+        if (!prefetched[feature])
+        {
+            throw new InvalidOperationException(
+                $"Context feature '{_plan.Features[feature].Definition.Name}' is read, but the request's context prefetch was not started with it: "
+                + "it has no value, and its source was not asked. The prefetch is started with every context feature the request reads.");
+        }
+
+        return _contextReady?[feature] ?? _contextTask!;
     }
 
     /// <summary>
@@ -112,9 +140,8 @@ public sealed partial class FeatureFetcher
         return new FeatureFillResult(_state[feature], _errors[feature]);
     }
 
-    /// <summary>Whether context feature <paramref name="feature"/> is stored (or will never be: no prefetch was
-    /// started), without waiting.</summary>
-    private bool ContextStored(int feature) => (_contextReady?[feature] ?? _contextTask) is null or { IsCompletedSuccessfully: true };
+    /// <summary>Whether context feature <paramref name="feature"/> is stored, without waiting.</summary>
+    private bool ContextStored(int feature) => StoredTask(feature).IsCompletedSuccessfully;
 
     private async Task FetchContextAsync(IndexList closure, bool[] member, CancellationToken cancellationToken)
     {

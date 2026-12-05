@@ -1455,15 +1455,16 @@ public sealed class PlanBuilder
 
             if (read is null)
             {
+                // The readers a request of this combination prefetches for (ExecutionPlan.ContextFeaturesOf): a fallback
+                // only where a node falls back to it.
                 read = new HashSet<int>();
                 foreach (var node in timeline)
                 {
                     MarkFetched(read, node.ReadFeatures);
-                }
-
-                foreach (var (_, fallback) in fallbacks)
-                {
-                    MarkFetched(read, fallback.ReadFeatures);
+                    if (Branches(node, fallbacks).Fallback is { } fallback)
+                    {
+                        MarkFetched(read, fallback.ReadFeatures);
+                    }
                 }
 
                 if (output is not null)
@@ -1481,10 +1482,30 @@ public sealed class PlanBuilder
                 {
                     _diagnostics.Error("TAP_FEATURE_NOT_FETCHED", artifact, "/log_taps/" + JsonPointer.Escape(tap.TapId),
                         $"Tap '{tap.TapId}' reads context feature '{_features[f].Definition.Name}', which no node or output column reads; taps never trigger fetches.",
-                        "log a context feature that a node or the output reads wherever the tap runs (an arm that adds the reader can add the tap's field too)");
+                        UnusedFallbackReading(f, fallbacks) is { } unused
+                            ? $"fallback '{unused}' reads it, but no node falls back to '{unused}' here, so no request fetches it: log a context feature that a node or the output reads wherever the tap runs"
+                            : "log a context feature that a node or the output reads wherever the tap runs (an arm that adds the reader can add the tap's field too)");
                 }
             }
         }
+    }
+
+    /// <summary>The fallback (the first by id) that reads <paramref name="feature"/>, one no reader of the combination reads.</summary>
+    private string? UnusedFallbackReading(int feature, IReadOnlyDictionary<string, CompiledNode> fallbacks)
+    {
+        string? unused = null;
+        var reads = new HashSet<int>();
+        foreach (var (id, fallback) in fallbacks)
+        {
+            if (unused is null || string.CompareOrdinal(id, unused) < 0)
+            {
+                reads.Clear();
+                MarkFetched(reads, fallback.ReadFeatures);
+                unused = reads.Contains(feature) ? id : unused;
+            }
+        }
+
+        return unused;
     }
 
     /// <summary>
@@ -1793,6 +1814,20 @@ public sealed class PlanBuilder
         // The tests below answer for the variants chosen so far: a node whose variant is not chosen yet rules nothing out.
 
         // False once a chosen variant of one of the nodes rules a break out.
+        // True once a chosen node falls back to the fallback: a request of the combination may run it.
+        bool FallenBackTo(IVariantChoice choice, string fallbackId)
+        {
+            foreach (var id in referrers.GetValueOrDefault(fallbackId) ?? none)
+            {
+                if (choice.TryNode(id, out var node) && node is { Order: not null, OnFailure: FailurePolicy.Fallback } && node.FallbackNodeId == fallbackId)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         static bool NoneRulesOut(IVariantChoice choice, IReadOnlyCollection<string>? ids, Func<IVariantChoice, CompiledNode, bool> rulesOut)
         {
             foreach (var id in ids ?? [])
@@ -2187,11 +2222,12 @@ public sealed class PlanBuilder
                     continue;
                 }
 
-                // Fetched at request start for the whole request: who reads it matters, not where the tap attaches.
+                // Fetched at request start for the whole request: who reads it matters, not where the tap attaches. A
+                // fallback reads it for a request only where a node falls back to it (the scope holds those nodes too).
                 var readBy = featureReaders.GetValueOrDefault(feature);
                 Scope($"tap '{tapId}' reading context feature '{_features[feature].Definition.Name}'", pointer, With(readBy, Array.Empty<string>()), tapId,
                     mayBreak: choice => TapMay(choice, tapId, t => t.ReadContextFeatures.IndexOf(feature) >= 0)
-                        && NoneRulesOut(choice, readBy, (_, v) => fetchedBy[v].Contains(feature)));
+                        && NoneRulesOut(choice, readBy, (c, v) => fetchedBy[v].Contains(feature) && (v.Order is not null || FallenBackTo(c, v.NodeId))));
             }
 
             foreach (var node in pinned)
@@ -2637,8 +2673,8 @@ public sealed class PlanBuilder
     /// <summary>
     /// Marks what a fallback's reads make available before the taps after its node, whether or not it runs: its context
     /// features, with what they need (<see cref="MarkFetched(HashSet{int}, int)"/>), which the context prefetch stores
-    /// for every request. Its candidate features, and the candidate keys they are fetched by, are written into the
-    /// table only by the fallback's own fill, when it runs; the prefetch for it never backfills.
+    /// for every request whose node falls back to it. Its candidate features, and the candidate keys they are fetched
+    /// by, are written into the table only by the fallback's own fill, when it runs; the prefetch for it never backfills.
     /// </summary>
     private void MarkContextFetched(HashSet<int> fetched, ImmutableArray<int> features)
     {
@@ -2758,28 +2794,27 @@ public sealed class PlanBuilder
 
         log ??= LogPlan.Empty;
 
-        // Context features the serving path reads: nodes of every variant (including fallbacks and `when`, which is all
-        // a trigger site evaluates) and the output, with everything they are derived from. Only these are prefetched;
-        // taps are passive observers and must not add a context fetch to every request, sampled or not.
-        var serving = new HashSet<int>();
+        // What each reader contributes to the context prefetch of a request that may run it
+        // (ExecutionPlan.ContextFeaturesOf); taps contribute nothing.
+        var read = new List<int>();
         foreach (var node in _nodes)
         {
-            MarkFetched(serving, node.ReadFeatures);
-        }
-
-        foreach (var expression in output.Expressions())
-        {
-            MarkSymbols(serving, expression);
-        }
-
-        var contextFeatures = new HashSet<int>();
-        foreach (var f in features.Features)
-        {
-            if (f.IsContext && serving.Contains(f.Index))
+            node.ContextFeatures = ContextOf(features, node.ReadFeatures);
+            if (node.When is { } when)
             {
-                contextFeatures.Add(f.Index);
+                read.Clear();
+                AddFeatures(read, when);
+                node.WhenContextFeatures = ContextOf(features, read);
             }
         }
+
+        read.Clear();
+        foreach (var expression in output.Expressions())
+        {
+            AddFeatures(read, expression);
+        }
+
+        output.ContextFeatures = ContextOf(features, read);
 
         var plan = new ExecutionPlan
         {
@@ -2798,7 +2833,6 @@ public sealed class PlanBuilder
             Experiments = experiments,
             Arms = arms,
             Yields = ArmYields.Create(experiments, arms),
-            ContextFeatures = ToSortedArray(contextFeatures),
             Warnings = _diagnostics.Items,
             CompileTime = _clock.Elapsed,
             RequestSchema = RequestInputSchema,
@@ -2806,7 +2840,35 @@ public sealed class PlanBuilder
             ValuesIdentity = _clients?.ValuesIdentity(ReadSources()) ?? string.Empty,
         };
         _ = plan.Telemetry; // metric tags are built with the plan, not on its first request
+        _ = plan.ContextFeaturesOf(RequestArms.None);
         return plan;
+    }
+
+    private void AddFeatures(List<int> features, CompiledExpression expression)
+    {
+        foreach (var symbol in expression.Reads)
+        {
+            if (FeatureIndexOf(symbol) is >= 0 and var f)
+            {
+                features.Add(f);
+            }
+        }
+    }
+
+    /// <summary>The context features among <paramref name="reads"/> and what those are computed from or keyed by, ascending.</summary>
+    private static ImmutableArray<int> ContextOf(FeaturePlan features, IEnumerable<int> reads)
+    {
+        var context = new List<int>();
+        foreach (var f in features.Closure(reads))
+        {
+            if (features.Features[f].IsContext)
+            {
+                context.Add(f);
+            }
+        }
+
+        context.Sort();
+        return [.. context];
     }
 
     /// <summary>Parses a parameter value for a leaf, reporting errors at <paramref name="pointer"/>.</summary>

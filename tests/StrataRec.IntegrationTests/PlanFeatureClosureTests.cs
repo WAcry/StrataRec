@@ -41,7 +41,7 @@ public sealed class PlanFeatureClosureTests
             "\"order\": 515, \"op\": \"ExpressionFilter@1\", \"when\": \"ctx.request.surface == 'home' && ctx.user.tenure_days > 100.0\"")).Plan();
 
         Assert.Equal([.. SampleFeatures, "user.tenure_days"], Names(plan));
-        Assert.Equal(["country.region", "engagement.propensity", "region.boost", "user.ctr_30d", "user.embedding", "user.tenure_days"], plan.ContextFeatures.Select(f => plan.Features.Features[f].Definition.Name).Order(StringComparer.Ordinal));
+        Assert.Equal(["country.region", "engagement.propensity", "region.boost", "user.ctr_30d", "user.embedding", "user.tenure_days"], plan.ContextFeaturesOf(default).ToArray().Select(f => plan.Features.Features[f].Definition.Name).Order(StringComparer.Ordinal));
 
         // users.json: 1001 has 420 days, 1002 has 12.
         var veteran = await Run(plan, HomeFeedTestHost.NewRequest(userId: 1001));

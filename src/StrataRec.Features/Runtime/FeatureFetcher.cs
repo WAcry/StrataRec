@@ -261,7 +261,7 @@ public sealed partial class FeatureFetcher : IIoTracker
     {
         try
         {
-            if (_contextTask is not null && AnyContext(closure))
+            if (AnyContext(closure))
             {
                 await ContextReadyAsync(closure).ConfigureAwait(false);
             }

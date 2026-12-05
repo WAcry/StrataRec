@@ -345,6 +345,37 @@ public class ChainedContextKeyTests
         Assert.Equal([1.0, 1.0], Enumerable.Range(0, 2).Select(row => unknown.Value(boost, row).AsFloat64()));
     }
 
+    /// <summary>Read directly or as the key of a candidate feature, after a prefetch of other features or before any.</summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task AContextFeatureThePrefetchWasNotStartedWith_IsNeverReadAsMissing_ItsReadThrows(bool started, bool asAKey)
+    {
+        var users = Answering((_, _) => "a");
+        var boosts = Answering((key, _) => key.Int64Value * 10.0);
+        var rig = new FeatureTestRig().Source("user_store", users).Source("is_store", boosts).Source("session_store", Answering((_, _) => 2.5));
+        var userKey = rig.RequestInput("user_key");
+        var segment = rig.Physical("user.segment", FeatureTestRig.User, ColumnType.String, "user_store");
+        var boost = rig.Physical("item_segment.boost", ItemSegment, ColumnType.Float64, "is_store", ScalarValue.FromFloat64(1.0));
+        var session = rig.Physical("session.score", Session, ColumnType.Float64, "session_store");
+        rig.Build();
+        var request = rig.NewRequest([3, 1], userId: 7);
+        request.Context[userKey] = ScalarValue.FromString("k-7");
+        if (started)
+        {
+            request.Fetcher.StartContextFetch([session], CancellationToken.None);
+        }
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(async () => await request.EnsureAsync(asAKey ? boost : segment));
+
+        Assert.Contains("'user.segment'", error.Message, StringComparison.Ordinal);
+        Assert.Throws<InvalidOperationException>(() => { _ = request.Fetcher.ContextStoredTask(segment); });
+        Assert.Empty(users.Calls);
+        Assert.Empty(boosts.Calls);
+        await request.Fetcher.WhenIoCompleteAsync();
+    }
+
     [Theory]
     [InlineData("k-unknown")]
     [InlineData(null)]

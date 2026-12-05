@@ -74,7 +74,7 @@ public sealed class ChainedContextKeyEndToEndTests
     }
 
     [Fact]
-    public async Task AChainReadOnlyByAnArmsNode_IsInTheUnifiedPlan_NotTheBaseline_AndPrefetchedLikeAnyContextFeature()
+    public async Task AChainReadOnlyByAnArmsNode_IsInTheUnifiedPlan_NotTheBaseline_AndPrefetchedOnlyForRequestsInTheArm()
     {
         var host = HomeFeedTestHost.LoadModified(root =>
         {
@@ -88,10 +88,16 @@ public sealed class ChainedContextKeyEndToEndTests
             });
         });
         var plan = host.Plan();
+        string[] ContextFeatures(params string[] arms) =>
+            plan.ContextFeaturesOf(plan.ArmsFromIds(arms)).ToArray().Select(f => plan.Features.Features[f].Definition.Name).Order(StringComparer.Ordinal).ToArray();
+
+        // What every request reads: the recall query's embedding, and the engagement boost with the CTR it is computed from.
+        string[] everywhere = ["engagement.propensity", "user.ctr_30d", "user.embedding"];
+        Assert.Equal(everywhere, ContextFeatures());
+        Assert.Equal(everywhere, ContextFeatures("exp_freshness_calibration/control"));
         Assert.Equal(
-            // and what every plan reads: the recall query's embedding, and the engagement boost with the CTR it is computed from
             ["country.region", "engagement.propensity", "region.boost", "user.ctr_30d", "user.embedding"],
-            plan.ContextFeatures.Select(f => plan.Features.Features[f].Definition.Name).Order(StringComparer.Ordinal));
+            ContextFeatures("exp_freshness_calibration/calibrated"));
         var baseline = host.CompileMerged([]);
         Assert.True(baseline.Succeeded, string.Join("\n", baseline.Diagnostics));
         Assert.DoesNotContain(baseline.Plan!.Features.Features, f => f.Definition.Name is "country.region" or "region.boost");
@@ -118,8 +124,9 @@ public sealed class ChainedContextKeyEndToEndTests
         var before = control.Items.ToDictionary(i => i.Id, i => i.Columns["score"].AsFloat64());
         Assert.Equal(control.Items.Select(i => i.Id), calibrated.Items.Select(i => i.Id));
         Assert.All(calibrated.Items, i => Assert.Equal(before[i.Id] * 1.1, i.Columns["score"].AsFloat64(), 4));
-        Assert.Single(control.Recording!.FeatureCalls, c => c.Source == "region_store");
-        Assert.Single(calibrated.Recording!.FeatureCalls, c => c.Source == "region_store");
+        Assert.DoesNotContain(control.Recording!.FeatureCalls, c => c.Source is "geo_store" or "region_store");
+        Assert.Single(calibrated.Recording!.FeatureCalls, c => c.Source == "geo_store");
+        Assert.Single(calibrated.Recording.FeatureCalls, c => c.Source == "region_store");
     }
 
     [Fact]
@@ -132,8 +139,8 @@ public sealed class ChainedContextKeyEndToEndTests
 
         Assert.Equal([region], group.KeyFeatures);
         Assert.Equal("ctx.country.region", group.KeyLayout[0].Reference);
-        Assert.Contains(region, plan.ContextFeatures);
-        Assert.Contains(boost, plan.ContextFeatures);
+        Assert.Contains(region, plan.ContextFeaturesOf(default).ToArray());
+        Assert.Contains(boost, plan.ContextFeaturesOf(default).ToArray());
         Assert.Equal([region], plan.Features.Features[boost].Dependencies);
         Assert.Equal("string", group.KeyLayout.TypeText);
     }
