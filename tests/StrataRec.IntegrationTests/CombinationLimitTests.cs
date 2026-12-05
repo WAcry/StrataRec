@@ -60,12 +60,13 @@ public sealed class CombinationLimitTests
     [Theory]
     [InlineData("a scorer after it")]
     [InlineData("a row source before it")]
+    [InlineData("a row source before one whose fallback writes every row")]
     public void PastTheLimit_ANullableColumnsSecondProducer_ThatOnlyThreeArmsTogetherCreate_IsFound(string other)
     {
         // Joint writes the nullable, non-flow column x only when arms of layers a and b both switch it on; c adds
         // another writer of x. Ten more layers, each adding a harmless filter, make 2^13 combinations: past the default
         // limit of 4096.
-        var (request, environment) = JointWriterRequest(extraLayers: 10, other);
+        var (request, environment) = SecondProducerRequest(extraLayers: 10, other);
         Assert.Equal(4096, request.MaxCombinationsChecked);
 
         foreach (var pair in new[] { new[] { "a/t", "b/t" }, new[] { "a/t", "c/t" }, new[] { "b/t", "c/t" } })
@@ -101,6 +102,36 @@ public sealed class CombinationLimitTests
         Assert.Contains("layer", error.Hint);
     }
 
+    /// <summary>
+    /// Joint reads its input only with both options on, and one arm makes that input a parameter an arm of another
+    /// layer declares: a request may get the three without the one that declares it.
+    /// </summary>
+    [Fact]
+    public void PastTheLimit_AParameterAnotherLayersArmDeclares_BoundOnlyWhereThreeArmsMeet_IsRejected()
+    {
+        var host = Bare();
+        var pipeline = host.Request.Pipeline;
+        pipeline.Columns["x"] = new ColumnSpec { Type = "float64?" };
+        pipeline.Nodes["joint"] = new NodeSpec
+        {
+            Order = 850, Op = "Joint@1", Config = new JsonObject { ["left"] = false, ["right"] = false, ["output"] = "x", ["input"] = "1.0" },
+        };
+        var placements = new List<ExperimentPlacement>
+        {
+            Treatment("a", """{ "nodes": { "joint": { "config": { "left": true } } } }"""),
+            Treatment("b", """{ "nodes": { "joint": { "config": { "right": true } } } }"""),
+            Treatment("c", """{ "nodes": { "joint": { "config": { "input": "param.extra" } } } }"""),
+            Treatment("d", """{ "param_schema": { "extra": { "type": "float64" } }, "params": { "extra": 1.0 } }"""),
+        };
+        placements.AddRange(Filters(10));
+
+        var compilation = PlanCompiler.Compile(With(host.Request, placements), JointEnvironment(host));
+
+        Assert.False(compilation.Report.CombinationCheckExhaustive);
+        var found = Assert.Single(compilation.Diagnostics, d => d.IsError);
+        Assert.Equal(("NAME_NOT_DECLARED", "pipeline:home_feed with a/t + b/t + c/t", "/nodes/joint"), (found.Code, found.Artifact, found.Pointer));
+    }
+
     [Fact]
     public void PastTheLimit_AnOrderDependencyThatOnlyThreeArmsTogetherCreate_IsFound()
     {
@@ -112,7 +143,7 @@ public sealed class CombinationLimitTests
         pipeline.Nodes["q"] = new NodeSpec { Order = 870, Op = "ExpressionScorer@1", Config = new JsonObject { ["output_col"] = "y", ["expr"] = "2.0" } };
         pipeline.Nodes["p"] = new NodeSpec
         {
-            Order = 860, Op = "Joint@1", Config = new JsonObject { ["left"] = false, ["right"] = false, ["output"] = "z", ["input"] = "y" },
+            Order = 860, Op = "Joint@1", Config = new JsonObject { ["left"] = false, ["right"] = false, ["output"] = "z", ["input"] = "col.y ?? 0.0" },
         };
         var placements = new List<ExperimentPlacement>
         {
@@ -540,15 +571,17 @@ public sealed class CombinationLimitTests
     [InlineData("filters that write nothing")]
     [InlineData("row sources that rank their own rows")]
     [InlineData("scorers of a column the output reads at the fallback's version")]
+    [InlineData("row sources that rank their own rows, after a scorer ranked the rows before them")]
+    [InlineData("filters, and an arm that makes the fallback read a parameter it declares")]
     public void AtTheDesignScale_NodesOfManyLayers_FallingBackToOneFallback_AreAccepted(string nodes)
     {
         var host = Bare();
         var pipeline = host.Request.Pipeline;
         var (fallback, node) = nodes switch
         {
-            "filters that write nothing" => ("""{ "role": "fallback", "op": "ExpressionFilter@1", "config": { "predicate": "true" } }""",
+            _ when nodes.StartsWith("filters", StringComparison.Ordinal) => ("""{ "role": "fallback", "op": "ExpressionFilter@1", "config": { "predicate": "true" } }""",
                 """ "op": "ExpressionFilter@1", "config": { "predicate": "true" } """),
-            "row sources that rank their own rows" => ("""{ "role": "fallback", "op": "ListSource@1", "config": { "ids": "[10]", "max_items": 1, "rank_col": "pos" } }""",
+            _ when nodes.StartsWith("row sources", StringComparison.Ordinal) => ("""{ "role": "fallback", "op": "ListSource@1", "config": { "ids": "[10]", "max_items": 1, "rank_col": "pos" } }""",
                 """ "op": "ListSource@1", "config": { "ids": "[10]", "max_items": 1, "rank_col": "pos" } """),
             _ => ("""{ "role": "fallback", "op": "ExpressionScorer@1", "config": { "output_col": "x", "expr": "1.0" } }""",
                 """ "op": "ExpressionScorer@1", "config": { "output_col": "x", "expr": "1.0" } """),
@@ -560,8 +593,23 @@ public sealed class CombinationLimitTests
             pipeline.Output.Columns["value"] = "col.x@safe ?? 0.0";
         }
 
-        var compilation = PlanCompiler.Compile(With(host.Request, TenLayersOfTen((layer, e) =>
-            $$"""{ "order": {{200 + (layer * 10) + e}}, "on_failure": "fallback", "fallback": "safe", {{node}} }""")), host.Environment);
+        var placements = TenLayersOfTen((layer, e) =>
+            $$"""{ "order": {{200 + (layer * 10) + e}}, "on_failure": "fallback", "fallback": "safe", {{node}} }""");
+        if (nodes.EndsWith("ranked the rows before them", StringComparison.Ordinal))
+        {
+            pipeline.Columns["pos"] = new ColumnSpec { Type = "int64?" };
+            pipeline.Nodes["seed"] = ArtifactSerializer.Deserialize<NodeSpec>("""{ "order": 5, "op": "ListSource@1", "config": { "ids": "[1]", "max_items": 1 } }""");
+            pipeline.Nodes["first"] = new NodeSpec { Order = 50, Op = "ExpressionScorer@1", Config = new JsonObject { ["output_col"] = "pos", ["expr"] = "1" } };
+        }
+        else if (nodes.EndsWith("a parameter it declares", StringComparison.Ordinal))
+        {
+            placements[0] = new ExperimentPlacement(Experiment("e0_0", new JsonObject
+            {
+                ["t"] = JsonNode.Parse("""{ "param_schema": { "extra": { "type": "int64" } }, "params": { "extra": 1 }, "nodes": { "safe": { "config": { "predicate": "param.extra > 0" } } } }"""),
+            }), "layer0");
+        }
+
+        var compilation = PlanCompiler.Compile(With(host.Request, placements), host.Environment);
 
         Assert.True(compilation.Succeeded, string.Join("\n", compilation.Diagnostics.Where(d => d.IsError).Take(5)));
         Assert.Equal(1 + 100 + (45 * 100), compilation.Report.CombinationsChecked);
@@ -815,12 +863,30 @@ public sealed class CombinationLimitTests
         return placements;
     }
 
-    private static (PlanCompileRequest Request, PlanEnvironment Environment) JointWriterRequest(int extraLayers, string other)
+    private static (PlanCompileRequest Request, PlanEnvironment Environment) SecondProducerRequest(int extraLayers, string other)
     {
         // A row source writes x only for the rows it appends: the node writing every row after it is the second producer.
         var rowSource = other == "a row source before it";
         var host = Bare();
         var pipeline = host.Request.Pipeline;
+        if (other.EndsWith("fallback writes every row", StringComparison.Ordinal))
+        {
+            // Two row sources and a fallback that is one: a adds the first, b makes the second fall back, c makes the
+            // fallback a scorer, which writes x for the first one's rows as well.
+            pipeline.Columns["x"] = new ColumnSpec { Type = "int64?" };
+            pipeline.Nodes["late"] = ArtifactSerializer.Deserialize<NodeSpec>(RankedJson(850).Replace("pos", "x", StringComparison.Ordinal));
+            pipeline.Nodes["spare"] = ArtifactSerializer.Deserialize<NodeSpec>(
+                """{ "role": "fallback", "op": "ListSource@1", "config": { "ids": "[10]", "max_items": 1, "rank_col": "x" } }""");
+            var arms = new List<ExperimentPlacement>
+            {
+                Treatment("a", $$"""{ "nodes": { "early": {{RankedJson(800).Replace("pos", "x", StringComparison.Ordinal)}} } }"""),
+                Treatment("b", """{ "nodes": { "late": { "on_failure": "fallback", "fallback": "spare" } } }"""),
+                Treatment("c", """{ "nodes": { "spare": { "op": "ExpressionScorer@1", "config": { "ids": null, "max_items": null, "rank_col": null, "output_col": "x", "expr": "1" } } } }"""),
+            };
+            arms.AddRange(Filters(extraLayers));
+            return (With(host.Request, arms), JointEnvironment(host));
+        }
+
         pipeline.Columns["x"] = new ColumnSpec { Type = rowSource ? "int64?" : "float64?" };
         pipeline.Nodes["joint"] = new NodeSpec { Order = 850, Op = "Joint@1", Config = new JsonObject { ["left"] = false, ["right"] = false, ["output"] = "x" } };
         var placements = new List<ExperimentPlacement>
@@ -886,7 +952,7 @@ public sealed class CombinationLimitTests
                 return null;
             }
 
-            var source = both && config.Input is { } input ? $"col.{input} ?? 0.0" : "1.0";
+            var source = both && config.Input is { } input ? input : "1.0";
             var expression = context.CompileExpression(source, "/input", CompileOptions.Score);
             return expression is null ? null : new Joint(expression, output);
         }

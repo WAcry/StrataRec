@@ -450,7 +450,7 @@ public sealed class DeclarationTests
         };
         pipeline.Nodes["joint"] = new NodeSpec
         {
-            Order = 850, Op = "Joint@1", Config = new JsonObject { ["left"] = false, ["right"] = false, ["output"] = "z", ["input"] = "y" },
+            Order = 850, Op = "Joint@1", Config = new JsonObject { ["left"] = false, ["right"] = false, ["output"] = "z", ["input"] = "col.y ?? 0.0" },
         };
         var placements = new List<ExperimentPlacement>
         {

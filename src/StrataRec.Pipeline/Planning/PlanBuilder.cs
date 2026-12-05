@@ -1902,6 +1902,26 @@ public sealed class PlanBuilder
             IsRowSource(variant) || (variant.OnFailure == FailurePolicy.Fallback
                 && !(variant.FallbackNodeId is { } id && choice.TryNode(id, out var fallback) && (fallback is null || !IsRowSource(fallback))));
 
+        // The position of the chosen variant may write every live row: its node, or a fallback not known to only append.
+        static bool MayRewrite(IVariantChoice choice, CompiledNode variant) =>
+            !IsRowSource(variant) || (variant.OnFailure == FailurePolicy.Fallback
+                && !(variant.FallbackNodeId is { } id && choice.TryNode(id, out var fallback) && (fallback is null || IsRowSource(fallback))));
+
+        // The positions among the producers: a fallback writes at the position of the node falling back to it, not its own.
+        List<string> Positions(SortedSet<string> produced)
+        {
+            var ids = new List<string>();
+            foreach (var id in produced)
+            {
+                if (orders.ContainsKey(id))
+                {
+                    ids.Add(id);
+                }
+            }
+
+            return ids;
+        }
+
         // The chosen variant of the tap is captured right after this node: what the node wrote or filled is there.
         static bool CapturedAfter(IVariantChoice choice, string tapId, CompiledNode node, [NotNullWhen(true)] out CompiledTap? tap) =>
             choice.TryTap(tapId, out tap) && tap is not null && node.Order is not null && tap.AttachAfter == node.NodeId;
@@ -1961,9 +1981,9 @@ public sealed class PlanBuilder
             {
                 if (!column.Flow)
                 {
-                    // One producer per path: two positions break it, whatever the other producers are. Two row sources
-                    // never do: each writes the rows it appends, and only a node that writes every row is a second producer.
-                    var ids = new List<string>(produced);
+                    // One producer per path: two positions break it, whatever the other producers are. Two that only
+                    // append never do: each writes the rows it appends, and only one that writes every row is a second producer.
+                    var ids = Positions(produced);
                     for (var i = 0; i < ids.Count; i++)
                     {
                         for (var j = i + 1; j < ids.Count; j++)
@@ -1972,7 +1992,7 @@ public sealed class PlanBuilder
                             Scope($"the producers '{first}' and '{second}' of column '{column.Name}'", column.Pointer,
                                 new SortedSet<string>(StringComparer.Ordinal) { first, second },
                                 mayBreak: choice => NodeMay(choice, first, Writer) && NodeMay(choice, second, Writer)
-                                    && (NodeMay(choice, first, v => Writer(v) && !IsRowSource(v)) || NodeMay(choice, second, v => Writer(v) && !IsRowSource(v))));
+                                    && (NodeMay(choice, first, v => Writer(v) && MayRewrite(choice, v)) || NodeMay(choice, second, v => Writer(v) && MayRewrite(choice, v))));
                         }
                     }
                 }
@@ -2154,7 +2174,7 @@ public sealed class PlanBuilder
             bool Writer(CompiledNode node) => WritesRequest(node, contextId);
             if (produced is not null && !field.Flow)
             {
-                var ids = new List<string>(produced);
+                var ids = Positions(produced);
                 for (var i = 0; i < ids.Count; i++)
                 {
                     for (var j = i + 1; j < ids.Count; j++)
@@ -2206,7 +2226,7 @@ public sealed class PlanBuilder
         foreach (var id in bindsOther)
         {
             // Whether a parameter or feature it binds is declared: by the baseline, or an arm among the node's own.
-            Scope($"the names node '{id}' binds", nodes[id][0].Pointer, new SortedSet<string>(StringComparer.Ordinal) { id });
+            Scope($"the names node '{id}' binds", nodes[id][0].Pointer, new SortedSet<string>(StringComparer.Ordinal) { id }, alone: true);
         }
 
         var pins = new HashSet<(string Reader, string Node)>();
