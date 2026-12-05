@@ -6,7 +6,7 @@ namespace StrataRec.Pipeline.Operators.Standard;
 
 /// <summary>
 /// Deterministic ranking of rows by a numeric column: higher scores first (or lower when ascending),
-/// missing and NaN last, ties broken by <c>entity_id</c> ascending.
+/// missing, NaN and ±∞ last, ties broken by <c>entity_id</c> ascending.
 /// </summary>
 internal static class RowRanking
 {
@@ -32,13 +32,13 @@ internal static class RowRanking
             ScalarColumn<int> i => i[row],
             _ => throw new InvalidOperationException($"Column of type {column.Type} is not numeric."),
         };
-        return !double.IsNaN(value);
+        return double.IsFinite(value);
     }
 
     /// <summary>
     /// An exact sort key of a row's score: keys compared as unsigned integers order the scores of one column as
-    /// numbers, ascending. Integers flip the sign bit, so every int64 keeps its own place; floats take the IEEE 754
-    /// total order, with −0.0 read as +0.0 so the two zeros tie.
+    /// numbers, ascending. Integers flip the sign bit, so every int64 keeps its own place; finite floats take the IEEE
+    /// 754 total order, with −0.0 read as +0.0 so the two zeros tie.
     /// </summary>
     public static bool TryGetSortKey(ColumnBuffer column, int row, out ulong key)
     {
@@ -69,7 +69,7 @@ internal static class RowRanking
 
     internal static bool TryFloat64Key(double value, out ulong key)
     {
-        if (double.IsNaN(value))
+        if (!double.IsFinite(value))
         {
             key = 0;
             return false;

@@ -71,7 +71,7 @@ public sealed class RowRankingTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void FloatScores_TieTheTwoZeros_AndPutNaNWithTheMissing(bool ascending)
+    public void FloatScores_TieTheTwoZeros_AndPutNaNAndInfinitiesWithTheMissing(bool ascending)
     {
         double?[] scores = { 0.0, double.NaN, -0.0, double.NegativeInfinity, 1.5, null, double.PositiveInfinity, -2.5, double.Epsilon, -double.Epsilon };
         var ids = Ids(scores.Length);
@@ -91,8 +91,8 @@ public sealed class RowRankingTests
 
         var ranked = Rank(table, column, scores.Length, ascending, memory);
 
-        long[] numeric = { 4, 8, 10, 1, 3, 9, 5, 7 };
-        Assert.Equal((ascending ? numeric : DescendingWithTies(numeric)).Concat(new long[] { 2, 6 }), ranked);
+        long[] numeric = { 8, 10, 1, 3, 9, 5 };
+        Assert.Equal((ascending ? numeric : DescendingWithTies(numeric)).Concat(new long[] { 2, 4, 6, 7 }), ranked);
 
         static long[] DescendingWithTies(long[] ascendingOrder)
         {
@@ -105,8 +105,8 @@ public sealed class RowRankingTests
 
     [Theory]
     [InlineData(new[] { 0.0, -0.0 })]
-    [InlineData(new[] { double.NegativeInfinity, -1e308, -1.0, -double.Epsilon, 0.0, double.Epsilon, 1.0, 1e308, double.PositiveInfinity })]
-    public void Float64SortKeys_OrderLikeTheNumbers(double[] ascendingValues)
+    [InlineData(new[] { -double.MaxValue, -1e308, -1.0, -double.Epsilon, 0.0, double.Epsilon, 1.0, 1e308, double.MaxValue })]
+    public void Float64SortKeys_OrderLikeTheNumbers_AndNaNAndInfinitiesHaveNone(double[] ascendingValues)
     {
         for (var i = 1; i < ascendingValues.Length; i++)
         {
@@ -115,21 +115,21 @@ public sealed class RowRankingTests
             Assert.Equal(ascendingValues[i - 1].CompareTo(ascendingValues[i]), lower.CompareTo(higher));
         }
 
-        Assert.False(RowRanking.TryFloat64Key(double.NaN, out _));
+        Assert.All(new[] { double.NaN, double.PositiveInfinity, double.NegativeInfinity }, v => Assert.False(RowRanking.TryFloat64Key(v, out _)));
     }
 
     [Fact]
-    public void ScoresAnOperatorComputed_RankHigherFirst_NaNLast_TiesByEntityId_NotByTheIncomingOrder()
+    public void ScoresAnOperatorComputed_RankHigherFirst_NaNAndInfinitiesLast_TiesByEntityId_NotByTheIncomingOrder()
     {
         var memory = new RequestMemory();
         var table = new CandidateTable(new TableSchema(EntityKeyType.String, new[] { ColumnType.String }), 8, memory);
         table.AppendRows(new[] { "e", "d", "c", "b", "a", "f", "g", "h" });
         var rows = table.Rows.Order.ToArray();
-        double[] scores = { 1, double.NaN, 2, -0.0, 0.0, double.PositiveInfinity, double.NaN, 1 };
+        double[] scores = { 1, double.NaN, 2, -0.0, 0.0, double.PositiveInfinity, double.NegativeInfinity, 1 };
 
         RowRanking.Sort(rows, scores, table, memory);
 
-        Assert.Equal(new[] { "f", "c", "e", "h", "a", "b", "d", "g" }, rows.Select(row => table.StringIds.Get(row)));
+        Assert.Equal(new[] { "c", "e", "h", "a", "b", "d", "f", "g" }, rows.Select(row => table.StringIds.Get(row)));
     }
 
     private static long[] Ids(int count) => Enumerable.Range(1, count).Select(i => (long)i).ToArray();

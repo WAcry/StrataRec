@@ -283,7 +283,7 @@ public sealed class ListwiseRerankerConfig : ModelCallConfig
 /// <remarks>
 /// <para>One call per request, batch size 1: a column input whose rows give T <c>[rows]</c> (or <c>[rows, N]</c>) is
 /// sent as T <c>[1, n]</c> (<c>[1, n, N]</c>), in rank order; a context value as T <c>[1]</c> (<c>[1, N]</c>). The
-/// window is reordered by score as a sort by a column is (higher first, NaN last, ties by <c>entity_id</c>); rows after
+/// window is reordered by score as a sort by a column is (higher first, NaN and ±∞ last, ties by <c>entity_id</c>); rows after
 /// it keep their order. Nothing is applied unless the call succeeded.</para>
 /// <para>No batch size and no cap, and <c>window</c> bounds the call. The call is recorded and replayed by the digest
 /// of its whole input.</para>

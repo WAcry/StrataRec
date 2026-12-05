@@ -157,19 +157,22 @@ public sealed class ModelRankerTests
     }
 
     [Fact]
-    public async Task Listwise_RanksTheWindowByScore_NaNLast_TiesByEntityId_RowsAfterTheWindowKeepTheirOrder()
+    public async Task Listwise_RanksTheWindowByScore_NaNAndInfinitiesLast_TiesByEntityId_RowsAfterTheWindowKeepTheirOrder()
     {
-        var scores = new Dictionary<long, float> { [30] = 1, [10] = float.NaN, [50] = 2, [20] = 2, [40] = float.NegativeInfinity };
+        var scores = new Dictionary<long, float>
+        {
+            [30] = float.PositiveInfinity, [10] = float.NaN, [50] = 2, [20] = 2, [40] = float.NegativeInfinity, [70] = 1,
+        };
         var models = new TestModels(_ => ListIds, Score(scores));
-        var plan = Compile(models, "ListwiseReranker@1", $$"""{ "model": "m", "inputs": {{Ids}}, "output": "s", "window": 5, "score_col": "score.rank" }""",
+        var plan = Compile(models, "ListwiseReranker@1", $$"""{ "model": "m", "inputs": {{Ids}}, "output": "s", "window": 6, "score_col": "score.rank" }""",
             outputColumns: """ "score": "col.score.rank" """);
 
         var result = await Run(plan);
 
         Assert.True(result.Succeeded, result.Error);
-        Assert.Equal(new long[] { 20, 50, 30, 40, 10, 70, 60 }, IdsOf(result));
+        Assert.Equal(new long[] { 20, 50, 70, 10, 30, 40, 60 }, IdsOf(result));
         Assert.Equal(new double?[] { 2, 2, 1, null, null, null, null }, ScoresOf(result));
-        Assert.Equal(2, result.NonFiniteValues);
+        Assert.Equal(3, result.NonFiniteValues);
     }
 
     [Fact]
