@@ -200,8 +200,8 @@ public static class ColumnValues
 
     /// <summary>
     /// The values of a numeric column (int32, int64, float32 or float64) at <paramref name="rows"/>, as float64:
-    /// <c>values[i]</c> is the value of <c>rows[i]</c>, NaN where the row has none. An int64 beyond 2^53 is rounded to
-    /// the nearest float64.
+    /// <c>values[i]</c> is the value of <c>rows[i]</c>, NaN where the row has none (a NaN or ±∞ a writer left before
+    /// commit has none either, as <c>has()</c> says). An int64 beyond 2^53 is rounded to the nearest float64.
     /// </summary>
     /// <param name="values">At least one per row, and not the column's own storage.</param>
     /// <param name="present">Empty, or one flag per row: whether the row has a value.</param>
@@ -222,7 +222,8 @@ public static class ColumnValues
         }
 
         present.Fill(true);
-        if (column.Validity is not { } validity)
+        var validity = column.Validity;
+        if (validity is null && (!column.Type.IsFloatStorage || AllFinite(values)))
         {
             return 0;
         }
@@ -230,7 +231,7 @@ public static class ColumnValues
         var missing = 0;
         for (var i = 0; i < rows.Length; i++)
         {
-            if (!Bits.Get(validity, rows[i]))
+            if ((validity is not null && !Bits.Get(validity, rows[i])) || !double.IsFinite(values[i]))
             {
                 missing++;
                 values[i] = double.NaN;

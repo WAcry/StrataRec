@@ -309,6 +309,25 @@ public sealed class OperatorAuthoringTests
     }
 
     [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void NaNAndInfinitiesAWriterLeftBeforeCommit_HaveNoValue_AsHasSaysOfThem(bool float32, bool nullable)
+    {
+        var type = float32 ? ColumnType.Float32 : ColumnType.Float64;
+        var column = ColumnBuffer.Create(nullable ? type.AsNullable() : type, 4, new RequestMemory());
+        ColumnValues.WriteFloats(column, [0, 1, 2, 3], [double.PositiveInfinity, 2, double.NegativeInfinity, double.NaN]);
+        var values = new double[4];
+        var present = new bool[4];
+
+        var missing = ColumnValues.ReadFloats(column, [0, 1, 2, 3], values, present);
+
+        Assert.Equal(3, missing);
+        Assert.Equal([false, true, false, false], present);
+        Assert.Equal([double.NaN, 2, double.NaN, double.NaN], values);
+    }
+
+    [Theory]
     [InlineData("""{ "in": "item.f32", "out": "x.flag", "writes": "bool" }""", "COLUMN_UNDECLARED", "declare it under /columns as bool")]
     [InlineData("""{ "in": "item.f33", "out": "x.out" }""", "COLUMN_UNKNOWN", "did you mean 'item.f32'?")]
     [InlineData("""{ "in": "item.tagg", "out": "x.out" }""", "COLUMN_UNKNOWN", null)]

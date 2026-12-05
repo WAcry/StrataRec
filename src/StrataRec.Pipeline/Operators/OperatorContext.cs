@@ -157,9 +157,9 @@ public sealed class OperatorContext : IServiceCallScope
     /// <c>values[i]</c> is the value of <c>rows[i]</c>. An int64 beyond 2^53 is rounded to the nearest float64.
     /// </summary>
     /// <param name="values">At least one per row, and not the column's own storage.</param>
-    /// <param name="present">One flag per row for a column that may lack values: whether the row has one; a row without
-    /// one, or every row of a column not produced in this request, reads as NaN. Empty for a column the operator
-    /// resolved with <c>requireNonNullable</c>.</param>
+    /// <param name="present">One flag per row for a column that may lack values: whether the row has one (a NaN or ±∞
+    /// this node wrote has none); a row without one, or every row of a column not produced in this request, reads as
+    /// NaN. Empty for a column the operator resolved with <c>requireNonNullable</c>.</param>
     /// <exception cref="InvalidOperationException">Without <paramref name="present"/>, where there are rows: the column
     /// is nullable, or a row has no value. The column is not numeric, whatever the rows.</exception>
     /// <exception cref="ArgumentOutOfRangeException">A span is shorter than the rows; nothing was read.</exception>
