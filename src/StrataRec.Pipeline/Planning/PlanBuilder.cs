@@ -1787,13 +1787,19 @@ public sealed class PlanBuilder
 
         void Scope(
             string subject, string pointer, SortedSet<string> involved, string? tap = null, IReadOnlyCollection<string>? moreTaps = null,
-            Func<IVariantChoice, bool>? mayBreak = null)
+            Func<IVariantChoice, bool>? mayBreak = null, bool whereverTheyRun = false)
         {
             // What a node does at its position includes its fallback's, and where a fallback runs is its referrers' to
             // decide. No further: the other nodes falling back to a node's fallback decide nothing about that node.
+            // A rule that asks only what the nodes are, not where they run (a pinned version), takes them alone.
             var closed = new SortedSet<string>(involved, StringComparer.Ordinal);
             foreach (var id in involved)
             {
+                if (whereverTheyRun)
+                {
+                    break;
+                }
+
                 closed.UnionWith(fallbacksOf.GetValueOrDefault(id) ?? none);
                 closed.UnionWith(referrers.GetValueOrDefault(id) ?? none);
             }
@@ -1955,21 +1961,26 @@ public sealed class PlanBuilder
             {
                 if (!column.Flow)
                 {
-                    // One producer per path: two positions break it, whatever the other producers are.
+                    // One producer per path: two positions break it, whatever the other producers are. Two row sources
+                    // never do: each writes the rows it appends, and only a node that writes every row is a second producer.
                     var ids = new List<string>(produced);
                     for (var i = 0; i < ids.Count; i++)
                     {
                         for (var j = i + 1; j < ids.Count; j++)
                         {
-                            Scope($"the producers '{ids[i]}' and '{ids[j]}' of column '{column.Name}'", column.Pointer,
-                                new SortedSet<string>(StringComparer.Ordinal) { ids[i], ids[j] });
+                            var (first, second) = (ids[i], ids[j]);
+                            Scope($"the producers '{first}' and '{second}' of column '{column.Name}'", column.Pointer,
+                                new SortedSet<string>(StringComparer.Ordinal) { first, second },
+                                mayBreak: choice => NodeMay(choice, first, Writer) && NodeMay(choice, second, Writer)
+                                    && (NodeMay(choice, first, v => Writer(v) && !IsRowSource(v)) || NodeMay(choice, second, v => Writer(v) && !IsRowSource(v))));
                         }
                     }
                 }
 
                 foreach (var declarer in declarers.GetValueOrDefault(logical) ?? none)
                 {
-                    Scope($"node '{declarer}' declaring column '{column.Name}'", column.Pointer, new SortedSet<string>(StringComparer.Ordinal) { declarer });
+                    Scope($"node '{declarer}' declaring column '{column.Name}'", column.Pointer, new SortedSet<string>(StringComparer.Ordinal) { declarer },
+                        whereverTheyRun: true);
                 }
 
                 if (outputReads.Contains(logical))
@@ -1989,7 +2000,7 @@ public sealed class PlanBuilder
 
             foreach (var reader in readers.GetValueOrDefault(logical) ?? none)
             {
-                var reads = RunsAt(reader).Earliest;
+                var reads = RunsAt(reader, v => v.RequiredOutputs.IndexOf(logical) >= 0).Earliest;
                 Scope($"column '{column.Name}' read by '{reader}'", column.Pointer, With(produced, new[] { reader }),
                     mayBreak: choice => NodeMay(choice, reader, v => v.RequiredOutputs.IndexOf(logical) >= 0)
                         && NoneRulesOut(choice, produced, (c, v) => Guarantees(c, v, Writer, reads)));
@@ -1998,7 +2009,7 @@ public sealed class PlanBuilder
             foreach (var binder in binders.GetValueOrDefault(logical) ?? none)
             {
                 var name = new NameRef(SymbolKind.Column, logical);
-                Declaration(logical, $"'{binder}'", column.Pointer, new[] { binder }, null, RunsAt(binder).Earliest,
+                Declaration(logical, $"'{binder}'", column.Pointer, new[] { binder }, null, RunsAt(binder, v => v.Requires.IndexOf(name) >= 0).Earliest,
                     choice => NodeMay(choice, binder, v => v.Requires.IndexOf(name) >= 0));
             }
 
@@ -2095,7 +2106,7 @@ public sealed class PlanBuilder
 
             foreach (var reader in readers.GetValueOrDefault(logical) ?? none)
             {
-                var reads = RunsAt(reader);
+                var reads = RunsAt(reader, v => v.RequiredOutputs.IndexOf(logical) >= 0);
                 Relying($"its reader '{reader}'", reads.Earliest, Until(reads), new SortedSet<string>(StringComparer.Ordinal) { reader });
             }
 
@@ -2162,7 +2173,7 @@ public sealed class PlanBuilder
 
             foreach (var reader in requestReaders.GetValueOrDefault(contextId) ?? none)
             {
-                var reads = RunsAt(reader).Earliest;
+                var reads = RunsAt(reader, v => v.RequestReads.IndexOf(contextId) >= 0).Earliest;
                 Scope($"request column '{field.Name}' read by '{reader}'", field.Pointer!, With(produced, new[] { reader }),
                     mayBreak: choice => NodeMay(choice, reader, v => v.RequestReads.IndexOf(contextId) >= 0)
                         && NoneRulesOut(choice, produced, (c, v) => Guarantees(c, v, Writer, reads)));
@@ -2208,7 +2219,7 @@ public sealed class PlanBuilder
                     if (pins.Add((id, read.Node)))
                     {
                         Scope($"node '{id}' reading the version of '{read.Node}'", node.Pointer + "/config",
-                            new SortedSet<string>(StringComparer.Ordinal) { id, read.Node });
+                            new SortedSet<string>(StringComparer.Ordinal) { id, read.Node }, whereverTheyRun: true);
                     }
                 }
             }
@@ -2217,7 +2228,7 @@ public sealed class PlanBuilder
         foreach (var (name, read) in output.VersionReads)
         {
             Scope($"output column '{name}' reading the version of '{read.Node}'", "/output/columns/" + JsonPointer.Escape(name),
-                new SortedSet<string>(StringComparer.Ordinal) { read.Node });
+                new SortedSet<string>(StringComparer.Ordinal) { read.Node }, whereverTheyRun: true);
         }
 
         foreach (var (tapId, variants) in taps)
@@ -2283,7 +2294,7 @@ public sealed class PlanBuilder
 
             foreach (var node in pinned)
             {
-                Scope($"tap '{tapId}' reading the version of '{node}'", pointer, With(attach, new[] { node }), tapId);
+                Scope($"tap '{tapId}' reading the version of '{node}'", pointer, new SortedSet<string>(StringComparer.Ordinal) { node }, tapId, whereverTheyRun: true);
             }
 
             foreach (var logical in bound)

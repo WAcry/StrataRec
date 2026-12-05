@@ -276,6 +276,10 @@ public sealed class ExecutionPlan
         var words = (Features.Features.Count + 63) >> 6;
         Span<ulong> read = words <= 256 ? stackalloc ulong[words] : new ulong[words];
         read.Clear();
+
+        // Experiments an earlier site has triggered for certain: the executor looks at no condition of theirs after it.
+        Span<bool> triggered = Experiments.Length <= 1024 ? stackalloc bool[Experiments.Length] : new bool[Experiments.Length];
+        triggered.Clear();
         var count = 0;
         foreach (var slot in Timeline)
         {
@@ -290,7 +294,7 @@ public sealed class ExecutionPlan
 
             foreach (var experiment in slot.SiteExperiments)
             {
-                if (!InExperiment(arms, experiment))
+                if (triggered[experiment] || !InExperiment(arms, experiment))
                 {
                     continue;
                 }
@@ -298,6 +302,7 @@ public sealed class ExecutionPlan
                 var info = Experiments[experiment];
                 if (HasUnconditionalArm(slot, arms, info))
                 {
+                    triggered[experiment] = true;
                     continue;
                 }
 

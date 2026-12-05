@@ -73,6 +73,30 @@ public sealed class RequestPrefetchTests
         Assert.Equal(Chain, RegionCalls(await Run(plan, arms: ["e/" + test])));
     }
 
+    /// <summary>
+    /// At the first node the control has no condition, so the experiment is triggered there: at the later node, where
+    /// both arms have one, nobody looks at the other arm's any more.
+    /// </summary>
+    [Fact]
+    public async Task OnceAnExperimentIsTriggeredForCertain_ItsLaterConditionsAreNotRead()
+    {
+        var host = Host();
+        var arms = new JsonObject
+        {
+            ["control"] = new JsonObject(),
+            ["t"] = JsonNode.Parse("""
+                { "nodes": { "safety_filter": { "when": "ctx.request.surface == 'home'" }, "author_cap": { "when": "ctx.region.boost > 1.0" } } }
+                """),
+        };
+        var plan = Plan(host, With(host.Request, [new ExperimentPlacement(Experiment("e", arms), "layer_e")]));
+
+        var control = await Run(plan, surface: "search", arms: ["e/control"]);
+
+        Assert.Empty(RegionCalls(control));
+        Assert.Equal(["e"], control.TriggeredExperiments);
+        Assert.Equal(Chain, RegionCalls(await Run(plan, surface: "search", arms: ["e/t"])));
+    }
+
     [Fact]
     public async Task WhatOnlyAFallbackReads_IsFetchedWhereTheNodeThatFallsBackToItRuns()
     {
