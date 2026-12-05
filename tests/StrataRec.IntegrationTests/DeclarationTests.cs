@@ -435,7 +435,10 @@ public sealed class DeclarationTests
         Assert.Contains("only 'a/t' declares it", error.Message, StringComparison.Ordinal);
     }
 
-    /// <summary>Declaring the map declares none of its entries: the reader's arm has the map, and only the other arm the key.</summary>
+    /// <summary>
+    /// Declaring the map declares none of its entries: the reader's arm has the map, and a key of that name only under
+    /// another map; only the other arm gives this map the key.
+    /// </summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -446,7 +449,13 @@ public sealed class DeclarationTests
         var request = With(host.Request,
         [
             Treatment("a", $$"""{ {{map}}, "params": { "probe_w": { "k": 2.0 } } }"""),
-            Treatment("b", $$"""{ {{map}}, "nodes": { "pread": { "order": 525, "op": "ExpressionFilter@1", "config": { "predicate": "param.probe_w.k > 0.0" } } } }"""),
+            Treatment("b", $$"""
+                {
+                  "param_schema": { "probe_w": { "type": "map<string,float64>" }, "other_w": { "type": "map<string,float64>" } },
+                  "params": { "other_w": { "k": 1.0 } },
+                  "nodes": { "pread": { "order": 525, "op": "ExpressionFilter@1", "config": { "predicate": "param.probe_w.k > 0.0" } } }
+                }
+                """),
         ], validateArmsIndependently: eachArmAlone);
         Assert.Contains(PlanCompiler.CompileMerged(request, ["b/t"], host.Environment).Diagnostics, d => d.IsError && d.Code == "EXPR_UNKNOWN_NAME");
         Assert.True(PlanCompiler.CompileMerged(request, ["a/t", "b/t"], host.Environment).Succeeded);
@@ -457,6 +466,33 @@ public sealed class DeclarationTests
         Assert.Equal(("NAME_NOT_DECLARED", "experiment:b", "/arms/t/nodes/pread"), (error.Code, error.Artifact, error.Pointer));
         Assert.Contains("'param.probe_w.k'", error.Message, StringComparison.Ordinal);
         Assert.Contains("only 'a/t' declares it", error.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>'param.weights.mobile.k' would name an entry of either map.</summary>
+    [Theory]
+    [InlineData(false, "pipeline:home_feed", "/param_schema/weights.mobile")]
+    [InlineData(true, "experiment:a", "/arms/t/param_schema/weights.mobile")]
+    public void AParameterNamedAsAnEntryOfAMapParameter_IsRejected_WhereItIsDeclared(bool byAnArm, string artifact, string pointer)
+    {
+        var host = HomeFeedTestHost.Load();
+        var pipeline = host.Request.Pipeline;
+        pipeline.ParamSchema["weights"] = new ParamSpec { Type = "map<string,float64>" };
+        pipeline.Params["weights"] = JsonNode.Parse("""{ "seed": 1.0 }""");
+        if (!byAnArm)
+        {
+            pipeline.ParamSchema["weights.mobile"] = new ParamSpec { Type = "map<string,float64>" };
+            pipeline.Params["weights.mobile"] = JsonNode.Parse("""{ "k": 2.0 }""");
+        }
+
+        var request = With(host.Request, byAnArm
+            ? [Treatment("a", """{ "param_schema": { "weights.mobile": { "type": "map<string,float64>" } }, "params": { "weights.mobile": { "k": 2.0 } } }""")]
+            : []);
+
+        var unified = PlanCompiler.Compile(request, host.Environment);
+
+        var error = Assert.Single(unified.Diagnostics, d => d.IsError);
+        Assert.Equal(("PARAM_NAME_CONFLICT", artifact, pointer), (error.Code, error.Artifact, error.Pointer));
+        Assert.Contains("'weights_mobile'", error.Hint, StringComparison.Ordinal);
     }
 
     [Fact]

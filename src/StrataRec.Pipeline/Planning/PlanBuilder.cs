@@ -2277,6 +2277,20 @@ public sealed partial class PlanBuilder
         }
     }
 
+    // An entry of a map is named `map.key`, and a key may hold dots: a parameter named so would share an entry's name.
+    private static string? MapWithAnEntryNamed(string name, Dictionary<string, (ParamSpec Spec, string Artifact)> specs)
+    {
+        for (var dot = name.IndexOf('.'); dot >= 0; dot = name.IndexOf('.', dot + 1))
+        {
+            if (specs.TryGetValue(name[..dot], out var outer) && ConfigTypes.TryParse(outer.Spec.Type, TypeSite.Parameter, out _, out var isMap, out _, out _) && isMap)
+            {
+                return name[..dot];
+            }
+        }
+
+        return null;
+    }
+
     private void DefineParams(PipelineArtifact pipeline, SchemaSources sources)
     {
         var schema = Schema;
@@ -2301,6 +2315,15 @@ public sealed partial class PlanBuilder
             if (!ConfigTypes.TryParse(spec.Type, TypeSite.Parameter, out var leafType, out var isMap, out var error, out var hint))
             {
                 _diagnostics.Error("PARAM_BAD_TYPE", artifact, pointer + "/type", error, hint);
+                schema.MarkUnusable("param." + name);
+                continue;
+            }
+
+            if (MapWithAnEntryNamed(name, specs) is { } outer)
+            {
+                _diagnostics.Error("PARAM_NAME_CONFLICT", artifact, pointer,
+                    $"Parameter '{name}' is named as an entry of map parameter '{outer}': 'param.{name}' would read either.",
+                    $"rename it, for example '{outer}_{name[(outer.Length + 1)..]}'");
                 schema.MarkUnusable("param." + name);
                 continue;
             }
