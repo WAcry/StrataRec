@@ -210,6 +210,44 @@ public class ListTypeTests
         Assert.False(ColumnValues.IsNonFinite(ScalarValue.FromFloat64List([0, 1])));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(7)]
+    [InlineData(8)]
+    [InlineData(9)]
+    [InlineData(15)]
+    [InlineData(16)]
+    [InlineData(17)]
+    [InlineData(33)]
+    [InlineData(64)]
+    [InlineData(1000)]
+    public void AllFinite_FindsOneNonFiniteElement_AtEveryPositionOfEveryLength(int length)
+    {
+        // The largest magnitudes and subnormals are finite; an empty list has nothing that is not.
+        var floats = new float[length];
+        var doubles = new double[length];
+        for (var i = 0; i < length; i++)
+        {
+            floats[i] = (i % 3) switch { 0 => float.MaxValue, 1 => -float.Epsilon, _ => -0f };
+            doubles[i] = (i % 3) switch { 0 => double.MinValue, 1 => double.Epsilon, _ => 0 };
+        }
+
+        Assert.True(ColumnValues.AllFinite(floats));
+        Assert.True(ColumnValues.AllFinite(doubles));
+        foreach (var bad in new[] { double.NaN, double.PositiveInfinity, double.NegativeInfinity })
+        {
+            for (var at = 0; at < length; at++)
+            {
+                var (keptFloat, keptDouble) = (floats[at], doubles[at]);
+                (floats[at], doubles[at]) = ((float)bad, bad);
+                Assert.False(ColumnValues.AllFinite(floats), $"float32 {bad} at {at} of {length}");
+                Assert.False(ColumnValues.AllFinite(doubles), $"float64 {bad} at {at} of {length}");
+                (floats[at], doubles[at]) = (keptFloat, keptDouble);
+            }
+        }
+    }
+
     [Fact]
     public void Conversion_WorksElementByElement_AsForScalars()
     {

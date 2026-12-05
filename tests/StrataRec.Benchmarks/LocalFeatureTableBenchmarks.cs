@@ -25,9 +25,10 @@ public class LocalFeatureTableBenchmarks
     private ScalarValue[] _absent = null!;
     private LocalFieldRead[] _reads = null!;
     private LocalFillCounts[] _counts = null!;
+    private int[] _listFields = null!;
     private RequestMemory _memory = null!;
 
-    [Params(500, 5_000)]
+    [Params(500, 5_000, 100_000)]
     public int Keys { get; set; }
 
     [GlobalSetup]
@@ -64,12 +65,19 @@ public class LocalFeatureTableBenchmarks
         _absent = new ScalarValue[fields.Count];
         _reads = new LocalFieldRead[fields.Count];
         _counts = new LocalFillCounts[fields.Count];
+        var listFields = new List<int>();
         for (var f = 0; f < fields.Count; f++)
         {
             _columns[f] = ColumnBuffer.Create(fields[f].Type, Keys, _memory);
             _absent[f] = fields[f].Type.Kind == StorageKind.Float32 ? ScalarValue.FromFloat64(0) : ScalarValue.Missing;
             _reads[f] = new LocalFieldRead(f, _columns[f], _absent[f]);
+            if (fields[f].Type.IsList)
+            {
+                listFields.Add(f);
+            }
         }
+
+        _listFields = listFields.ToArray();
 
         if (LookupAndFill() != Keys - (Keys / 10) || LookupAndFillPerField() != Keys - (Keys / 10))
         {
@@ -83,15 +91,18 @@ public class LocalFeatureTableBenchmarks
     [Benchmark]
     public int LookupAndFill()
     {
+        var lists = TakeListColumns();
         var version = _table.Pin();
         var found = version.Lookup(NextKeys(), _records);
         version.Fill(_records, _rows, _reads, _counts);
+        lists.Release();
         return found;
     }
 
     [Benchmark]
     public int LookupAndFillPerField()
     {
+        var lists = TakeListColumns();
         var version = _table.Pin();
         var found = version.Lookup(NextKeys(), _records);
         for (var f = 0; f < _columns.Length; f++)
@@ -99,6 +110,7 @@ public class LocalFeatureTableBenchmarks
             version.Fill(f, _records, _rows, _columns[f], _absent[f]);
         }
 
+        lists.Release();
         return found;
     }
 
@@ -109,13 +121,32 @@ public class LocalFeatureTableBenchmarks
     [Benchmark]
     public int LookupAndFillWarm()
     {
+        var lists = TakeListColumns();
         var version = _table.Pin();
         var found = version.Lookup(_keySets[0], _records);
         version.Fill(_records, _rows, _reads, _counts);
+        lists.Release();
         return found;
     }
 
     private long[] NextKeys() => _keySets[_next++ & (KeySets - 1)];
+
+    /// <summary>
+    /// A list column's arena only grows, and a request fills a column once: every read takes list columns of its own,
+    /// from a memory the caller releases. Filling one column again and again grows its arena by a read's lists each
+    /// time, without end.
+    /// </summary>
+    private RequestMemory TakeListColumns()
+    {
+        var memory = new RequestMemory();
+        foreach (var f in _listFields)
+        {
+            _columns[f] = ColumnBuffer.Create(_columns[f].Type, Keys, memory);
+            _reads[f] = new LocalFieldRead(f, _columns[f], _absent[f]);
+        }
+
+        return memory;
+    }
 
     /// <summary>25 float32, 2 int64, 1 bool, 1 string, 1 list&lt;float32,64&gt;.</summary>
     public static LocalTableSchema ItemSchema()

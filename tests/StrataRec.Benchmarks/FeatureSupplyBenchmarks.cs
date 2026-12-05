@@ -15,7 +15,7 @@ public class FeatureSupplyBenchmarks
     private string _root = null!;
     private BindingHost _tables = null!;
 
-    [Params(500, 5_000)]
+    [Params(500, 5_000, 100_000)]
     public int Candidates { get; set; }
 
     [Params(FeatureSupply.Fetch, FeatureSupply.Local)]
