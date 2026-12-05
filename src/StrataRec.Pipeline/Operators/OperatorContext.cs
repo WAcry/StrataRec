@@ -156,11 +156,13 @@ public sealed class OperatorContext : IServiceCallScope
     /// The values of a numeric column (int32, int64, float32 or float64) at <paramref name="rows"/>, as float64:
     /// <c>values[i]</c> is the value of <c>rows[i]</c>. An int64 beyond 2^53 is rounded to the nearest float64.
     /// </summary>
+    /// <param name="values">At least one per row, and not the column's own storage.</param>
     /// <param name="present">One flag per row for a column that may lack values: whether the row has one; a row without
     /// one, or every row of a column not produced in this request, reads as NaN. Empty for a column the operator
     /// resolved with <c>requireNonNullable</c>.</param>
     /// <exception cref="InvalidOperationException">Without <paramref name="present"/>, where there are rows: the column
     /// is nullable, or a row has no value. The column is not numeric, whatever the rows.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">A span is shorter than the rows; nothing was read.</exception>
     public void ReadFloats(in ColumnRef column, ReadOnlySpan<int> rows, Span<double> values, Span<bool> present = default)
     {
         if (!column.Type.IsOneOf(StorageKinds.Number))
@@ -168,7 +170,6 @@ public sealed class OperatorContext : IServiceCallScope
             throw new InvalidOperationException($"Column '{column.Name}' is {column.Type}: node '{NodeId}' cannot read it as numbers.");
         }
 
-        // No row has no flag either: an empty `present` says nothing about the operator then.
         if (rows.IsEmpty)
         {
             return;
@@ -188,8 +189,9 @@ public sealed class OperatorContext : IServiceCallScope
                 throw new InvalidOperationException($"Column '{column.Name}' was not produced in this request, and node '{NodeId}' needs a value in every row.");
             }
 
+            var absent = present[..rows.Length];
             values[..rows.Length].Fill(double.NaN);
-            present[..rows.Length].Clear();
+            absent.Clear();
             return;
         }
 
@@ -203,6 +205,7 @@ public sealed class OperatorContext : IServiceCallScope
     /// Writes <c>values[i]</c> to <c>rows[i]</c> of a float32 or float64 output column, as the column's type holds it.
     /// Visible only if the node succeeds, as everything written to <see cref="Output"/> is.
     /// </summary>
+    /// <param name="values">At least one per row, and not the column's own storage.</param>
     /// <param name="present">Empty to write every row, or one flag per row: a row whose flag is false is left missing.</param>
     /// <exception cref="InvalidOperationException">The column is not float32 or float64.</exception>
     public void WriteFloats(in OutputColumn column, ReadOnlySpan<int> rows, ReadOnlySpan<double> values, ReadOnlySpan<bool> present = default) =>
@@ -672,7 +675,7 @@ public sealed class OperatorContext : IServiceCallScope
         {
             items = KeysOf(rows);
         }
-        catch (Exception ex) when (ex is IndexOutOfRangeException or ArgumentException)
+        catch (ArgumentOutOfRangeException ex)
         {
             return Task.FromException<ServiceStatus>(ex); // as the other overload reports a bad argument: through the task
         }
@@ -802,6 +805,7 @@ public sealed class OperatorContext : IServiceCallScope
     /// The entity of each of <paramref name="rows"/> (physical rows of the table), for a call's
     /// <see cref="ServiceCall.Items"/>: in buffers rented from the request, valid until it ends.
     /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">One of them is not a row of the table.</exception>
     public ReadOnlyMemory<EntityKey> KeysOf(ReadOnlySpan<int> rows)
     {
         if (rows.IsEmpty)
@@ -809,10 +813,17 @@ public sealed class OperatorContext : IServiceCallScope
             return ReadOnlyMemory<EntityKey>.Empty;
         }
 
+        // The table's storage is longer than its rows: past them it holds no entity, only what was there before.
+        var table = _state.Table;
         var keys = _state.Memory.Rent<EntityKey>(rows.Length);
         for (var i = 0; i < rows.Length; i++)
         {
-            keys[i] = _state.Table.GetKey(rows[i]);
+            if ((uint)rows[i] >= (uint)table.PhysicalRowCount)
+            {
+                throw new ArgumentOutOfRangeException(nameof(rows), $"Node '{NodeId}' asks about row {rows[i]}, and the table has {table.PhysicalRowCount}.");
+            }
+
+            keys[i] = table.GetKey(rows[i]);
         }
 
         return keys.AsMemory(0, rows.Length);

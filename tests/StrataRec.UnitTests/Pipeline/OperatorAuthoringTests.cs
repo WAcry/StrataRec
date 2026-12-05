@@ -78,6 +78,21 @@ public sealed class OperatorAuthoringTests
     }
 
     [Theory]
+    [InlineData("item.f64")]
+    [InlineData("x.maybe")]
+    public async Task AReadWithFewerFlagsThanRows_IsRefused_BeforeAnyValueIsRead_WhetherOrNotTheColumnWasProduced(string input)
+    {
+        var scale = new ScaleFactory();
+        var plan = Compile(scale, $$"""{ "in": "{{input}}", "out": "x.out", "nullable": true, "short_mask": true }""",
+            """ "x.maybe": { "type": "float64?" }, "x.out": { "type": "float64?" } """,
+            """ "pre": { "order": 150, "op": "ExpressionScorer@1", "when": "(ctx.request.user ?? '') == 'nobody'", "config": { "output_col": "x.maybe", "expr": "1.0" } }, """);
+
+        Assert.True((await Run(plan)).Succeeded);
+
+        Assert.Equal([-1, -1, -1, -1], scale.Read);
+    }
+
+    [Theory]
     [InlineData("item.f64", "unchecked", "reads column 'item.f64' (float64?) without 'present'")]
     [InlineData("item.f64", "forged", "Column 'item.f64' has no value in 1 of the 4 row(s) node 'scale' reads.")]
     [InlineData("x.maybe", "forged", "Column 'x.maybe' was not produced in this request, and node 'scale' needs a value in every row.")]
@@ -209,16 +224,21 @@ public sealed class OperatorAuthoringTests
         Assert.Equal("no value for row 2 of output 'tags'", problem);
     }
 
-    [Fact]
-    public async Task ACallAboutARowTheTableDoesNotHave_FailsThroughItsTask()
+    /// <summary>The table has four rows; its storage has room for more, and row 4 of it holds no entity.</summary>
+    [Theory]
+    [InlineData(4)]
+    [InlineData(int.MaxValue)]
+    public async Task ACallAboutARowTheTableDoesNotHave_FailsThroughItsTask_AndNeverReachesTheService(int row)
     {
-        var factory = new FlagFilterFactory(new FlagClient(), outputs: ["keep"]) { BadRow = true };
+        var client = new FlagClient();
+        var factory = new FlagFilterFactory(client, outputs: ["keep"]) { BadRow = row };
         var plan = Compile(factory, "{}", string.Empty, op: "FlagFilter@1", onFailure: "skip", output: null);
 
         var result = await Run(plan);
 
         Assert.Equal(NodeOutcomeKind.Failed, result.Outcomes.Single(o => o.NodeId == "scale").Kind);
         Assert.False(factory.ThrewBeforeTheTask);
+        Assert.Empty(client.Calls);
     }
 
     [Fact]
@@ -272,15 +292,18 @@ public sealed class OperatorAuthoringTests
         "declare the column or feature with a type without '?' and a default, or derive a non-nullable feature with '??'")]
     public void TheFixOfAnError_IsOneTheOperatorsKindsAccept(string config, string code, string? hint)
     {
+        // The catalog has a feature of a source nothing binds: naming a candidate for a hint refers to no feature.
         var compilation = TryCompile(new ScaleFactory(), config, """ "x.out": { "type": "float64?" } """);
 
         var error = Assert.Single(compilation.Diagnostics, d => d.Severity == DiagnosticSeverity.Error);
         Assert.Equal((code, hint), (error.Code, error.Hint));
     }
 
-    [Fact]
-    public void AnOperatorThatNamesNoKind_IsADefectOfTheOperator_NotAnErrorOfTheConfiguration() =>
-        Assert.Throws<ArgumentException>(() => TryCompile(new ScaleFactory(), """{ "in": "item.f32", "out": "x.out", "writes": "none" }""", """ "x.out": { "type": "float64?" } """));
+    [Theory]
+    [InlineData("none")]
+    [InlineData("a bit that is no kind")]
+    public void AnOperatorThatNamesNoKind_IsADefectOfTheOperator_NotAnErrorOfTheConfiguration(string writes) =>
+        Assert.Throws<ArgumentException>(() => TryCompile(new ScaleFactory(), $$"""{ "in": "item.f32", "out": "x.out", "writes": "{{writes}}" }""", """ "x.out": { "type": "float64?" } """));
 
     [Theory]
     [InlineData("MmrDiversifier@1", """{ "score_col": "item.tag", "embedding_col": "missing.vec", "lambda": 1 }""",
@@ -332,6 +355,7 @@ public sealed class OperatorAuthoringTests
                 "item.i32": { "type": "int32",   "source": "items", "field": "i32", "default": 0 },
                 "item.i64": { "type": "int64",   "source": "items", "field": "i64", "default": 0 },
                 "item.tag": { "type": "string",  "source": "items", "field": "tag", "default": "" },
+                "item.unbound": { "type": "float64", "source": "nowhere", "field": "x", "default": 0.0 },
                 "item.vec": { "type": "list<float32,2>", "source": "items", "field": "vec", "default": [0.0, 0.0] } } }
             """);
         Write(root, "bindings/local.jsonc", """
@@ -392,6 +416,9 @@ public sealed class OperatorAuthoringTests
         /// <summary>Resolves the input whatever its type, and reads it as numbers all the same: a defective operator.</summary>
         public bool Any { get; init; }
 
+        /// <summary>Reads with one flag for all the rows, a defect, and keeps what the refused read left in its values.</summary>
+        public bool ShortMask { get; init; }
+
         /// <summary>The kinds it says it writes: "bool", "none" (a defective operator), or floats.</summary>
         public string? Writes { get; init; }
     }
@@ -415,7 +442,7 @@ public sealed class OperatorAuthoringTests
             var ok = config.Any
                 ? context.TryReadColumn(config.In, "/in", out var input)
                 : context.TryReadColumn(config.In, "/in", StorageKinds.Number, out input, requireNonNullable: !config.Nullable, hint: config.Hint);
-            var writes = config.Writes switch { "bool" => StorageKinds.Bool, "none" => StorageKinds.None, _ => StorageKinds.Float };
+            var writes = config.Writes switch { "bool" => StorageKinds.Bool, "none" => StorageKinds.None, "a bit that is no kind" => (StorageKinds)64, _ => StorageKinds.Float };
             ok &= context.TryWriteColumn(config.Out, "/out", writes, out var output, config.Declare is { } type ? ColumnType.Parse(type) : null, config.Hint);
             return ok ? new Scale(this, config, input, output) : null;
         }
@@ -428,6 +455,14 @@ public sealed class OperatorAuthoringTests
                 var values = new double[rows.Length];
                 var present = config.Nullable && !config.Unchecked && !config.Forged ? new bool[rows.Length] : [];
                 context.WriteFloats(output, rows, values); // zeros: what a failed read must leave no trace of, and the write below replaces
+                if (config.ShortMask)
+                {
+                    values.AsSpan().Fill(-1);
+                    Assert.Throws<ArgumentOutOfRangeException>(() => context.ReadFloats(input, context.LiveRows, values, new bool[1]));
+                    owner.Read = [.. values];
+                    return ValueTask.CompletedTask;
+                }
+
                 context.ReadFloats(config.Forged ? input with { Type = input.Type.AsNonNullable() } : input, rows, values, present);
                 owner.Read = [.. values];
                 owner.Present = present;
@@ -449,8 +484,8 @@ public sealed class OperatorAuthoringTests
     {
         public long Seed;
 
-        /// <summary>Asks about a row the table does not have: a defective operator.</summary>
-        public bool BadRow;
+        /// <summary>Asks about this row, which the table does not have: a defective operator.</summary>
+        public int? BadRow;
 
         public bool ThrewBeforeTheTask;
 
@@ -470,7 +505,7 @@ public sealed class OperatorAuthoringTests
                 Task<ServiceStatus> call;
                 try
                 {
-                    call = context.CallAsync(service, owner.BadRow ? [int.MaxValue] : rows, outputs, response, inputs);
+                    call = context.CallAsync(service, owner.BadRow is { } bad ? [bad] : rows, outputs, response, inputs);
                 }
                 catch (Exception)
                 {

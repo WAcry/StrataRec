@@ -144,7 +144,7 @@ public sealed class OperatorCompileContext
     public bool TryReadColumn(string name, string configKey, StorageKinds kinds, out ColumnRef column, bool requireNonNullable = false, string? hint = null) =>
         TryReadColumn(name, configKey, (StorageKinds?)Some(kinds), out column, requireNonNullable, hint);
 
-    private StorageKinds Some(StorageKinds kinds) => kinds != StorageKinds.None
+    private StorageKinds Some(StorageKinds kinds) => (kinds & (StorageKinds.Bool | StorageKinds.Number | StorageKinds.String)) != 0
         ? kinds
         : throw new ArgumentException($"Operator '{Descriptor.Id}' names no type it takes: no column could be configured for it.", nameof(kinds));
 
@@ -160,7 +160,7 @@ public sealed class OperatorCompileContext
             }
 
             Error(configKey, "COLUMN_UNKNOWN", $"Column '{name}' is not declared, produced or a catalog feature.",
-                NameSuggestions.DidYouMean(name, kinds is { } of ? ColumnNamesOf(of) : _schema.KnownColumnNames()));
+                NameSuggestions.DidYouMean(name, _schema.KnownColumnNames(kinds)));
             return false;
         }
 
@@ -194,20 +194,6 @@ public sealed class OperatorCompileContext
         return true;
     }
 
-    private List<string> ColumnNamesOf(StorageKinds kinds)
-    {
-        var names = new List<string>();
-        foreach (var known in _schema.KnownColumnNames())
-        {
-            if (_scope.TryResolve("col." + known, out var symbol) && symbol.Type.IsOneOf(kinds))
-            {
-                names.Add(known);
-            }
-        }
-
-        return names;
-    }
-
     /// <summary>
     /// With <paramref name="implicitType"/>, a column nothing has declared is declared with that type, and a declared
     /// one keeps its declared type, which the caller checks it can write; without, the column must be declared. A node
@@ -230,12 +216,13 @@ public sealed class OperatorCompileContext
     /// <see cref="Effects.RowSource"/>.</exception>
     public bool TryWriteColumn(string name, string configKey, StorageKinds kinds, out OutputColumn column, ColumnType? implicitType = null, string? hint = null)
     {
-        if (implicitType is { } type && !type.IsOneOf(Some(kinds)))
+        StorageKinds? taken = Some(kinds);
+        if (implicitType is { } type && !type.IsOneOf(kinds))
         {
             throw new ArgumentException($"Operator '{Descriptor.Id}' would declare '{name}' as {type}, which is not {ColumnType.NamesOf(kinds)}.", nameof(implicitType));
         }
 
-        return TryWriteColumn(name, configKey, implicitType, Some(kinds), out column, hint);
+        return TryWriteColumn(name, configKey, implicitType, taken, out column, hint);
     }
 
     private bool TryWriteColumn(string name, string configKey, ColumnType? implicitType, StorageKinds? kinds, out OutputColumn column, string? hint)

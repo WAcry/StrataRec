@@ -151,11 +151,12 @@ internal sealed class CatalogFeatures : IFeatureRegistrar
         }
     }
 
-    public void AddUnregisteredNames(List<string> names, bool candidateColumnsOnly)
+    public void AddUnregisteredNames(List<string> names, bool candidateColumnsOnly, StorageKinds? kinds = null)
     {
         foreach (var feature in _catalog.Features)
         {
-            if (_status.ContainsKey(feature.Name) || (candidateColumnsOnly && feature.IsContext) || _schema.IsUnusable(feature.ExpressionName))
+            if (_status.ContainsKey(feature.Name) || (candidateColumnsOnly && feature.IsContext) || _schema.IsUnusable(feature.ExpressionName)
+                || (kinds is { } of && !feature.Type.IsOneOf(of)))
             {
                 continue;
             }

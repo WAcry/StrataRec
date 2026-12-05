@@ -1110,7 +1110,7 @@ internal sealed class PipelineExecutor
         for (var i = 0; i < slot.SiteExperiments.Length; i++)
         {
             var experiment = slot.SiteExperiments[i];
-            if (state.Triggered[experiment] || !IsAssigned(state, experiment))
+            if (state.Triggered[experiment] || !state.Plan.InExperiment(state.Arms, experiment))
             {
                 continue;
             }
@@ -1160,14 +1160,12 @@ internal sealed class PipelineExecutor
     {
         foreach (var experiment in node.ParamExperiments)
         {
-            if (IsAssigned(state, experiment))
+            if (state.Plan.InExperiment(state.Arms, experiment))
             {
                 state.Triggered[experiment] = true;
             }
         }
     }
-
-    private static bool IsAssigned(RequestState state, int experimentIndex) => state.Plan.InExperiment(state.Arms, experimentIndex);
 
     private static void Record(RequestState state, CompiledNode node, NodeOutcomeKind category, string? detail, string? producedBy, long started, int rowsIn)
     {
@@ -1330,7 +1328,7 @@ internal sealed class PipelineExecutor
         var limit = limitValue.IsMissing ? 0 : (int)Math.Clamp(limitValue.AsInt64(), 0, int.MaxValue);
         foreach (var experiment in output.ParamExperiments)
         {
-            if (IsAssigned(state, experiment))
+            if (state.Plan.InExperiment(state.Arms, experiment))
             {
                 state.Triggered[experiment] = true;
             }

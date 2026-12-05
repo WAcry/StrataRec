@@ -201,7 +201,7 @@ internal interface IFeatureRegistrar
     /// Adds the catalog features not registered yet that a reference would register, for "did you mean" suggestions:
     /// qualified (<c>col.</c>, <c>ctx.</c>), or only the candidate features, without <c>col.</c>.
     /// </summary>
-    void AddUnregisteredNames(List<string> names, bool candidateColumnsOnly);
+    void AddUnregisteredNames(List<string> names, bool candidateColumnsOnly, StorageKinds? kinds = null);
 
     /// <summary>
     /// Notes that something read <paramref name="name"/> (without <c>col.</c> or <c>ctx.</c>): a registered name may
@@ -364,15 +364,19 @@ public sealed class PlanSchema
         return dot > "param.".Length && _unusable.Contains(name[..dot]);
     }
 
-    internal List<string> KnownColumnNames()
+    /// <param name="kinds">Only the columns of these scalar kinds; null for every column.</param>
+    internal List<string> KnownColumnNames(StorageKinds? kinds = null)
     {
         var names = new List<string>(_columnList.Count);
         foreach (var c in _columnList)
         {
-            names.Add(c.Name);
+            if (kinds is not { } of || c.Type.IsOneOf(of))
+            {
+                names.Add(c.Name);
+            }
         }
 
-        _features?.AddUnregisteredNames(names, candidateColumnsOnly: true);
+        _features?.AddUnregisteredNames(names, candidateColumnsOnly: true, kinds);
         return names;
     }
 
