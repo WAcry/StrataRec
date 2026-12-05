@@ -188,7 +188,7 @@ internal sealed partial class UnifiedCompilation
                 }
 
                 written = "param." + leaf.Name;
-                why = AddingArms("param_schema", leaf.MapName ?? leaf.Name, leaf.Name);
+                why = AddingArms("param_schema", leaf.MapName is null ? leaf.Name : null, leaf.Name);
                 hint = Declare(reader);
                 break;
             default:
@@ -289,7 +289,7 @@ internal sealed partial class UnifiedCompilation
         return false;
     }
 
-    private string AddingArms(string section, string entry, string? leaf)
+    private string AddingArms(string section, string? entry, string? leaf)
     {
         var arms = DeclaringArms(section, entry, leaf, out var count);
         return count switch
@@ -300,12 +300,13 @@ internal sealed partial class UnifiedCompilation
         };
     }
 
-    private string DeclaringArms(string section, string entry, string? leaf, out int count)
+    private string DeclaringArms(string section, string? entry, string? leaf, out int count)
     {
         var arms = new List<string>();
         foreach (var arm in _arms)
         {
-            if (arm.Valid && ((arm.Additions.TryGetValue(section, out var entries) && entries.ContainsKey(entry)) || (leaf is not null && arm.ExtraParamLeaves.Contains(leaf))))
+            if (arm.Valid && ((entry is not null && arm.Additions.TryGetValue(section, out var entries) && entries.ContainsKey(entry))
+                || (leaf is not null && arm.ExtraParamLeaves.Contains(leaf))))
             {
                 arms.Add($"'{arm.Id}'");
             }
@@ -332,11 +333,13 @@ internal sealed partial class UnifiedCompilation
         return _extraLeaves.Contains(leaf.Name) || IsAddition("param_schema", leaf.MapName ?? leaf.Name);
     }
 
+    // An entry of a map is declared by the arm that gives it a value; declaring the map declares none of them.
     private static bool LeafAddedBy(ParamLeaf leaf, List<ArmPatch> assigned)
     {
         foreach (var arm in assigned)
         {
-            if (arm.ExtraParamLeaves.Contains(leaf.Name) || (arm.Additions.TryGetValue("param_schema", out var entries) && entries.ContainsKey(leaf.MapName ?? leaf.Name)))
+            if (arm.ExtraParamLeaves.Contains(leaf.Name)
+                || (leaf.MapName is null && arm.Additions.TryGetValue("param_schema", out var entries) && entries.ContainsKey(leaf.Name)))
             {
                 return true;
             }

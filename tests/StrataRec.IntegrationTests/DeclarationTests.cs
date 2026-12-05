@@ -435,6 +435,30 @@ public sealed class DeclarationTests
         Assert.Contains("only 'a/t' declares it", error.Message, StringComparison.Ordinal);
     }
 
+    /// <summary>Declaring the map declares none of its entries: the reader's arm has the map, and only the other arm the key.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AMapEntryAnotherArmSupplies_IsNotDeclaredForAReaderWhoseArmOnlyDeclaresTheMap(bool eachArmAlone)
+    {
+        const string map = """ "param_schema": { "probe_w": { "type": "map<string,float64>" } } """;
+        var host = HomeFeedTestHost.Load();
+        var request = With(host.Request,
+        [
+            Treatment("a", $$"""{ {{map}}, "params": { "probe_w": { "k": 2.0 } } }"""),
+            Treatment("b", $$"""{ {{map}}, "nodes": { "pread": { "order": 525, "op": "ExpressionFilter@1", "config": { "predicate": "param.probe_w.k > 0.0" } } } }"""),
+        ], validateArmsIndependently: eachArmAlone);
+        Assert.Contains(PlanCompiler.CompileMerged(request, ["b/t"], host.Environment).Diagnostics, d => d.IsError && d.Code == "EXPR_UNKNOWN_NAME");
+        Assert.True(PlanCompiler.CompileMerged(request, ["a/t", "b/t"], host.Environment).Succeeded);
+
+        var unified = PlanCompiler.Compile(request, host.Environment);
+
+        var error = Assert.Single(unified.Diagnostics, d => d.IsError);
+        Assert.Equal(("NAME_NOT_DECLARED", "experiment:b", "/arms/t/nodes/pread"), (error.Code, error.Artifact, error.Pointer));
+        Assert.Contains("'param.probe_w.k'", error.Message, StringComparison.Ordinal);
+        Assert.Contains("only 'a/t' declares it", error.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void PastTheLimit_ANameOnlyThreeLayersTogetherLeaveUndeclared_IsFoundInItsScope()
     {

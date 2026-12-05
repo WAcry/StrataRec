@@ -1455,8 +1455,8 @@ public sealed class PlanBuilder
 
             if (read is null)
             {
-                // The readers a request of this combination prefetches for (ExecutionPlan.ContextFeaturesOf): a fallback
-                // only where a node falls back to it.
+                // The readers every request of this combination prefetches for (ExecutionPlan.ContextFeaturesOf): a
+                // fallback only where a node falls back to it. What a trigger's conditions add depends on the request.
                 read = new HashSet<int>();
                 foreach (var node in timeline)
                 {
@@ -1634,7 +1634,8 @@ public sealed class PlanBuilder
                         continue;
                     }
 
-                    if (name.Kind == SymbolKind.Column)
+                    // A column nodes write is declared by where its writers run; any other name by the arms assigned.
+                    if (name.Kind == SymbolKind.Column && schema.Columns[name.Id].Kind == ColumnKind.Output)
                     {
                         Add(binders, name.Id, id);
                     }
@@ -1678,17 +1679,6 @@ public sealed class PlanBuilder
 
         var none = new SortedSet<string>(StringComparer.Ordinal);
         var scopes = new List<DataFlowScope>();
-
-        static long Latest(HashSet<int> set)
-        {
-            var latest = long.MinValue;
-            foreach (var order in set)
-            {
-                latest = Math.Max(latest, order);
-            }
-
-            return latest;
-        }
 
         // Every order the node may run at, in any combination: a timeline variant's own, and for a fallback those of the
         // variants falling back to it. Empty (Earliest above Latest) when nothing may run it.
@@ -1744,32 +1734,35 @@ public sealed class PlanBuilder
         // The latest order of a span; one that is empty (nothing known to run it) is not known to end.
         static long Until((long Earliest, long Latest) span) => span.Earliest > span.Latest ? long.MaxValue : span.Latest;
 
-        var appendOrders = new SortedSet<int>();
+        var appendOrders = new SortedDictionary<string, SortedSet<int>>(StringComparer.Ordinal); // row source → every order it may append at
         foreach (var rowSource in rowSources)
         {
-            AppendsAt(rowSource, appendOrders);
+            AppendsAt(rowSource, appendOrders[rowSource] = new SortedSet<int>());
+        }
+
+        bool Any(string id, Func<CompiledNode, bool> does)
+        {
+            foreach (var variant in nodes[id])
+            {
+                if (does(variant))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         var tapAttach = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
-        var tapSpan = new Dictionary<string, (long Earliest, long Latest)>(StringComparer.Ordinal); // the orders the tap may be captured after
         var tapReaders = new Dictionary<int, SortedSet<string>>();
         foreach (var (tapId, variants) in taps)
         {
             var attach = new SortedSet<string>(StringComparer.Ordinal);
-            var earliest = long.MaxValue;
-            var latest = long.MinValue;
             foreach (var tap in variants)
             {
                 if (tap.AttachAfter is { } after)
                 {
                     attach.Add(after);
-                    var runs = RunsAt(after);
-                    earliest = Math.Min(earliest, runs.Earliest);
-                    latest = Math.Max(latest, Until(runs));
-                }
-                else
-                {
-                    latest = long.MaxValue; // at the output
                 }
 
                 foreach (var logical in tap.ReadOutputs)
@@ -1782,7 +1775,39 @@ public sealed class PlanBuilder
             }
 
             tapAttach[tapId] = attach;
-            tapSpan[tapId] = (earliest, latest);
+        }
+
+        // The orders the variants of a tap that log something may be captured after; none logging it is an empty span.
+        (long Earliest, long Latest) CapturedAt(string tapId, Func<CompiledTap, bool> logs)
+        {
+            var earliest = long.MaxValue;
+            var latest = long.MinValue;
+            foreach (var tap in taps[tapId])
+            {
+                if (!logs(tap))
+                {
+                    continue;
+                }
+
+                if (tap.AttachAfter is not { } after)
+                {
+                    latest = long.MaxValue; // at the output: after every order
+                }
+                else if (!orders.TryGetValue(after, out var at))
+                {
+                    return (long.MinValue, long.MaxValue); // after what is no node of the timeline: nothing is known to run before it
+                }
+                else
+                {
+                    foreach (var order in at.Orders)
+                    {
+                        earliest = Math.Min(earliest, order);
+                        latest = Math.Max(latest, order);
+                    }
+                }
+            }
+
+            return (earliest, latest);
         }
 
         void Scope(
@@ -1901,6 +1926,47 @@ public sealed class PlanBuilder
         static bool MayAppend(IVariantChoice choice, CompiledNode variant) =>
             IsRowSource(variant) || (variant.OnFailure == FailurePolicy.Fallback
                 && !(variant.FallbackNodeId is { } id && choice.TryNode(id, out var fallback) && (fallback is null || !IsRowSource(fallback))));
+
+        // Whether a position at an order from `from` to `until` may append rows, for the variants chosen so far: a row
+        // source of the timeline at its own order, one that is a fallback where a node falling back to it runs.
+        bool MayAppendBetween(IVariantChoice choice, long from, long until)
+        {
+            bool FallsBackAt(CompiledNode caller, string id) =>
+                caller is { Order: { } order, OnFailure: FailurePolicy.Fallback } && caller.FallbackNodeId == id && order >= from && order <= until;
+
+            foreach (var (id, at) in appendOrders)
+            {
+                if (!choice.TryNode(id, out var chosen))
+                {
+                    foreach (var order in at)
+                    {
+                        if (order >= from && order <= until)
+                        {
+                            return true;
+                        }
+                    }
+                }
+                else if (chosen is { Order: { } order } && IsRowSource(chosen))
+                {
+                    if (order >= from && order <= until)
+                    {
+                        return true;
+                    }
+                }
+                else if (chosen is not null && IsRowSource(chosen))
+                {
+                    foreach (var referrer in referrers.GetValueOrDefault(id) ?? none)
+                    {
+                        if (choice.TryNode(referrer, out var caller) ? caller is not null && FallsBackAt(caller, id) : Any(referrer, v => FallsBackAt(v, id)))
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            return false;
+        }
 
         // The position of the chosen variant may write every live row: its node, or a fallback not known to only append.
         static bool MayRewrite(IVariantChoice choice, CompiledNode variant) =>
@@ -2069,19 +2135,6 @@ public sealed class PlanBuilder
         void RowSourceScopes(int logical, LogicalColumn column, SortedSet<string> produced, string rowSource)
         {
             bool Writer(CompiledNode node) => Writes(node, logical);
-            bool Any(string id, Func<CompiledNode, bool> does)
-            {
-                foreach (var variant in nodes[id])
-                {
-                    if (does(variant))
-                    {
-                        return true;
-                    }
-                }
-
-                return false;
-            }
-
             if (!Any(rowSource, v => IsRowSource(v) && !Writer(v)))
             {
                 return;
@@ -2132,7 +2185,8 @@ public sealed class PlanBuilder
 
             foreach (var tapId in tapReaders.GetValueOrDefault(logical) ?? none)
             {
-                Relying($"tap '{tapId}'", tapSpan[tapId].Earliest, tapSpan[tapId].Latest, tapAttach[tapId], tapId);
+                var captured = CapturedAt(tapId, t => t.ReadOutputs.IndexOf(logical) >= 0);
+                Relying($"tap '{tapId}'", captured.Earliest, captured.Latest, tapAttach[tapId], tapId);
             }
 
             if (outputRelies.Contains(logical))
@@ -2220,7 +2274,7 @@ public sealed class PlanBuilder
 
         foreach (var (id, _) in fallbacksOf)
         {
-            Scope($"node '{id}' and its fallback", nodes[id][0].Pointer + "/on_failure", new SortedSet<string>(StringComparer.Ordinal) { id });
+            Scope($"node '{id}' and its fallback", nodes[id][0].Pointer, new SortedSet<string>(StringComparer.Ordinal) { id });
         }
 
         foreach (var id in bindsOther)
@@ -2254,7 +2308,6 @@ public sealed class PlanBuilder
         foreach (var (tapId, variants) in taps)
         {
             var attach = tapAttach[tapId];
-            var capturedFrom = tapSpan[tapId].Earliest;
             var pinned = new SortedSet<string>(StringComparer.Ordinal);
             var reads = new SortedSet<int>();
             var bound = new SortedSet<int>(); // columns whose declaration differs between combinations
@@ -2329,6 +2382,7 @@ public sealed class PlanBuilder
             {
                 // Produced where the tap is captured: by a node at or before the one it attaches after.
                 var produced = producers.GetValueOrDefault(logical);
+                var capturedFrom = CapturedAt(tapId, t => t.ReadOutputs.IndexOf(logical) >= 0).Earliest;
                 Scope($"tap '{tapId}' reading '{schema.Columns[logical].Name}'", pointer, With(attach, produced ?? none), tapId,
                     mayBreak: choice => TapMay(choice, tapId, t => t.ReadOutputs.IndexOf(logical) >= 0)
                         && NoneRulesOut(choice, produced, (c, v) => v.Order is { } order && Writes(v, logical)
@@ -2338,6 +2392,7 @@ public sealed class PlanBuilder
             foreach (var contextId in requestReads)
             {
                 var produced = requestProducers.GetValueOrDefault(contextId);
+                var capturedFrom = CapturedAt(tapId, t => t.RequestReads.IndexOf(contextId) >= 0).Earliest;
                 Scope($"tap '{tapId}' reading request column '{schema.ContextFields[contextId].Name}'", pointer, With(attach, produced ?? none), tapId,
                     mayBreak: choice => TapMay(choice, tapId, t => t.RequestReads.IndexOf(contextId) >= 0)
                         && NoneRulesOut(choice, produced, (c, v) => v.Order is { } order && WritesRequest(v, contextId)
@@ -2346,17 +2401,9 @@ public sealed class PlanBuilder
 
             foreach (var feature in features)
             {
-                // The latest order a variant logging the feature may be captured after (of every variant, one
-                // at the output logging other things too); a row source that never appends before it adds no row it logs.
-                var until = long.MinValue;
-                foreach (var tap in variants)
-                {
-                    if (tap.ReadFeatures.Contains(feature))
-                    {
-                        until = Math.Max(until, tap.AttachAfter is { } after && orders.TryGetValue(after, out var at) ? Latest(at.Orders) : long.MaxValue);
-                    }
-                }
-
+                // Where a variant logging the feature may be captured: a row source that never appends before the latest
+                // of them adds no row it logs.
+                var (capturedFrom, until) = CapturedAt(tapId, t => t.ReadFeatures.IndexOf(feature) >= 0);
                 var name = _features[feature].Definition.Name;
                 var readBy = featureReaders.GetValueOrDefault(feature);
                 var deciding = With(attach, readBy ?? none);
@@ -2379,7 +2426,7 @@ public sealed class PlanBuilder
                             return tap.Scope != TapScope.Survived || !MayAppend(c, v);
                         }
 
-                        return order < capturedFrom && !MaySkip(v) && appendOrders.GetViewBetween(order, (int)Math.Min(until, int.MaxValue)).Count == 0;
+                        return order < capturedFrom && !MaySkip(v) && !MayAppendBetween(c, order, until);
                     });
                 Scope($"tap '{tapId}' reading feature '{name}'", pointer, deciding, tapId, mayBreak: mayBreak);
 

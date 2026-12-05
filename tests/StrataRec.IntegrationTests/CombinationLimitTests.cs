@@ -96,32 +96,33 @@ public sealed class CombinationLimitTests
         var unified = PlanCompiler.Compile(request, environment);
 
         var error = Assert.Single(unified.Diagnostics, d => d.IsError);
-        Assert.Equal(("COMBINATION_CHECK_LIMIT", "/nodes/node/on_failure"), (error.Code, error.Pointer));
+        Assert.Equal(("COMBINATION_CHECK_LIMIT", "pipeline:home_feed", "/nodes/node"), (error.Code, error.Artifact, error.Pointer));
         Assert.Contains("8 combinations", error.Message);
         Assert.Contains("layer_k (changes node 'node'); layer_l (changes node 'spare'); layer_r (changes node 'spare')", error.Message);
         Assert.Contains("layer", error.Hint);
     }
 
     /// <summary>
-    /// Joint reads its input only with both options on, and one arm makes that input a parameter an arm of another
-    /// layer declares: a request may get the three without the one that declares it.
+    /// Joint reads its input only with both options on, and one arm makes that input a name an arm of another layer
+    /// declares: a request may get the three without the one that declares it.
     /// </summary>
-    [Fact]
-    public void PastTheLimit_AParameterAnotherLayersArmDeclares_BoundOnlyWhereThreeArmsMeet_IsRejected()
+    [Theory]
+    [InlineData("a parameter", "param.extra", """{ "param_schema": { "extra": { "type": "float64" } }, "params": { "extra": 1.0 } }""")]
+    [InlineData("a feature, in a fallback nothing falls back to", "col.item.extra ?? 0.0", """{ "derived_features": { "item.extra": { "type": "float64", "expr": "1.0" } } }""")]
+    public void PastTheLimit_ANameAnotherLayersArmDeclares_BoundOnlyWhereThreeArmsMeet_IsRejected(string name, string input, string declaration)
     {
         var host = Bare();
         var pipeline = host.Request.Pipeline;
         pipeline.Columns["x"] = new ColumnSpec { Type = "float64?" };
-        pipeline.Nodes["joint"] = new NodeSpec
-        {
-            Order = 850, Op = "Joint@1", Config = new JsonObject { ["left"] = false, ["right"] = false, ["output"] = "x", ["input"] = "1.0" },
-        };
+        var joint = new JsonObject { ["op"] = "Joint@1", ["config"] = new JsonObject { ["left"] = false, ["right"] = false, ["output"] = "x", ["input"] = "1.0" } };
+        joint[name.Contains("fallback", StringComparison.Ordinal) ? "role" : "order"] = name.Contains("fallback", StringComparison.Ordinal) ? "fallback" : 850;
+        pipeline.Nodes["joint"] = ArtifactSerializer.Deserialize<NodeSpec>(joint.ToJsonString());
         var placements = new List<ExperimentPlacement>
         {
             Treatment("a", """{ "nodes": { "joint": { "config": { "left": true } } } }"""),
             Treatment("b", """{ "nodes": { "joint": { "config": { "right": true } } } }"""),
-            Treatment("c", """{ "nodes": { "joint": { "config": { "input": "param.extra" } } } }"""),
-            Treatment("d", """{ "param_schema": { "extra": { "type": "float64" } }, "params": { "extra": 1.0 } }"""),
+            Treatment("c", new JsonObject { ["nodes"] = new JsonObject { ["joint"] = new JsonObject { ["config"] = new JsonObject { ["input"] = input } } } }.ToJsonString()),
+            Treatment("d", declaration),
         };
         placements.AddRange(Filters(10));
 
@@ -226,7 +227,7 @@ public sealed class CombinationLimitTests
         Assert.False(compilation.Report.CombinationCheckExhaustive);
 
         // The baseline, each arm, and each pair of arms of two layers; no scope adds a combination of three.
-        Assert.Equal(1 + 100 + (45 * 100), compilation.Report.CombinationsChecked);
+        Assert.Equal(BaselineArmsAndPairs, compilation.Report.CombinationsChecked);
     }
 
     /// <summary>
@@ -282,16 +283,8 @@ public sealed class CombinationLimitTests
         }
 
         pipeline.Nodes["reader"] = new NodeSpec { Order = 900, Op = "ExpressionFilter@1", Config = new JsonObject { ["predicate"] = "col.x >= 0.0" } };
-        for (var layer = 0; layer < 10; layer++)
-        {
-            for (var e = 0; e < 10; e++)
-            {
-                placements.Add(new ExperimentPlacement(Experiment($"e{layer}_{e}", new JsonObject
-                {
-                    ["t"] = JsonNode.Parse($$"""{ "nodes": { "n{{layer}}_{{e}}": { "order": {{860 + layer}}, "op": "ExpressionScorer@1", "on_failure": "skip", "config": { "output_col": "x", "expr": "col.x + 1.0" } } } }"""),
-                }), "layer" + layer));
-            }
-        }
+        placements.AddRange(TenLayersOfTen((layer, _) =>
+            $$"""{ "order": {{860 + layer}}, "op": "ExpressionScorer@1", "on_failure": "skip", "config": { "output_col": "x", "expr": "col.x + 1.0" } }"""));
 
         var compilation = PlanCompiler.Compile(With(host.Request, placements), host.Environment);
 
@@ -323,12 +316,8 @@ public sealed class CombinationLimitTests
         string relying, int weakened, bool rejected)
     {
         // Only these nodes: the sample's own columns would need a value in the appended rows too.
-        var host = HomeFeedTestHost.Load();
+        var host = Bare();
         var pipeline = host.Request.Pipeline;
-        pipeline.Nodes.Clear();
-        pipeline.LogTaps.Clear();
-        pipeline.Output.Columns.Clear();
-        pipeline.Output.Values.Clear();
         pipeline.Columns["x"] = new ColumnSpec { Type = "float64", Flow = true, Default = 0.0 };
         pipeline.Nodes["first"] = new NodeSpec { Order = 850, Op = "ExpressionScorer@1", Config = new JsonObject { ["output_col"] = "x", ["expr"] = "1.0" } };
         pipeline.Nodes["late"] = new NodeSpec { Order = 855, Op = "Rows@1", Config = new JsonObject { ["ids"] = new JsonArray(9001, 9002) } };
@@ -356,16 +345,8 @@ public sealed class CombinationLimitTests
                 break;
         }
 
-        for (var layer = 0; layer < 10; layer++)
-        {
-            for (var e = 0; e < 10; e++)
-            {
-                placements.Add(new ExperimentPlacement(Experiment($"e{layer}_{e}", new JsonObject
-                {
-                    ["t"] = JsonNode.Parse($$"""{ "nodes": { "n{{layer}}_{{e}}": { "order": {{870 + layer}}, "op": "ExpressionScorer@1", "on_failure": "skip", "config": { "output_col": "x", "expr": "3.0" } } } }"""),
-                }), "layer" + layer));
-            }
-        }
+        placements.AddRange(TenLayersOfTen((layer, _) =>
+            $$"""{ "order": {{870 + layer}}, "op": "ExpressionScorer@1", "on_failure": "skip", "config": { "output_col": "x", "expr": "3.0" } }"""));
 
         var environment = new PlanEnvironment
         {
@@ -421,9 +402,9 @@ public sealed class CombinationLimitTests
     }
 
     /// <summary>
-    /// A rule the search cannot rule out though no combination breaks it: the tap logs x after 'late', where x is
-    /// written, and an arm moves it to 'early', before the writer, without x. The writer is not before every place the
-    /// tap may be, so each of the nine combinations of the other two layers is checked: a limit of nine allows that.
+    /// A rule the search cannot rule out though no combination breaks it: the tap logs x after 'late', and an arm
+    /// moves both 'late' and the writer of x earlier. Without that arm the writer is not before every place the tap may
+    /// be, so each of the nine combinations of the other two layers is checked: a limit of nine allows that.
     /// </summary>
     [Theory]
     [InlineData(9, true)]
@@ -433,14 +414,13 @@ public sealed class CombinationLimitTests
         var host = HomeFeedTestHost.Load();
         var pipeline = host.Request.Pipeline;
         pipeline.Columns["x"] = new ColumnSpec { Type = "float64?" };
-        pipeline.Nodes["early"] = new NodeSpec { Order = 850, Op = "ExpressionFilter@1", Config = new JsonObject { ["predicate"] = "true" } };
         pipeline.Nodes["writer"] = new NodeSpec { Order = 860, Op = "ExpressionScorer@1", Config = new JsonObject { ["output_col"] = "x", ["expr"] = "1.0" } };
         pipeline.Nodes["late"] = new NodeSpec { Order = 870, Op = "ExpressionFilter@1", Config = new JsonObject { ["predicate"] = "true" } };
         pipeline.LogTaps["tap"] = ArtifactSerializer.Deserialize<LogTapSpec>(
             """{ "group": "all", "attach": { "after": "late" }, "columns": { "x": "col.x", "final": "col.score.final" } }""");
         var placements = new List<ExperimentPlacement>
         {
-            Treatment("a", """{ "log_taps": { "tap": { "attach": { "after": "early" }, "columns": { "x": null } } } }"""),
+            Treatment("a", """{ "nodes": { "late": { "order": 855 }, "writer": { "order": 852 } } }"""),
             new(Experiment("b", new JsonObject
             {
                 ["t0"] = JsonNode.Parse("""{ "nodes": { "writer": { "config": { "expr": "2.0" } } } }"""),
@@ -564,7 +544,7 @@ public sealed class CombinationLimitTests
         var compilation = PlanCompiler.Compile(With(host.Request, TenLayersOfTen((layer, _) => RankedJson(200 + layer))), host.Environment);
 
         Assert.True(compilation.Succeeded, string.Join("\n", compilation.Diagnostics.Where(d => d.IsError).Take(5)));
-        Assert.Equal(1 + 100 + (45 * 100), compilation.Report.CombinationsChecked);
+        Assert.Equal(BaselineArmsAndPairs, compilation.Report.CombinationsChecked);
     }
 
     [Theory]
@@ -573,6 +553,7 @@ public sealed class CombinationLimitTests
     [InlineData("scorers of a column the output reads at the fallback's version")]
     [InlineData("row sources that rank their own rows, after a scorer ranked the rows before them")]
     [InlineData("filters, and an arm that makes the fallback read a parameter it declares")]
+    [InlineData("filters, and an arm that makes the fallback read a feature it declares")]
     public void AtTheDesignScale_NodesOfManyLayers_FallingBackToOneFallback_AreAccepted(string nodes)
     {
         var host = Bare();
@@ -601,18 +582,20 @@ public sealed class CombinationLimitTests
             pipeline.Nodes["seed"] = ArtifactSerializer.Deserialize<NodeSpec>("""{ "order": 5, "op": "ListSource@1", "config": { "ids": "[1]", "max_items": 1 } }""");
             pipeline.Nodes["first"] = new NodeSpec { Order = 50, Op = "ExpressionScorer@1", Config = new JsonObject { ["output_col"] = "pos", ["expr"] = "1" } };
         }
-        else if (nodes.EndsWith("a parameter it declares", StringComparison.Ordinal))
+        else if (nodes.EndsWith("it declares", StringComparison.Ordinal))
         {
             placements[0] = new ExperimentPlacement(Experiment("e0_0", new JsonObject
             {
-                ["t"] = JsonNode.Parse("""{ "param_schema": { "extra": { "type": "int64" } }, "params": { "extra": 1 }, "nodes": { "safe": { "config": { "predicate": "param.extra > 0" } } } }"""),
+                ["t"] = JsonNode.Parse(nodes.Contains("parameter", StringComparison.Ordinal)
+                    ? """{ "param_schema": { "extra": { "type": "int64" } }, "params": { "extra": 1 }, "nodes": { "safe": { "config": { "predicate": "param.extra > 0" } } } }"""
+                    : """{ "derived_features": { "item.extra": { "type": "float64", "expr": "1.0" } }, "nodes": { "safe": { "config": { "predicate": "col.item.extra > 0.0" } } } }"""),
             }), "layer0");
         }
 
         var compilation = PlanCompiler.Compile(With(host.Request, placements), host.Environment);
 
         Assert.True(compilation.Succeeded, string.Join("\n", compilation.Diagnostics.Where(d => d.IsError).Take(5)));
-        Assert.Equal(1 + 100 + (45 * 100), compilation.Report.CombinationsChecked);
+        Assert.Equal(BaselineArmsAndPairs, compilation.Report.CombinationsChecked);
     }
 
     /// <summary>
@@ -650,7 +633,68 @@ public sealed class CombinationLimitTests
         var compilation = PlanCompiler.Compile(With(host.Request, placements), host.Environment);
 
         Assert.True(compilation.Succeeded, string.Join("\n", compilation.Diagnostics.Where(d => d.IsError).Take(5)));
-        Assert.Equal(1 + 100 + (45 * 100), compilation.Report.CombinationsChecked);
+        Assert.Equal(BaselineArmsAndPairs, compilation.Report.CombinationsChecked);
+    }
+
+    /// <summary>One arm moves the tap and drops x from it. Only where it logs x counts: after 400, behind the writer and before the rows.</summary>
+    [Theory]
+    [InlineData("before the writer of a column it no longer logs")]
+    [InlineData("to the output, after rows are appended, no longer logging the column")]
+    public void AtTheDesignScale_ATapAnArmMoves_IsJudgedWhereItLogsTheColumn_WhileArmsOfManyLayersWriteIt(string moved)
+    {
+        var late = moved.StartsWith("to the output", StringComparison.Ordinal);
+        var host = Bare();
+        var pipeline = host.Request.Pipeline;
+        pipeline.Columns["x"] = late ? new ColumnSpec { Type = "float64", Flow = true, Default = 0.0 } : new ColumnSpec { Type = "float64?", Flow = true };
+        pipeline.Nodes["base"] = new NodeSpec { Order = 100, Op = "ExpressionScorer@1", Config = new JsonObject { ["output_col"] = "x", ["expr"] = "1.0" } };
+        pipeline.Nodes["early"] = new NodeSpec { Order = 50, Op = "ExpressionFilter@1", Config = new JsonObject { ["predicate"] = "true" } };
+        pipeline.Nodes["mark"] = new NodeSpec { Order = 400, Op = "ExpressionFilter@1", Config = new JsonObject { ["predicate"] = "true" } };
+        if (late)
+        {
+            pipeline.Nodes["tail"] = ArtifactSerializer.Deserialize<NodeSpec>("""{ "order": 500, "op": "ListSource@1", "config": { "ids": "[9001]", "max_items": 1 } }""");
+        }
+
+        pipeline.LogTaps["audit"] = ArtifactSerializer.Deserialize<LogTapSpec>(
+            """{ "group": "all", "attach": { "after": "mark" }, "columns": { "x": "col.x", "id": "col.entity_id" } }""");
+        var placements = TenLayersOfTen((layer, e) =>
+            $$"""{ "order": {{200 + (layer * 10) + e}}, "op": "ExpressionScorer@1", "config": { "output_col": "x", "expr": "(col.x ?? 0.0) + 1.0" } }""");
+        placements[0] = new ExperimentPlacement(Experiment("e0_0", new JsonObject
+        {
+            ["t"] = JsonNode.Parse(late
+                ? """{ "log_taps": { "audit": { "attach": { "after": null, "output": true }, "columns": { "x": null } } } }"""
+                : """{ "log_taps": { "audit": { "attach": { "after": "early" }, "columns": { "x": null } } } }"""),
+        }), "layer0");
+
+        var compilation = PlanCompiler.Compile(With(host.Request, placements), host.Environment);
+
+        Assert.True(compilation.Succeeded, string.Join("\n", compilation.Diagnostics.Where(d => d.IsError).Take(5)));
+        Assert.Equal(BaselineArmsAndPairs, compilation.Report.CombinationsChecked);
+    }
+
+    /// <summary>
+    /// A tap at the output logs a feature a node of the baseline read. One arm appends rows after that node and reads the
+    /// feature for them again; without the arm no row is appended there, with it its own reader covers them.
+    /// </summary>
+    [Fact]
+    public void AtTheDesignScale_RowsAnArmAppendsAfterAFeaturesReader_AndReadsItForAgain_AreAccepted_WhileArmsOfManyLayersReadTheFeature()
+    {
+        static string Reads(int order) =>
+            $$"""{ "order": {{order}}, "op": "ExpressionFilter@1", "config": { "predicate": "(col.item.category ?? '') != 'blocked'" } }""";
+        var host = Bare();
+        var pipeline = host.Request.Pipeline;
+        pipeline.Nodes["seed"] = ArtifactSerializer.Deserialize<NodeSpec>("""{ "order": 10, "op": "ListSource@1", "config": { "ids": "[1]", "max_items": 1 } }""");
+        pipeline.Nodes["base"] = ArtifactSerializer.Deserialize<NodeSpec>(Reads(100));
+        pipeline.LogTaps["audit"] = ArtifactSerializer.Deserialize<LogTapSpec>("""{ "group": "all", "attach": { "output": true }, "columns": { "c": "col.item.category" } }""");
+        var placements = TenLayersOfTen((layer, e) => Reads(200 + (layer * 10) + e));
+        placements[0] = new ExperimentPlacement(Experiment("e0_0", new JsonObject
+        {
+            ["t"] = JsonNode.Parse($$"""{ "nodes": { "extra": { "order": 350, "op": "ListSource@1", "config": { "ids": "[2]", "max_items": 1 } }, "refill": {{Reads(360)}} } }"""),
+        }), "layer0");
+
+        var compilation = PlanCompiler.Compile(With(host.Request, placements), host.Environment);
+
+        Assert.True(compilation.Succeeded, string.Join("\n", compilation.Diagnostics.Where(d => d.IsError).Take(5)));
+        Assert.Equal(BaselineArmsAndPairs, compilation.Report.CombinationsChecked);
     }
 
     /// <summary>
@@ -697,6 +741,38 @@ public sealed class CombinationLimitTests
         Assert.Equal(("TAP_PINNED_NOT_PRODUCED", "experiment:pin", "/arms/t/log_taps/audit"), (found.Code, found.Artifact, found.Pointer));
     }
 
+    /// <summary>
+    /// Joint reads its input, the version of x that 'gate' wrote, only with both options on; a third arm makes 'gate'
+    /// write another column.
+    /// </summary>
+    [Fact]
+    public void PastTheLimit_APinnedVersion_OfANodeThatNoLongerWritesTheColumn_OnlyWhereThreeArmsMeet_IsRejected()
+    {
+        var host = Bare();
+        var pipeline = host.Request.Pipeline;
+        pipeline.Columns["x"] = new ColumnSpec { Type = "float64?", Flow = true };
+        pipeline.Columns["y"] = new ColumnSpec { Type = "float64?" };
+        pipeline.Columns["z"] = new ColumnSpec { Type = "float64?" };
+        pipeline.Nodes["gate"] = new NodeSpec { Order = 100, Op = "ExpressionScorer@1", Config = new JsonObject { ["output_col"] = "x", ["expr"] = "1.0" } };
+        pipeline.Nodes["joint"] = new NodeSpec
+        {
+            Order = 850, Op = "Joint@1", Config = new JsonObject { ["left"] = false, ["right"] = false, ["output"] = "z", ["input"] = "col.x@gate ?? 0.0" },
+        };
+        var placements = new List<ExperimentPlacement>
+        {
+            Treatment("a", """{ "nodes": { "joint": { "config": { "left": true } } } }"""),
+            Treatment("b", """{ "nodes": { "joint": { "config": { "right": true } } } }"""),
+            Treatment("c", """{ "nodes": { "gate": { "config": { "output_col": "y" } } } }"""),
+        };
+        placements.AddRange(Filters(10));
+
+        var compilation = PlanCompiler.Compile(With(host.Request, placements), JointEnvironment(host));
+
+        Assert.False(compilation.Report.CombinationCheckExhaustive);
+        var found = Assert.Single(compilation.Diagnostics, d => d.IsError);
+        Assert.Equal(("VERSION_REF_UNKNOWN", "pipeline:home_feed with a/t + b/t + c/t", "/nodes/joint/config"), (found.Code, found.Artifact, found.Pointer));
+    }
+
     /// <summary>Rows appended after everything that relies on x: the arms rewriting x before it decide nothing about them.</summary>
     [Theory]
     [InlineData("a reader")]
@@ -722,7 +798,7 @@ public sealed class CombinationLimitTests
             $$"""{ "order": {{200 + layer}}, "op": "ExpressionScorer@1", "config": { "output_col": "x", "expr": "col.x + 1.0" } }""")), host.Environment);
 
         Assert.True(compilation.Succeeded, string.Join("\n", compilation.Diagnostics.Where(d => d.IsError).Take(5)));
-        Assert.Equal(1 + 100 + (45 * 100), compilation.Report.CombinationsChecked);
+        Assert.Equal(BaselineArmsAndPairs, compilation.Report.CombinationsChecked);
     }
 
     /// <summary>
@@ -846,6 +922,12 @@ public sealed class CombinationLimitTests
                 break;
         }
     }
+
+    /// <summary>
+    /// What ten layers of ten arms are checked in when no rule needs more: the baseline, each arm, and each pair of arms
+    /// of two layers.
+    /// </summary>
+    private const int BaselineArmsAndPairs = 1 + 100 + (45 * 100);
 
     /// <summary>Ten layers of ten experiments, each adding one node.</summary>
     private static List<ExperimentPlacement> TenLayersOfTen(Func<int, int, string> node)
