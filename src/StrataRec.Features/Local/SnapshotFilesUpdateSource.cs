@@ -179,10 +179,17 @@ public sealed class SnapshotFilesUpdateSource : IFeatureUpdateSource
                         "the manifest names a file that is missing; publish the data files before the manifest", ex);
                 }
 
-                await using (stream.ConfigureAwait(false))
+                try
                 {
                     await reader.LoadAsync(stream, file, cancellationToken).ConfigureAwait(false);
                 }
+                catch
+                {
+                    await Close(stream, file, cancellationToken, quietly: true).ConfigureAwait(false);
+                    throw;
+                }
+
+                await Close(stream, file, cancellationToken, quietly: false).ConfigureAwait(false);
             }
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -196,6 +203,23 @@ public sealed class SnapshotFilesUpdateSource : IFeatureUpdateSource
         finally
         {
             reader.Dispose();
+        }
+    }
+
+    /// <param name="quietly">Reading already failed: that error is the one reported.</param>
+    private static async ValueTask Close(Stream stream, string file, CancellationToken cancellationToken, bool quietly)
+    {
+        try
+        {
+            await stream.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex) when (quietly || ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            if (!quietly)
+            {
+                throw new FeatureUpdateException(file, string.Empty, $"Cannot close the data file: {ex.Message}",
+                    "the storage failed after the file was read; the table keeps its version", ex);
+            }
         }
     }
 }

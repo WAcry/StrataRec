@@ -201,6 +201,24 @@ public class SnapshotFilesUpdateSourceTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AFileThatFailsToClose_IsReportedAtItsLocation_AndAnErrorOfItsLinesIsKept(bool linesAreValid)
+    {
+        var lines = Lines(1, 2, version: 1) + (linesAreValid ? string.Empty : "\n{\"key\": 3}");
+        var storage = new BreakingStorage(lines, new IOException("connection reset"), "close");
+        var table = Table();
+
+        var error = await Assert.ThrowsAsync<FeatureUpdateException>(
+            () => new SnapshotFilesUpdateSource("custom@1", storage).LoadAsync(table.Writer, TestContext.Current.CancellationToken));
+
+        Assert.Equal(linesAreValid ? "store://part-0.jsonl" : "store://part-0.jsonl:3", error.Location);
+        Assert.Equal(linesAreValid, error.InnerException is IOException);
+        Assert.False(table.Writer.IsReloading);
+        Assert.Equal(0, table.Pin().RecordCount);
+    }
+
+    [Theory]
     [InlineData("manifest", "store://snapshot.json")]
     [InlineData("open", "store://part-0.jsonl")]
     public async Task AStorageThatGivesUpOpening_NotTheCaller_IsReportedAtWhatItOpened(string failAt, string location)
@@ -493,12 +511,14 @@ public class SnapshotFilesUpdateSourceTests
         public string Locate(string file) => "store://" + file;
 
         public Task<Stream> OpenAsync(string location, CancellationToken cancellationToken) =>
-            failAt == "open" ? Task.FromException<Stream>(failure) : Task.FromResult<Stream>(new Breaking(System.Text.Encoding.UTF8.GetBytes(content), failure));
+            failAt == "open" ? Task.FromException<Stream>(failure) : Task.FromResult<Stream>(new Breaking(System.Text.Encoding.UTF8.GetBytes(content), failure, failAt == "close"));
 
-        private sealed class Breaking(byte[] content, Exception failure) : MemoryStream(content)
+        private sealed class Breaking(byte[] content, Exception failure, bool atClose) : MemoryStream(content)
         {
             public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
-                Position < Length ? base.ReadAsync(buffer, cancellationToken) : ValueTask.FromException<int>(failure);
+                Position < Length || atClose ? base.ReadAsync(buffer, cancellationToken) : ValueTask.FromException<int>(failure);
+
+            public override ValueTask DisposeAsync() => atClose ? ValueTask.FromException(failure) : base.DisposeAsync();
         }
     }
 
