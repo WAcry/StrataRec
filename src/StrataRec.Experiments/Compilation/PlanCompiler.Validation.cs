@@ -49,7 +49,7 @@ internal sealed partial class UnifiedCompilation
             }
         }
 
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var seen = new Dictionary<string, bool>(StringComparer.Ordinal);
         var allLayers = new List<int>(choices.Keys);
         var all = Combinations(choices, allLayers);
         if (all <= _request.MaxCombinationsChecked)
@@ -59,8 +59,16 @@ internal sealed partial class UnifiedCompilation
         }
 
         report.Exhaustive = false;
-        var baseline = NewCombination();
-        Check(baseline, timeline, fallbacks, output, seen, report);
+        var refused = new List<int[]>();
+        void Note(int[] combination)
+        {
+            if (Check(combination, timeline, fallbacks, output, seen, report))
+            {
+                refused.Add(Running(combination));
+            }
+        }
+
+        Note(NewCombination());
         foreach (var a in _arms)
         {
             if (!a.Valid || !choices.ContainsKey(a.LayerIndex))
@@ -70,16 +78,77 @@ internal sealed partial class UnifiedCompilation
 
             var single = NewCombination();
             single[a.LayerIndex] = a.Index;
-            Check(single, timeline, fallbacks, output, seen, report);
+            Note(single);
             foreach (var b in _arms)
             {
                 if (b.Index > a.Index && b.Valid && b.LayerIndex != a.LayerIndex && choices.ContainsKey(b.LayerIndex))
                 {
                     var pair = (int[])single.Clone();
                     pair[b.LayerIndex] = b.Index;
-                    Check(pair, timeline, fallbacks, output, seen, report);
+                    Note(pair);
                 }
             }
+        }
+
+        // A combination of a scope with an error is reported as the fewest of its arms that still have one, once: with
+        // a hundred arms on a column, the three that break it would otherwise be reported with each of the others. One
+        // that holds a combination already refused is not checked: its error is that one's, or follows from it.
+        bool Refused(int[] combination)
+        {
+            combination = Running(combination);
+            if (Holds(combination))
+            {
+                return true;
+            }
+
+            if (!Check(combination, timeline, fallbacks, output, seen, report, quiet: true))
+            {
+                return false;
+            }
+
+            var least = (int[])combination.Clone();
+            for (var layer = 0; layer < least.Length; layer++)
+            {
+                if (least[layer] < 0)
+                {
+                    continue;
+                }
+
+                var arm = least[layer];
+                least[layer] = -1;
+                if (Holds(least))
+                {
+                    return true;
+                }
+
+                if (!Check(least, timeline, fallbacks, output, seen, report, quiet: true))
+                {
+                    least[layer] = arm;
+                }
+            }
+
+            Check(least, timeline, fallbacks, output, seen, report);
+            refused.Add(least);
+            return true;
+        }
+
+        bool Holds(int[] combination)
+        {
+            foreach (var known in refused)
+            {
+                var holds = true;
+                for (var layer = 0; layer < known.Length && holds; layer++)
+                {
+                    holds = known[layer] < 0 || known[layer] == combination[layer];
+                }
+
+                if (holds)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         // A rule depends only on the variants of its scope, so this checks it as completely as the whole space would;
@@ -97,62 +166,289 @@ internal sealed partial class UnifiedCompilation
         }
 
         var enumerated = new HashSet<string>(StringComparer.Ordinal);
-        var counted = new Dictionary<string, long>(StringComparer.Ordinal) { [string.Join(",", allLayers)] = all };
+        var counted = new Dictionary<string, long>(StringComparer.Ordinal);
         var reported = new HashSet<string>(StringComparer.Ordinal);
         foreach (var scope in _builder.DataFlowScopes(nodes, taps, output, Conditional))
         {
-            var layers = new SortedSet<int>();
+            // Only the arms that change a node or tap of the scope: with any other, each of them is as without it.
+            var changing = new SortedDictionary<int, List<int>>();
             foreach (var id in scope.Nodes)
             {
                 if (_variants.TryGetValue(id, out var v))
                 {
-                    layers.UnionWith(v.Layers);
+                    Changing(changing, v);
                 }
             }
 
             foreach (var id in scope.Taps)
             {
-                layers.UnionWith(_taps[id].Layers);
+                Changing(changing, _taps[id]);
             }
 
-            if (layers.Count < 3)
+            if (changing.Count < 3)
             {
                 continue;
             }
 
-            var list = new List<int>(layers);
-            var key = string.Join(",", list);
-            if (!counted.TryGetValue(key, out var product))
+            var list = new List<int>(changing.Keys);
+            long product;
+            if (scope.MayBreak is not null)
             {
-                product = Combinations(choices, list);
-                counted[key] = product;
-            }
-
-            if (product > _request.MaxCombinationsChecked)
-            {
-                if (reported.Add(scope.Pointer))
+                if (Search(scope, changing, Refused))
                 {
-                    var names = new List<string>(list.Count);
-                    foreach (var layer in list)
+                    continue;
+                }
+
+                product = long.MaxValue;
+            }
+            else
+            {
+                var key = Key(changing);
+                if (!counted.TryGetValue(key, out product))
+                {
+                    product = Combinations(changing, list);
+                    counted[key] = product;
+                }
+
+                if (product <= _request.MaxCombinationsChecked)
+                {
+                    if (enumerated.Add(key))
                     {
-                        names.Add($"{_layers[layer]} (changes {ChangedBy(layer, scope)})");
+                        Enumerate(changing, list, combination => Refused(combination));
                     }
 
-                    _diagnostics.Error("COMBINATION_CHECK_LIMIT", _pipelineLabel, scope.Pointer,
-                        $"The data flow of {scope.Subject} depends on arms in {list.Count} layers ({string.Join("; ", names)}): " +
-                        $"{(product == long.MaxValue ? "too many" : product.ToString(System.Globalization.CultureInfo.InvariantCulture))} combinations, " +
-                        $"more than the {_request.MaxCombinationsChecked} that can be checked.",
-                        "put experiments that change these nodes into fewer layers (arms of one layer never run together), let one yield to another "
-                        + "where both are assigned, or graduate some of them");
+                    continue;
+                }
+            }
+
+            if (reported.Add(scope.Pointer))
+            {
+                var names = new List<string>(list.Count);
+                foreach (var layer in list)
+                {
+                    names.Add($"{_layers[layer]} (changes {ChangedBy(layer, scope)})");
+                }
+
+                _diagnostics.Error("COMBINATION_CHECK_LIMIT", _pipelineLabel, scope.Pointer,
+                    $"The data flow of {scope.Subject} depends on arms in {list.Count} layers ({string.Join("; ", names)}): " +
+                    $"{(product == long.MaxValue ? "too many" : product.ToString(System.Globalization.CultureInfo.InvariantCulture))} combinations, " +
+                    $"more than the {_request.MaxCombinationsChecked} that can be checked.",
+                    "put experiments that change these nodes into fewer layers (arms of one layer never run together), let one yield to another "
+                    + "where both are assigned, or graduate some of them");
+            }
+        }
+    }
+
+    private static void Changing(SortedDictionary<int, List<int>> changing, VariantSpace space)
+    {
+        for (var i = 0; i < space.Layers.Length; i++)
+        {
+            if (!changing.TryGetValue(space.Layers[i], out var arms))
+            {
+                arms = new List<int>();
+                changing[space.Layers[i]] = arms;
+            }
+
+            foreach (var arm in space.LocalArms[i])
+            {
+                if (!arms.Contains(arm))
+                {
+                    arms.Add(arm);
+                }
+            }
+        }
+    }
+
+    private static string Key(SortedDictionary<int, List<int>> changing)
+    {
+        var key = new System.Text.StringBuilder();
+        foreach (var (layer, arms) in changing)
+        {
+            var sorted = new List<int>(arms);
+            sorted.Sort();
+            key.Append(layer).Append(':').AppendJoin(',', sorted).Append(';');
+        }
+
+        return key.ToString();
+    }
+
+    /// <summary>How many times a search may ask whether a rule can still break, per combination it may check.</summary>
+    private const int TestsPerCombination = 16;
+
+    /// <summary>
+    /// Checks the combinations of the scope's layers that may break its rule (<see cref="DataFlowScope.MayBreak"/>), and
+    /// stops at the first with an error: the release is rejected with it. Chooses next the layer that leaves the
+    /// fewest choices, so a node that settles the rule is chosen before the layers it makes irrelevant.
+    /// </summary>
+    /// <returns>False when the limit ran out before the search ended.</returns>
+    private bool Search(DataFlowScope scope, SortedDictionary<int, List<int>> changing, Func<int[], bool> fails)
+    {
+        var mayBreak = scope.MayBreak!;
+        var combination = NewCombination();
+        var open = new bool[_layers.Count];
+        foreach (var layer in changing.Keys)
+        {
+            open[layer] = true;
+        }
+
+        var choice = new VariantChoice(this, combination, open);
+        if (!mayBreak(choice))
+        {
+            return true;
+        }
+
+        var depths = changing.Count;
+        var layerAt = new int[depths];
+        var choicesAt = new List<int>[depths];
+        var nextAt = new int[depths];
+        var tests = (long)_request.MaxCombinationsChecked * TestsPerCombination;
+        var checkedHere = 0;
+        var depth = 0;
+        if (!Choose(0))
+        {
+            return false;
+        }
+
+        while (true)
+        {
+            var layer = layerAt[depth];
+            if (nextAt[depth] == choicesAt[depth].Count)
+            {
+                combination[layer] = -1;
+                open[layer] = true;
+                if (--depth < 0)
+                {
+                    return true;
                 }
 
                 continue;
             }
 
-            if (enumerated.Add(key))
+            combination[layer] = choicesAt[depth][nextAt[depth]++];
+            open[layer] = false;
+            if (depth < depths - 1)
             {
-                Enumerate(choices, list, combination => Check(combination, timeline, fallbacks, output, seen, report));
+                if (!Choose(++depth))
+                {
+                    return false;
+                }
+
+                continue;
             }
+
+            if (++checkedHere > _request.MaxCombinationsChecked)
+            {
+                return false;
+            }
+
+            if (fails((int[])combination.Clone()))
+            {
+                return true;
+            }
+        }
+
+        // The open layer with the fewest choices that may still break the rule, and those choices (-1: not assigned).
+        bool Choose(int at)
+        {
+            var best = -1;
+            List<int>? fewest = null;
+            foreach (var (layer, arms) in changing)
+            {
+                if (!open[layer])
+                {
+                    continue;
+                }
+
+                var left = new List<int>();
+                open[layer] = false;
+                for (var i = -1; i < arms.Count; i++)
+                {
+                    var arm = i < 0 ? -1 : arms[i];
+                    if (arm >= 0 && !RunsWith(arm, combination))
+                    {
+                        continue;
+                    }
+
+                    if (--tests < 0)
+                    {
+                        return false;
+                    }
+
+                    combination[layer] = arm;
+                    if (mayBreak(choice))
+                    {
+                        left.Add(arm);
+                    }
+                }
+
+                combination[layer] = -1;
+                open[layer] = true;
+                if (fewest is null || left.Count < fewest.Count)
+                {
+                    best = layer;
+                    fewest = left;
+                    if (left.Count == 0)
+                    {
+                        break;
+                    }
+                }
+            }
+
+            layerAt[at] = best;
+            choicesAt[at] = fewest!;
+            nextAt[at] = 0;
+            return true;
+        }
+    }
+
+    /// <summary>The variants the arms chosen so far decide: a node or tap one of whose layers is still open has none yet.</summary>
+    private sealed class VariantChoice(UnifiedCompilation owner, int[] combination, bool[] open) : IVariantChoice
+    {
+        public bool TryNode(string nodeId, out CompiledNode? variant)
+        {
+            variant = null;
+            if (!owner._variants.TryGetValue(nodeId, out var space))
+            {
+                return true;
+            }
+
+            if (!Decided(space))
+            {
+                return false;
+            }
+
+            variant = space.Variants[space.IndexOf(new RequestArms(combination))];
+            return true;
+        }
+
+        public bool TryTap(string tapId, out CompiledTap? variant)
+        {
+            variant = null;
+            if (!owner._taps.TryGetValue(tapId, out var space))
+            {
+                return true;
+            }
+
+            if (!Decided(space))
+            {
+                return false;
+            }
+
+            variant = space.Variants[space.IndexOf(new RequestArms(combination))];
+            return true;
+        }
+
+        private bool Decided(VariantSpace space)
+        {
+            foreach (var layer in space.Layers)
+            {
+                if (open[layer])
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
     }
 
@@ -194,12 +490,17 @@ internal sealed partial class UnifiedCompilation
         return compiled;
     }
 
-    private void Check(int[] combination, ImmutableArray<TimelineSlot> timeline, Dictionary<string, TimelineSlot> fallbacks, OutputPlan output, HashSet<string> seen, CombinationReport report)
+    /// <param name="quiet">An error is neither reported nor remembered: the caller reports another combination for it.</param>
+    /// <returns>Whether the combination has an error, also when it was checked before.</returns>
+    private bool Check(
+        int[] combination, ImmutableArray<TimelineSlot> timeline, Dictionary<string, TimelineSlot> fallbacks, OutputPlan output, Dictionary<string, bool> seen,
+        CombinationReport report, bool quiet = false)
     {
         combination = Running(combination);
-        if (!seen.Add(string.Join(",", combination)))
+        var key = string.Join(",", combination);
+        if (seen.TryGetValue(key, out var failed))
         {
-            return;
+            return failed;
         }
 
         var assigned = new List<ArmPatch>();
@@ -216,8 +517,26 @@ internal sealed partial class UnifiedCompilation
         {
             report.Checked++;
         }
+        else
+        {
+            failed = true;
+        }
 
+        var items = _diagnostics.Items;
+        for (var i = start; i < items.Count && !failed; i++)
+        {
+            failed = items[i].IsError;
+        }
+
+        if (quiet && failed)
+        {
+            _diagnostics.RemoveFrom(start);
+            return true;
+        }
+
+        seen[key] = failed;
         Settle(start, assigned);
+        return failed;
     }
 
     /// <summary>Checks the variants that <paramref name="combination"/> selects, reporting from <paramref name="start"/>.</summary>
@@ -893,6 +1212,26 @@ internal sealed partial class UnifiedCompilation
                 }
             }
         }
+    }
+
+    /// <summary>Whether <paramref name="arm"/> runs with every arm already in <paramref name="combination"/>.</summary>
+    private bool RunsWith(int arm, int[] combination)
+    {
+        if (_yields.IsEmpty)
+        {
+            return true;
+        }
+
+        var experiment = _arms[arm].ExperimentIndex;
+        foreach (var other in combination)
+        {
+            if (other >= 0 && other != arm && (_yields.Yields(experiment, _arms[other].ExperimentIndex) || _yields.Yields(_arms[other].ExperimentIndex, experiment)))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private bool RunsWith(int arm, int[] combination, List<int> layers, int depth)

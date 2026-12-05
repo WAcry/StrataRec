@@ -510,12 +510,18 @@ public sealed class ExperimentYieldDeclarationTests
 
     /// <summary>
     /// Three layers changing one multiplier of fusion, each yielding to those after it, run 4 of the 8 combinations;
-    /// with one yield between two of three layers changing fusion, 6 run.
+    /// with one yield between two of three layers changing fusion, 6 run. A node pins the version fusion writes: which
+    /// of its variants it reads is a rule no test narrows, so its combinations are counted.
     /// </summary>
     [Fact]
     public void TheCombinationLimit_CountsTheCombinationsThatRun()
     {
         var host = HomeFeedTestHost.Load();
+        host.Request.Pipeline.Columns["score.pinned"] = new ColumnSpec { Type = "float32?" };
+        host.Request.Pipeline.Nodes["pinned"] = new NodeSpec
+        {
+            Order = 455, Op = "ExpressionScorer@1", Config = new JsonObject { ["output_col"] = "score.pinned", ["expr"] = "col.score.final@fusion" },
+        };
         var chain = new[] { Yields(Fusion("a", "quality", "1.1"), "b", "c"), Yields(Fusion("b", "quality", "1.2"), "c"), Fusion("c", "quality", "1.3") };
         var one = new[] { Yields(Fusion("a", "quality", "1.1"), "b"), Fusion("b", "quality", "1.2"), Fusion("c", "locale", "1.3") };
 

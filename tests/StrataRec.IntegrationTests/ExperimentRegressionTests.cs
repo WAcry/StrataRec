@@ -63,7 +63,7 @@ public sealed class ExperimentRegressionTests
     [Fact]
     public void CombinationSpaceOverTheLimitIsAnErrorNotAWarning()
     {
-        // score.final is written or read by nodes touched in four layers: 16 combinations > limit 4.
+        // The sample's tap pins the version of fusion that an arm of a third layer logs: 8 combinations of fusion and the tap > limit 4.
         var host = HomeFeedTestHost.Load();
         var request = With(host.Request, new[] { FusionMultiplier("exp_a", "layer_a"), FusionMultiplier("exp_b", "layer_b") }, maxCombinations: 4);
 
@@ -71,7 +71,7 @@ public sealed class ExperimentRegressionTests
 
         Assert.False(compilation.Succeeded);
         Assert.False(compilation.Report.CombinationCheckExhaustive);
-        Assert.Contains(compilation.Diagnostics, d => d.IsError && d.Code == "COMBINATION_CHECK_LIMIT" && d.Message.Contains("score.final"));
+        Assert.Contains(compilation.Diagnostics, d => d.IsError && d.Code == "COMBINATION_CHECK_LIMIT" && d.Message.Contains("the version of 'fusion'"));
     }
 
     [Fact]

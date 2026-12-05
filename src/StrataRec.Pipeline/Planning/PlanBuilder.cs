@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -1545,6 +1546,10 @@ public sealed class PlanBuilder
     /// <para>Nullability exempts a column only from the producer a reader needs; every other rule applies to it. A
     /// position runs its node or that node's fallback, so a scope holds both: the fallbacks of its nodes, and the nodes
     /// that fall back to a fallback in it.</para>
+    /// <para>A rule many arms can touch (what a hot column's readers need of its writers) says when it cannot break
+    /// (<see cref="DataFlowScope.MayBreak"/>), so its scope is searched, not enumerated. That test may only err towards
+    /// "may break": it compares orders across variants (the earliest a reader runs, the latest a row source appends),
+    /// not the positions of one combination.</para>
     /// </remarks>
     /// <param name="nodes">Node id → the variants it takes in some combination (timeline nodes and fallbacks).</param>
     /// <param name="taps">Tap id → the variants it takes in some combination.</param>
@@ -1557,8 +1562,11 @@ public sealed class PlanBuilder
     {
         var schema = Schema;
         var producers = new SortedDictionary<int, SortedSet<string>>();
-        var readers = new SortedDictionary<int, SortedSet<string>>();
+        var readers = new SortedDictionary<int, SortedSet<string>>(); // need the column produced
+        var binders = new SortedDictionary<int, SortedSet<string>>(); // bind a column whose declaration differs between combinations
+        var declarers = new SortedDictionary<int, SortedSet<string>>(); // declare the column by writing it
         var featureReaders = new Dictionary<int, SortedSet<string>>();
+        var fetchedBy = new Dictionary<CompiledNode, HashSet<int>>(ReferenceEqualityComparer.Instance);
         var rowSources = new SortedSet<string>(StringComparer.Ordinal);
         var fallbacksOf = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
         var referrers = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
@@ -1573,6 +1581,11 @@ public sealed class PlanBuilder
                 foreach (var written in node.Outputs)
                 {
                     Add(producers, written.LogicalId, id);
+                }
+
+                foreach (var declared in node.Declares)
+                {
+                    Add(declarers, declared.Logical, id);
                 }
 
                 foreach (var written in node.RequestOutputs)
@@ -1602,7 +1615,7 @@ public sealed class PlanBuilder
 
                     if (name.Kind == SymbolKind.Column)
                     {
-                        Add(readers, name.Id, id);
+                        Add(binders, name.Id, id);
                     }
                     else
                     {
@@ -1612,6 +1625,7 @@ public sealed class PlanBuilder
 
                 var fetched = new HashSet<int>();
                 MarkFetched(fetched, node.ReadFeatures);
+                fetchedBy[node] = fetched;
                 foreach (var feature in fetched)
                 {
                     Add(featureReaders, feature, id);
@@ -1641,32 +1655,12 @@ public sealed class PlanBuilder
             }
         }
 
-        var tapReaders = new Dictionary<int, SortedSet<string>>();
-        var tapAttach = new Dictionary<int, SortedSet<string>>();
-        foreach (var (tapId, variants) in taps)
-        {
-            foreach (var tap in variants)
-            {
-                foreach (var logical in tap.ReadOutputs)
-                {
-                    if (!schema.Columns[logical].Type.Nullable)
-                    {
-                        Add(tapReaders, logical, tapId);
-                        if (tap.AttachAfter is { } after)
-                        {
-                            Add(tapAttach, logical, after);
-                        }
-                    }
-                }
-            }
-        }
-
         var none = new SortedSet<string>(StringComparer.Ordinal);
         var scopes = new List<DataFlowScope>();
 
-        static int Latest(HashSet<int> set)
+        static long Latest(HashSet<int> set)
         {
-            var latest = int.MinValue;
+            var latest = long.MinValue;
             foreach (var order in set)
             {
                 latest = Math.Max(latest, order);
@@ -1675,24 +1669,27 @@ public sealed class PlanBuilder
             return latest;
         }
 
-        // The earliest order a row source may append at: a row-source variant's, or for a fallback that of a variant
-        // falling back to it; null when nothing may run it (int.MaxValue is a valid order).
-        int? Earliest(string id)
+        // Every order the node may run at, in any combination: a timeline variant's own, and for a fallback those of the
+        // variants falling back to it. Empty (Earliest above Latest) when nothing may run it.
+        (long Earliest, long Latest) RunsAt(string id, Func<CompiledNode, bool>? only = null, SortedSet<int>? each = null)
         {
-            int? earliest = null;
+            var earliest = long.MaxValue;
+            var latest = long.MinValue;
             var asFallback = false;
-            foreach (var variant in nodes[id])
+            foreach (var variant in nodes.GetValueOrDefault(id) ?? [])
             {
-                if (IsRowSource(variant))
+                if (only is not null && !only(variant))
                 {
-                    if (variant.Order is { } order)
-                    {
-                        earliest = Math.Min(earliest ?? order, order);
-                    }
-                    else
-                    {
-                        asFallback = true;
-                    }
+                    continue;
+                }
+
+                if (variant.Order is { } order)
+                {
+                    At(order);
+                }
+                else
+                {
+                    asFallback = true;
                 }
             }
 
@@ -1704,15 +1701,62 @@ public sealed class PlanBuilder
                     {
                         if (variant.OnFailure == FailurePolicy.Fallback && variant.FallbackNodeId == id && variant.Order is { } order)
                         {
-                            earliest = Math.Min(earliest ?? order, order);
+                            At(order);
                         }
                     }
                 }
             }
 
-            return earliest;
+            return (earliest, latest);
+
+            void At(int order)
+            {
+                earliest = Math.Min(earliest, order);
+                latest = Math.Max(latest, order);
+                each?.Add(order);
+            }
         }
-        void Scope(string subject, string pointer, SortedSet<string> involved, string? tap = null, IReadOnlyCollection<string>? moreTaps = null)
+
+        // Where a row source may append: only its variants that are one count (an arm may turn a node into a row source).
+        (long Earliest, long Latest) AppendsAt(string rowSource, SortedSet<int>? each = null) => RunsAt(rowSource, IsRowSource, each);
+
+        var appendOrders = new SortedSet<int>();
+        foreach (var rowSource in rowSources)
+        {
+            AppendsAt(rowSource, appendOrders);
+        }
+
+        var tapAttach = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
+        var tapSpan = new Dictionary<string, long>(StringComparer.Ordinal); // the earliest order the tap may be captured after
+        var tapReaders = new Dictionary<int, SortedSet<string>>();
+        foreach (var (tapId, variants) in taps)
+        {
+            var attach = new SortedSet<string>(StringComparer.Ordinal);
+            var earliest = long.MaxValue;
+            foreach (var tap in variants)
+            {
+                if (tap.AttachAfter is { } after)
+                {
+                    attach.Add(after);
+                    earliest = Math.Min(earliest, RunsAt(after).Earliest);
+                }
+
+                foreach (var logical in tap.ReadOutputs)
+                {
+                    if (!schema.Columns[logical].Type.Nullable)
+                    {
+                        Add(tapReaders, logical, tapId);
+                    }
+                }
+            }
+
+            tapAttach[tapId] = attach;
+            tapSpan[tapId] = earliest;
+        }
+
+        void Scope(
+            string subject, string pointer, SortedSet<string> involved, string? tap = null, IReadOnlyCollection<string>? moreTaps = null,
+            Func<IVariantChoice, bool>? mayBreak = null)
         {
             var closed = new SortedSet<string>(involved, StringComparer.Ordinal);
             var pending = new Queue<string>(involved);
@@ -1736,7 +1780,7 @@ public sealed class PlanBuilder
                 scopeTaps.Add(tap);
             }
 
-            scopes.Add(new DataFlowScope(subject, pointer, closed, scopeTaps));
+            scopes.Add(new DataFlowScope(subject, pointer, closed, scopeTaps) { MayBreak = mayBreak });
         }
 
         SortedSet<string> With(SortedSet<string>? set, IEnumerable<string> more)
@@ -1746,45 +1790,260 @@ public sealed class PlanBuilder
             return union;
         }
 
+        // The tests below answer for the variants chosen so far: a node whose variant is not chosen yet rules nothing out.
+
+        // False once a chosen variant of one of the nodes rules a break out.
+        static bool NoneRulesOut(IVariantChoice choice, IReadOnlyCollection<string>? ids, Func<IVariantChoice, CompiledNode, bool> rulesOut)
+        {
+            foreach (var id in ids ?? [])
+            {
+                if (choice.TryNode(id, out var variant) && variant is not null && rulesOut(choice, variant))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        // False once every one of the nodes is chosen and none of the chosen variants does.
+        static bool SomeMay(IVariantChoice choice, IReadOnlyCollection<string>? ids, Func<CompiledNode, bool> does)
+        {
+            foreach (var id in ids ?? [])
+            {
+                if (!choice.TryNode(id, out var variant) || (variant is not null && does(variant)))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        static bool NodeMay(IVariantChoice choice, string id, Func<CompiledNode, bool> does) =>
+            !choice.TryNode(id, out var variant) || (variant is not null && does(variant));
+
+        static bool TapMay(IVariantChoice choice, string id, Func<CompiledTap, bool> does) =>
+            !choice.TryTap(id, out var variant) || (variant is not null && does(variant));
+
+        // The chosen variant writes at an order before `before` and can neither be skipped nor fail without the request
+        // failing (Unskippable), so whatever reads from `before` on finds what it wrote.
+        static bool Guarantees(IVariantChoice choice, CompiledNode variant, Func<CompiledNode, bool> writes, long before)
+        {
+            if (variant.Order is not { } order || order >= before || !writes(variant) || MaySkip(variant))
+            {
+                return false;
+            }
+
+            return variant.OnFailure == FailurePolicy.FailRequest
+                || (variant.OnFailure == FailurePolicy.Fallback && variant.FallbackNodeId is { } id && choice.TryNode(id, out var fallback)
+                    && fallback is { IsFallbackRole: true, OnFailure: FailurePolicy.FailRequest });
+        }
+
+        // As Guarantees, at an order between the two, by a position that appends no row: it writes every live row again.
+        static bool Rewrites(IVariantChoice choice, CompiledNode variant, Func<CompiledNode, bool> writes, long after, long before)
+        {
+            if (variant.Order is not { } order || order <= after || order >= before || !writes(variant) || MaySkip(variant) || IsRowSource(variant))
+            {
+                return false;
+            }
+
+            return variant.OnFailure == FailurePolicy.FailRequest
+                || (variant.OnFailure == FailurePolicy.Fallback && variant.FallbackNodeId is { } id && choice.TryNode(id, out var fallback)
+                    && fallback is { IsFallbackRole: true, OnFailure: FailurePolicy.FailRequest } && !IsRowSource(fallback));
+        }
+
+        // The position of the chosen variant may append rows: its node, or a fallback not known to append none.
+        static bool MayAppend(IVariantChoice choice, CompiledNode variant) =>
+            IsRowSource(variant) || (variant.OnFailure == FailurePolicy.Fallback
+                && !(variant.FallbackNodeId is { } id && choice.TryNode(id, out var fallback) && (fallback is null || !IsRowSource(fallback))));
+
+        // The chosen variant of the tap is captured right after this node: what the node wrote or filled is there.
+        static bool CapturedAfter(IVariantChoice choice, string tapId, CompiledNode node, [NotNullWhen(true)] out CompiledTap? tap) =>
+            choice.TryTap(tapId, out tap) && tap is not null && node.Order is not null && tap.AttachAfter == node.NodeId;
+
+        var outputReads = new HashSet<int>(); // needs a producer
+        var outputRelies = new HashSet<int>(); // needs a value in every row a row source appended
+        var outputFetched = new HashSet<int>(); // what a tap at the output finds fetched by the output's columns
+        foreach (var (_, expression) in output.Columns)
+        {
+            foreach (var symbol in expression.Reads)
+            {
+                if (symbol is { Kind: SymbolKind.Column, FixedSlot: < 0 } && !symbol.Type.Nullable)
+                {
+                    outputReads.Add(symbol.Id);
+                }
+
+                if (symbol.Kind == SymbolKind.Column && !symbol.Type.Nullable && schema.Columns[symbol.Id].Kind == ColumnKind.Output)
+                {
+                    outputRelies.Add(symbol.Id);
+                }
+
+                if (symbol.Kind == SymbolKind.Column && schema.Columns[symbol.Id].FeatureIndex is >= 0 and var f)
+                {
+                    MarkFetched(outputFetched, f);
+                }
+            }
+        }
+
+        var outputContext = new HashSet<int>(); // the features the output's expressions read
+        foreach (var expression in output.Expressions())
+        {
+            MarkSymbols(outputContext, expression);
+        }
+
         var columns = new SortedSet<int>(producers.Keys);
         columns.UnionWith(readers.Keys);
+        columns.UnionWith(binders.Keys);
         foreach (var logical in columns)
         {
             var column = schema.Columns[logical];
             producers.TryGetValue(logical, out var produced);
+            bool Writer(CompiledNode node) => Writes(node, logical);
             if (produced is not null)
             {
-                Scope($"the producers of column '{column.Name}'", column.Pointer, produced);
+                if (!column.Flow)
+                {
+                    // One producer per path: two positions break it, whatever the other producers are.
+                    var ids = new List<string>(produced);
+                    for (var i = 0; i < ids.Count; i++)
+                    {
+                        for (var j = i + 1; j < ids.Count; j++)
+                        {
+                            Scope($"the producers '{ids[i]}' and '{ids[j]}' of column '{column.Name}'", column.Pointer,
+                                new SortedSet<string>(StringComparer.Ordinal) { ids[i], ids[j] });
+                        }
+                    }
+                }
+
+                foreach (var declarer in declarers.GetValueOrDefault(logical) ?? none)
+                {
+                    Scope($"node '{declarer}' declaring column '{column.Name}'", column.Pointer, new SortedSet<string>(StringComparer.Ordinal) { declarer });
+                }
+
+                if (outputReads.Contains(logical))
+                {
+                    Scope($"the output reading column '{column.Name}'", column.Pointer, produced,
+                        mayBreak: choice => NoneRulesOut(choice, produced, (c, v) => Guarantees(c, v, Writer, long.MaxValue)));
+                }
+
                 if (!column.Type.Nullable)
                 {
-                    var relying = With(produced, readers.GetValueOrDefault(logical) ?? none);
-                    var tapsReading = tapReaders.GetValueOrDefault(logical);
-                    relying.UnionWith(tapAttach.GetValueOrDefault(logical) ?? none);
                     foreach (var rowSource in rowSources)
                     {
-                        Scope($"column '{column.Name}' and row source '{rowSource}'", column.Pointer, With(relying, new[] { rowSource }),
-                            moreTaps: tapsReading);
+                        RowSourceScopes(logical, column, produced, rowSource);
                     }
                 }
             }
 
             foreach (var reader in readers.GetValueOrDefault(logical) ?? none)
             {
-                Scope($"column '{column.Name}' read by '{reader}'", column.Pointer, With(produced, new[] { reader }));
+                var reads = RunsAt(reader).Earliest;
+                Scope($"column '{column.Name}' read by '{reader}'", column.Pointer, With(produced, new[] { reader }),
+                    mayBreak: choice => NodeMay(choice, reader, v => v.RequiredOutputs.IndexOf(logical) >= 0)
+                        && NoneRulesOut(choice, produced, (c, v) => Guarantees(c, v, Writer, reads)));
+            }
+
+            foreach (var binder in binders.GetValueOrDefault(logical) ?? none)
+            {
+                Scope($"the declaration of column '{column.Name}' bound by '{binder}'", column.Pointer, With(produced, new[] { binder }));
             }
         }
 
-        // A request column's producers together decide one producer per path (unless it is a flow column) and, for a
-        // non-nullable one the output reads, whether it is written; a reader of a non-nullable one, with them, whether it
-        // is written before. A nullable flow column only the nodes read needs neither.
-        var outputReads = new HashSet<int>();
+        // A row source and one thing that relies on a non-nullable column for every row after it: what it appends has no
+        // value there unless it writes the column, or a node between the two writes every live row again. And a row
+        // source and a later one that writes the column when nothing has: the rows of the first have no value.
+        void RowSourceScopes(int logical, LogicalColumn column, SortedSet<string> produced, string rowSource)
+        {
+            bool Writer(CompiledNode node) => Writes(node, logical);
+            bool Any(string id, Func<CompiledNode, bool> does)
+            {
+                foreach (var variant in nodes[id])
+                {
+                    if (does(variant))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+
+            if (!Any(rowSource, v => IsRowSource(v) && !Writer(v)))
+            {
+                return;
+            }
+
+            // The producers that may have written it where the row source appends: without one, its rows miss nothing.
+            var appends = AppendsAt(rowSource);
+            var early = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (var id in produced)
+            {
+                if (Any(id, v => v.Order is { } order && order <= appends.Latest && Writer(v)))
+                {
+                    early.Add(id);
+                }
+            }
+
+            void Relying(string what, long from, SortedSet<string> more, string? tap = null, string? laterWriter = null)
+            {
+                if (early.Count == 0 && laterWriter is null)
+                {
+                    return;
+                }
+
+                Scope($"column '{column.Name}', row source '{rowSource}' and {what}", column.Pointer, With(With(produced, new[] { rowSource }), more), tap,
+                    mayBreak: choice =>
+                    {
+                        if (!NodeMay(choice, rowSource, v => IsRowSource(v) && !Writer(v)))
+                        {
+                            return false;
+                        }
+
+                        var after = SomeMay(choice, early, v => v.Order is { } order && order <= appends.Latest && Writer(v))
+                            && NoneRulesOut(choice, produced, (c, v) => Rewrites(c, v, Writer, appends.Latest, from)
+                                || (tap is not null && CapturedAfter(c, tap, v, out _) && Rewrites(c, v, Writer, appends.Latest, long.MaxValue)));
+                        return after || (laterWriter is not null
+                            && NodeMay(choice, laterWriter, v => IsRowSource(v) && Writer(v))
+                            && NoneRulesOut(choice, produced, (_, v) => v.NodeId != laterWriter && v.Order is { } order && order < from && Writer(v)));
+                    });
+            }
+
+            foreach (var reader in readers.GetValueOrDefault(logical) ?? none)
+            {
+                Relying($"its reader '{reader}'", RunsAt(reader).Earliest, new SortedSet<string>(StringComparer.Ordinal) { reader });
+            }
+
+            foreach (var tapId in tapReaders.GetValueOrDefault(logical) ?? none)
+            {
+                Relying($"tap '{tapId}'", tapSpan[tapId], tapAttach[tapId], tapId);
+            }
+
+            if (outputRelies.Contains(logical))
+            {
+                Relying("the output", long.MaxValue, none);
+            }
+
+            foreach (var later in produced)
+            {
+                if (later != rowSource && rowSources.Contains(later) && Any(later, v => IsRowSource(v) && Writer(v)))
+                {
+                    Relying($"row source '{later}' writing it", AppendsAt(later).Earliest, none, laterWriter: later);
+                }
+            }
+        }
+
+        // A request column's producers decide in pairs one producer per path (unless it is a flow column) and, for a
+        // non-nullable one the output reads, together whether it is written; a reader of a non-nullable one, with them,
+        // whether it is written before.
+        var outputRequestReads = new HashSet<int>();
         foreach (var expression in output.Expressions())
         {
             foreach (var symbol in expression.Reads)
             {
                 if (symbol.Kind == SymbolKind.Context && schema.ContextFields[symbol.Id] is { Kind: ContextFieldKind.RequestColumn, Type.Nullable: false })
                 {
-                    outputReads.Add(symbol.Id);
+                    outputRequestReads.Add(symbol.Id);
                 }
             }
         }
@@ -1795,14 +2054,32 @@ public sealed class PlanBuilder
         {
             var field = schema.ContextFields[contextId];
             requestProducers.TryGetValue(contextId, out var produced);
-            if (produced is not null && (!field.Flow || outputReads.Contains(contextId)))
+            bool Writer(CompiledNode node) => WritesRequest(node, contextId);
+            if (produced is not null && !field.Flow)
             {
-                Scope($"the producers of request column '{field.Name}'", field.Pointer!, produced);
+                var ids = new List<string>(produced);
+                for (var i = 0; i < ids.Count; i++)
+                {
+                    for (var j = i + 1; j < ids.Count; j++)
+                    {
+                        Scope($"the producers '{ids[i]}' and '{ids[j]}' of request column '{field.Name}'", field.Pointer!,
+                            new SortedSet<string>(StringComparer.Ordinal) { ids[i], ids[j] });
+                    }
+                }
+            }
+
+            if (produced is not null && outputRequestReads.Contains(contextId))
+            {
+                Scope($"the output reading request column '{field.Name}'", field.Pointer!, produced,
+                    mayBreak: choice => NoneRulesOut(choice, produced, (c, v) => Guarantees(c, v, Writer, long.MaxValue)));
             }
 
             foreach (var reader in requestReaders.GetValueOrDefault(contextId) ?? none)
             {
-                Scope($"request column '{field.Name}' read by '{reader}'", field.Pointer!, With(produced, new[] { reader }));
+                var reads = RunsAt(reader).Earliest;
+                Scope($"request column '{field.Name}' read by '{reader}'", field.Pointer!, With(produced, new[] { reader }),
+                    mayBreak: choice => NodeMay(choice, reader, v => v.RequestReads.IndexOf(contextId) >= 0)
+                        && NoneRulesOut(choice, produced, (c, v) => Guarantees(c, v, Writer, reads)));
             }
         }
 
@@ -1859,20 +2136,17 @@ public sealed class PlanBuilder
 
         foreach (var (tapId, variants) in taps)
         {
-            var attach = new SortedSet<string>(StringComparer.Ordinal);
+            var attach = tapAttach[tapId];
+            var capturedFrom = tapSpan[tapId];
             var pinned = new SortedSet<string>(StringComparer.Ordinal);
             var reads = new SortedSet<int>();
+            var bound = new SortedSet<int>(); // columns whose declaration differs between combinations
             var features = new SortedSet<int>();
             var contextFeatures = new SortedSet<int>();
             var requestReads = new SortedSet<int>();
             var bindsArmDeclared = false;
             foreach (var tap in variants)
             {
-                if (tap.AttachAfter is { } after)
-                {
-                    attach.Add(after);
-                }
-
                 requestReads.UnionWith(tap.RequestReads);
 
                 pinned.UnionWith(tap.PinnedNodes);
@@ -1881,7 +2155,7 @@ public sealed class PlanBuilder
                 {
                     if (name.Kind == SymbolKind.Column && schema.Columns[name.Id].Kind == ColumnKind.Output && conditional(name))
                     {
-                        reads.Add(name.Id);
+                        bound.Add(name.Id);
                     }
                     else if (conditional(name))
                     {
@@ -1908,9 +2182,16 @@ public sealed class PlanBuilder
 
             foreach (var feature in contextFeatures)
             {
+                if (outputContext.Contains(feature))
+                {
+                    continue;
+                }
+
                 // Fetched at request start for the whole request: who reads it matters, not where the tap attaches.
-                Scope($"tap '{tapId}' reading context feature '{_features[feature].Definition.Name}'", pointer,
-                    With(featureReaders.GetValueOrDefault(feature), Array.Empty<string>()), tapId);
+                var readBy = featureReaders.GetValueOrDefault(feature);
+                Scope($"tap '{tapId}' reading context feature '{_features[feature].Definition.Name}'", pointer, With(readBy, Array.Empty<string>()), tapId,
+                    mayBreak: choice => TapMay(choice, tapId, t => t.ReadContextFeatures.IndexOf(feature) >= 0)
+                        && NoneRulesOut(choice, readBy, (_, v) => fetchedBy[v].Contains(feature)));
             }
 
             foreach (var node in pinned)
@@ -1918,33 +2199,69 @@ public sealed class PlanBuilder
                 Scope($"tap '{tapId}' reading the version of '{node}'", pointer, With(attach, new[] { node }), tapId);
             }
 
+            foreach (var logical in bound)
+            {
+                Scope($"the declaration of '{schema.Columns[logical].Name}' bound by tap '{tapId}'", pointer,
+                    With(attach, producers.GetValueOrDefault(logical) ?? none), tapId);
+            }
+
             foreach (var logical in reads)
             {
-                Scope($"tap '{tapId}' reading '{schema.Columns[logical].Name}'", pointer, With(attach, producers.GetValueOrDefault(logical) ?? none), tapId);
+                // Produced where the tap is captured: by a node at or before the one it attaches after.
+                var produced = producers.GetValueOrDefault(logical);
+                Scope($"tap '{tapId}' reading '{schema.Columns[logical].Name}'", pointer, With(attach, produced ?? none), tapId,
+                    mayBreak: choice => TapMay(choice, tapId, t => t.ReadOutputs.IndexOf(logical) >= 0)
+                        && NoneRulesOut(choice, produced, (c, v) => v.Order is { } order && Writes(v, logical)
+                            && (order < capturedFrom || CapturedAfter(c, tapId, v, out _))));
             }
 
             foreach (var contextId in requestReads)
             {
-                Scope($"tap '{tapId}' reading request column '{schema.ContextFields[contextId].Name}'", pointer,
-                    With(attach, requestProducers.GetValueOrDefault(contextId) ?? none), tapId);
+                var produced = requestProducers.GetValueOrDefault(contextId);
+                Scope($"tap '{tapId}' reading request column '{schema.ContextFields[contextId].Name}'", pointer, With(attach, produced ?? none), tapId,
+                    mayBreak: choice => TapMay(choice, tapId, t => t.RequestReads.IndexOf(contextId) >= 0)
+                        && NoneRulesOut(choice, produced, (c, v) => v.Order is { } order && WritesRequest(v, contextId)
+                            && (order < capturedFrom || CapturedAfter(c, tapId, v, out _))));
             }
 
             foreach (var feature in features)
             {
                 // The latest order a variant logging the feature may be captured after (of every variant, one
                 // at the output logging other things too); a row source that never appends before it adds no row it logs.
-                var latest = int.MinValue;
+                var until = long.MinValue;
                 foreach (var tap in variants)
                 {
                     if (tap.ReadFeatures.Contains(feature))
                     {
-                        latest = Math.Max(latest, tap.AttachAfter is { } after && orders.TryGetValue(after, out var at) ? Latest(at.Orders) : int.MaxValue);
+                        until = Math.Max(until, tap.AttachAfter is { } after && orders.TryGetValue(after, out var at) ? Latest(at.Orders) : long.MaxValue);
                     }
                 }
 
                 var name = _features[feature].Definition.Name;
-                var deciding = With(attach, featureReaders.GetValueOrDefault(feature) ?? none);
-                Scope($"tap '{tapId}' reading feature '{name}'", pointer, deciding, tapId);
+                var readBy = featureReaders.GetValueOrDefault(feature);
+                var deciding = With(attach, readBy ?? none);
+
+                // Fetched where the tap is captured when a node that cannot be skipped read it before, and no position
+                // from that node to the tap may append rows: those would not have it. The node the tap is captured after
+                // filled the rows that entered it, which are the live ones unless its position appends. A tap at the
+                // output also finds what the output's columns read.
+                Func<IVariantChoice, bool>? mayBreak = _features[feature].IsContext ? null : choice =>
+                    TapMay(choice, tapId, t => t.ReadFeatures.IndexOf(feature) >= 0 && !(t.AttachOutput && outputFetched.Contains(feature)))
+                    && NoneRulesOut(choice, readBy, (c, v) =>
+                    {
+                        if (v.Order is not { } order || !fetchedBy[v].Contains(feature))
+                        {
+                            return false;
+                        }
+
+                        if (CapturedAfter(c, tapId, v, out var tap))
+                        {
+                            return tap.Scope != TapScope.Survived || !MayAppend(c, v);
+                        }
+
+                        return order < capturedFrom && !MaySkip(v) && appendOrders.GetViewBetween(order, (int)Math.Min(until, int.MaxValue)).Count == 0;
+                    });
+                Scope($"tap '{tapId}' reading feature '{name}'", pointer, deciding, tapId, mayBreak: mayBreak);
 
                 // A row source between the last reader and the tap leaves the rows it appends without the feature: one
                 // such position decides it with the readers. Only one that may run before the tap is captured. Orders
@@ -1952,9 +2269,10 @@ public sealed class PlanBuilder
                 // fallback a later node also falls back to, still counts (see docs/decisions/experiments.md).
                 foreach (var rowSource in rowSources)
                 {
-                    if (Earliest(rowSource) is { } earliest && earliest <= latest)
+                    if (AppendsAt(rowSource).Earliest <= until)
                     {
-                        Scope($"tap '{tapId}' reading feature '{name}' and row source '{rowSource}'", pointer, With(deciding, new[] { rowSource }), tapId);
+                        Scope($"tap '{tapId}' reading feature '{name}' and row source '{rowSource}'", pointer, With(deciding, new[] { rowSource }), tapId,
+                            mayBreak: mayBreak);
                     }
                 }
             }
@@ -2947,4 +3265,24 @@ public sealed class PlanBuilder
 /// <param name="Pointer">Where the subject is declared: a column, a node or a tap.</param>
 /// <param name="Nodes">Node ids (timeline nodes and fallbacks) whose variants decide the rule.</param>
 /// <param name="Taps">Tap ids whose variants decide it.</param>
-public sealed record DataFlowScope(string Subject, string Pointer, IReadOnlyCollection<string> Nodes, IReadOnlyCollection<string> Taps);
+public sealed record DataFlowScope(string Subject, string Pointer, IReadOnlyCollection<string> Nodes, IReadOnlyCollection<string> Taps)
+{
+    /// <summary>
+    /// Whether a combination can still break the rule, given the variants chosen so far: false only when no combination
+    /// with those variants does, whatever the nodes and taps not yet chosen take. Null when the scope has no such
+    /// test: every combination of its variants may break the rule.
+    /// </summary>
+    internal Func<IVariantChoice, bool>? MayBreak { get; init; }
+}
+
+/// <summary>The variants a search over arm combinations has chosen so far (<see cref="DataFlowScope.MayBreak"/>).</summary>
+internal interface IVariantChoice
+{
+    /// <returns>False while the arms chosen so far do not decide the node's variant. True with the variant, null when
+    /// the node is absent.</returns>
+    bool TryNode(string nodeId, out CompiledNode? variant);
+
+    /// <returns>False while the arms chosen so far do not decide the tap's variant. True with the variant, null when
+    /// the tap is absent.</returns>
+    bool TryTap(string tapId, out CompiledTap? variant);
+}

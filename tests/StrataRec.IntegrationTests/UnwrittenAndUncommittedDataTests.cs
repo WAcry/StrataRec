@@ -438,7 +438,7 @@ public sealed class UnwrittenAndUncommittedDataTests
         public bool Fails { get; init; }
     }
 
-    private sealed class RowsFactory : IOperatorFactory
+    internal sealed class RowsFactory : IOperatorFactory
     {
         public OperatorDescriptor Descriptor { get; } = new("Rows", 1, Effects.RowSource, typeof(RowsConfig), "Appends fixed ids.");
 

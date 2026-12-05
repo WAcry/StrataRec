@@ -33,11 +33,19 @@ public sealed class GeneratedExperimentTests
         var (request, layers, description) = Generate(seed, host.Request, host.Environment);
         var combinations = Combinations(layers);
 
-        var unified = PlanCompiler.Compile(request, host.Environment);
+        if (AcceptsWhatEveryCombinationAccepts(request, combinations, host.Environment, description))
+        {
+            await ServesEachCombinationAsItsMergedCompile(host, request, combinations, description);
+        }
+    }
+
+    internal static bool AcceptsWhatEveryCombinationAccepts(PlanCompileRequest request, List<string[]> combinations, PlanEnvironment environment, string description)
+    {
+        var unified = PlanCompiler.Compile(request, environment);
         var refused = new List<string>();
         foreach (var arms in combinations)
         {
-            var merged = PlanCompiler.CompileMerged(request, arms, host.Environment);
+            var merged = PlanCompiler.CompileMerged(request, arms, environment);
             if (!merged.Succeeded)
             {
                 refused.Add($"[{string.Join(", ", arms)}]: {string.Join("; ", merged.Diagnostics.Where(d => d.IsError))}");
@@ -58,10 +66,7 @@ public sealed class GeneratedExperimentTests
                 $"The unified plan refused what every combination accepts:\n{string.Join("\n", errors)}\n{description}");
         }
 
-        if (unified.Succeeded)
-        {
-            await ServesEachCombinationAsItsMergedCompile(host, request, combinations, description);
-        }
+        return unified.Succeeded;
     }
 
     private static async Task ServesEachCombinationAsItsMergedCompile(
@@ -92,7 +97,7 @@ public sealed class GeneratedExperimentTests
     private static string Describe(PipelineResult result) =>
         string.Join(";", result.Items.Select(i => $"{i.Rank}:{i.Id}:{string.Join(",", i.Columns.OrderBy(c => c.Key).Select(c => $"{c.Key}={c.Value}"))}"));
 
-    private static List<string[]> Combinations(List<List<string>> layers)
+    internal static List<string[]> Combinations(List<List<string>> layers)
     {
         var combinations = new List<string[]> { Array.Empty<string>() };
         foreach (var arms in layers)
@@ -220,7 +225,7 @@ public sealed class GeneratedExperimentTests
         return (request, layers.Values.ToList(), $"seed {seed}:\n  " + string.Join("\n  ", described));
     }
 
-    private static bool ValidAlone(PlanCompileRequest sample, PipelineArtifact pipeline, JsonObject patch, PlanEnvironment environment)
+    internal static bool ValidAlone(PlanCompileRequest sample, PipelineArtifact pipeline, JsonObject patch, PlanEnvironment environment)
     {
         var probe = new PlanCompileRequest
         {
@@ -231,7 +236,7 @@ public sealed class GeneratedExperimentTests
         return PlanCompiler.CompileMerged(probe, ["probe/t"], environment).Succeeded;
     }
 
-    private static ExperimentArtifact Experiment(string id, Dictionary<string, JsonObject> arms) => new()
+    internal static ExperimentArtifact Experiment(string id, Dictionary<string, JsonObject> arms) => new()
     {
         ExperimentId = id, PipelineId = "home_feed", Owner = "t", Description = "d", ExpiresAt = "2099-01-01", Arms = arms,
     };
@@ -332,7 +337,7 @@ public sealed class GeneratedExperimentTests
 
     private static string Stat(Random random) => random.Next(2) == 0 ? "stat.a" : "stat.b";
 
-    private static JsonObject Filter(int order, string predicate) => new()
+    internal static JsonObject Filter(int order, string predicate) => new()
     {
         ["order"] = order, ["op"] = "ExpressionFilter@1", ["config"] = new JsonObject { ["predicate"] = predicate },
     };
@@ -373,9 +378,9 @@ public sealed class GeneratedExperimentTests
 
     private static readonly int[] Orders = [460, 505, 508, 510, 513, 514, 516, 517, 525, 530, 540];
 
-    private static JsonObject Patch(string section, string id, JsonNode? value) => new() { [section] = new JsonObject { [id] = value } };
+    internal static JsonObject Patch(string section, string id, JsonNode? value) => new() { [section] = new JsonObject { [id] = value } };
 
-    private static void Merge(JsonObject target, JsonObject patch)
+    internal static void Merge(JsonObject target, JsonObject patch)
     {
         foreach (var (key, value) in patch.ToList())
         {

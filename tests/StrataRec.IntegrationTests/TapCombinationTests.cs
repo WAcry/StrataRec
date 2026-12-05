@@ -84,12 +84,15 @@ public sealed class TapCombinationTests
         Assert.Equal("eu", Single(result.LogBatches, "served").Context.Single(c => c.Name == "region").Value.AsString()); // DE's region
     }
 
-    [Fact]
-    public void PastTheLimit_AContextFeatureThatOnlyThreeArmsTogetherStopReading_IsRejected()
+    /// <summary>The second case has three layers alone and a limit below their eight combinations: the scope is searched, not counted.</summary>
+    [Theory]
+    [InlineData(10, null)]
+    [InlineData(0, 4)]
+    public void PastTheLimit_AContextFeatureThatOnlyThreeArmsTogetherStopReading_IsRejected(int extraLayers, int? maxCombinationsChecked)
     {
         // ctx_reader reads the feature unless a, b and c are all on; it writes nothing, orders alone and has no fallback,
         // so only the tap's scope for the feature joins its three layers.
-        var (request, environment) = ContextReader(extraLayers: 10);
+        var (request, environment) = ContextReader(extraLayers, maxCombinationsChecked);
         foreach (var pair in new[] { new[] { "a/t", "b/t" }, new[] { "a/t", "c/t" }, new[] { "b/t", "c/t" } })
         {
             var merged = PlanCompiler.CompileMerged(request, pair, environment);
@@ -105,18 +108,6 @@ public sealed class TapCombinationTests
         Assert.False(unified.Succeeded);
         var error = Assert.Single(unified.Diagnostics, d => d.IsError);
         Assert.Equal(("TAP_FEATURE_NOT_FETCHED", "/log_taps/served"), (error.Code, error.Pointer));
-    }
-
-    [Fact]
-    public void AContextFeatureScopeOverTheLimit_IsAnErrorAtTheTap()
-    {
-        var (request, environment) = ContextReader(extraLayers: 0, maxCombinationsChecked: 4);
-
-        var unified = PlanCompiler.Compile(request, environment);
-
-        var error = Assert.Single(unified.Diagnostics, d => d.IsError);
-        Assert.Equal(("COMBINATION_CHECK_LIMIT", "/log_taps/served"), (error.Code, error.Pointer));
-        Assert.Contains("context feature 'user.tenure_days'", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]
