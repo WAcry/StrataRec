@@ -37,14 +37,14 @@ public sealed class CategoryBoostConfig
 /// <item>It only writes a column, so it declares <see cref="Effects.ColumnWriter"/> and nothing else; the engine
 /// enforces the declaration.</item>
 /// <item>Compile does every check, once per node variant: the config, the columns it reads (so the features it needs
-/// are fetched before it runs) and the column it writes. The request path checks only what a request decides: whether
-/// the score column was produced.</item>
+/// are fetched before it runs) and the column it writes, each with the types it takes. The request path checks
+/// nothing again.</item>
 /// <item>The compiled operator is immutable and shared by every request. Buffers come from the request's
 /// <see cref="Core.Memory.RequestMemory"/>; per row it allocates nothing.</item>
 /// <item>A row whose category is missing keeps its score: this operator's stated rule, not a default standing in for
 /// the category.</item>
 /// <item>It does no I/O, so it has nothing to cancel; a long CPU loop would check
-/// <see cref="OperatorContext.CancellationToken"/>. A service is called through <see cref="OperatorContext.CallAsync"/>
+/// <see cref="OperatorContext.CancellationToken"/>. A service is called through <c>OperatorContext.CallAsync</c>
 /// (<see cref="StockFilterFactory"/> is one).</item>
 /// </list>
 /// </remarks>
@@ -62,26 +62,9 @@ public sealed class CategoryBoostFactory : IOperatorFactory
         }
 
         // Reads before the write: when output_col is a flow column that score_col also names, the read resolves to the
-        // version before this node.
-        if (!context.TryReadColumn(config.ScoreCol, "/score_col", out var score, requireNonNullable: true)
-            || !context.TryReadColumn(config.CategoryCol, "/category_col", out var category))
-        {
-            return null;
-        }
-
-        var ok = true;
-        if (!score.Type.IsFloat)
-        {
-            context.Error("/score_col", "COLUMN_TYPE_MISMATCH", $"Score column '{score.Name}' must be float32 or float64, not {score.Type}.");
-            ok = false;
-        }
-
-        if (category.Type.Kind != StorageKind.String)
-        {
-            context.Error("/category_col", "COLUMN_TYPE_MISMATCH", $"Category column '{category.Name}' must be a string column, not {category.Type}.",
-                "use a string feature or column such as item.category");
-            ok = false;
-        }
+        // version before this node. Each names the types the operator takes; a column of another type is an error at its key.
+        var ok = context.TryReadColumn(config.ScoreCol, "/score_col", ColumnKinds.Float, out var score, requireNonNullable: true);
+        ok &= context.TryReadColumn(config.CategoryCol, "/category_col", ColumnKinds.String, out var category);
 
         // Checked in ordinal order, so the errors do not depend on how the JSON object was written. The map is built once
         // here and only read by requests, which a Dictionary allows from any number of threads.
@@ -101,14 +84,8 @@ public sealed class CategoryBoostFactory : IOperatorFactory
             boosts[name] = factor;
         }
 
-        if (!ok || !context.TryWriteColumn(config.OutputCol, "/output_col", null, out var output))
+        if (!ok || !context.TryWriteColumn(config.OutputCol, "/output_col", ColumnKinds.Float, out var output))
         {
-            return null;
-        }
-
-        if (!output.Type.IsFloat)
-        {
-            context.Error("/output_col", "COLUMN_TYPE_MISMATCH", $"Output column '{output.Name}' must be float32 or float64, not {output.Type}.");
             return null;
         }
 
@@ -125,34 +102,25 @@ public sealed class CategoryBoostFactory : IOperatorFactory
                 return ValueTask.CompletedTask;
             }
 
-            if (context.Read(score) is not { } scores)
-            {
-                context.Fail($"score column '{score.Name}' was not produced in this request");
-                return ValueTask.CompletedTask;
-            }
+            // The scores as float64, whichever width the column has; the result is written back in the output's width.
+            var boosted = context.Memory.Rent<double>(rows.Length).AsSpan(0, rows.Length);
+            context.ReadFloats(score, rows, boosted);
 
             // A string column holds a string reference per row, and the rows of one category usually share an instance
             // (the local table's, or the one a connector interned), so a row holding the previous row's instance reuses
             // its factor without a lookup.
-            var categories = context.Read(category) as StringColumn;
-            var memory = context.Memory;
-
-            var floats = scores as ScalarColumn<float>;
-            var doubles = scores as ScalarColumn<double>;
-            if (floats is null && doubles is null)
+            if (context.Read(category) is StringColumn categories)
             {
-                throw new InvalidOperationException($"Score column '{score.Name}' must be float32 or float64.");
-            }
-
-            var boosted = memory.Rent<double>(rows.Length);
-            string? last = null;
-            var lastFactor = 1.0;
-            for (var i = 0; i < rows.Length; i++)
-            {
-                var row = rows[i];
-                var factor = 1.0;
-                if (categories is not null && categories.IsValid(row))
+                string? last = null;
+                var lastFactor = 1.0;
+                for (var i = 0; i < rows.Length; i++)
                 {
+                    var row = rows[i];
+                    if (!categories.IsValid(row))
+                    {
+                        continue;
+                    }
+
                     var value = categories.Get(row);
                     if (!ReferenceEquals(value, last))
                     {
@@ -160,32 +128,11 @@ public sealed class CategoryBoostFactory : IOperatorFactory
                         lastFactor = boosts.TryGetValue(value, out var listed) ? listed : 1.0;
                     }
 
-                    factor = lastFactor;
+                    boosted[i] *= lastFactor;
                 }
-
-                boosted[i] = factor * (floats is not null ? floats[row] : doubles![row]);
             }
 
-            switch (context.Output(output))
-            {
-                case ScalarColumn<float> f:
-                    for (var i = 0; i < rows.Length; i++)
-                    {
-                        f.Set(rows[i], (float)boosted[i]);
-                    }
-
-                    break;
-                case ScalarColumn<double> d:
-                    for (var i = 0; i < rows.Length; i++)
-                    {
-                        d.Set(rows[i], boosted[i]);
-                    }
-
-                    break;
-                default:
-                    throw new InvalidOperationException($"Output column '{output.Name}' must be float32 or float64.");
-            }
-
+            context.WriteFloats(output, rows, boosted);
             return ValueTask.CompletedTask;
         }
     }

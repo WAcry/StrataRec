@@ -13,7 +13,7 @@ namespace StrataRec.Pipeline.Operators;
 /// </summary>
 /// <remarks>
 /// <para>Every version a request may use is in <see cref="Versions"/>, so the operator checks each one's signature at
-/// load (<see cref="Signature"/>). Calls go through <see cref="OperatorContext.CallAsync"/> with the request's seed
+/// load (<see cref="Signature"/>). Calls go through <see cref="OperatorContext.CallAsync(BoundService, ServiceCall, ServiceResponse)"/> with the request's seed
 /// (<c>ctx.request.seed</c>), so they are bounded, measured, recorded and replayed like every other model call.</para>
 /// </remarks>
 public sealed class BoundModel
@@ -117,7 +117,7 @@ public sealed class BoundModel
     }
 
     /// <summary>
-    /// Sends one call through <see cref="OperatorContext.CallAsync"/> with the request's seed and, for a generative call,
+    /// Sends one call through <see cref="OperatorContext.CallAsync(BoundService, ServiceCall, ServiceResponse)"/> with the request's seed and, for a generative call,
     /// <paramref name="maxOutputTokens"/>. <paramref name="rows"/> are the physical rows of the batch for a call whose
     /// outputs are per row (its items), or empty for a call recorded and replayed by the digest of its whole input;
     /// <paramref name="outputs"/> name the outputs the operator reads.

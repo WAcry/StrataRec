@@ -168,15 +168,9 @@ public sealed class CompositeMultiplierScorerFactory : IOperatorFactory
         var multipliers = CompileTerms(context, config.Multipliers, "/multipliers/", options);
         var addends = CompileTerms(context, config.Addends, "/addends/", options);
         if (baseExpr is null || multipliers is null || addends is null
-            || !context.TryWriteColumn(config.OutputCol, "/output_col", null, out var output))
+            || !context.TryWriteColumn(config.OutputCol, "/output_col", ColumnKinds.Float, out var output,
+                hint: $"declare '{config.OutputCol}' as float64 or float32 under /columns: {context.Descriptor.Id} writes scores"))
         {
-            return null;
-        }
-
-        if (!output.Type.IsFloat)
-        {
-            context.Error("/output_col", "COLUMN_TYPE_MISMATCH", $"Output column '{config.OutputCol}' must be float32 or float64, not {output.Type}.",
-                $"declare '{config.OutputCol}' as float64 or float32 under /columns: {context.Descriptor.Id} writes scores");
             return null;
         }
 

@@ -24,6 +24,25 @@ public enum StorageKind : byte
 }
 
 /// <summary>
+/// The scalar kinds an operator takes for a column it reads or writes (<see cref="ColumnType.IsOneOf"/>). A list
+/// column is none of them.
+/// </summary>
+[Flags]
+public enum ColumnKinds
+{
+    None = 0,
+    Bool = 1 << (StorageKind.Bool - 1),
+    Int32 = 1 << (StorageKind.Int32 - 1),
+    Int64 = 1 << (StorageKind.Int64 - 1),
+    Float32 = 1 << (StorageKind.Float32 - 1),
+    Float64 = 1 << (StorageKind.Float64 - 1),
+    String = 1 << (StorageKind.String - 1),
+    Integer = Int32 | Int64,
+    Float = Float32 | Float64,
+    Number = Integer | Float,
+}
+
+/// <summary>
 /// A storage type plus nullability, e.g. <c>float32?</c>, <c>list&lt;float32&gt;</c>, <c>list&lt;float32,64&gt;</c>.
 /// Expression evaluation works on the <see cref="Promoted"/> form (int32→int64, float32→float64, and the same for a
 /// list's elements).
@@ -83,6 +102,9 @@ public readonly struct ColumnType : IEquatable<ColumnType>
     public bool IsFloat => Kind is StorageKind.Float32 or StorageKind.Float64;
 
     public bool IsList => Kind == StorageKind.List;
+
+    /// <summary>True for a scalar of one of <paramref name="kinds"/>, nullable or not; false for every list.</summary>
+    public bool IsOneOf(ColumnKinds kinds) => Kind is >= StorageKind.Bool and <= StorageKind.String && ((int)kinds & (1 << (Kind - StorageKind.Bool))) != 0;
 
     /// <summary>True for a list whose type fixes its length (<c>list&lt;E,N&gt;</c>).</summary>
     public bool IsFixedLength => FixedLength > 0;
@@ -338,6 +360,26 @@ public readonly struct ColumnType : IEquatable<ColumnType>
         StorageKind.String => "string",
         _ => "<unknown>",
     };
+
+    /// <summary>The kinds as a message names them: <c>float32 or float64</c>, <c>int32, int64 or string</c>.</summary>
+    public static string NamesOf(ColumnKinds kinds)
+    {
+        var names = new List<string>();
+        for (var kind = StorageKind.Bool; kind <= StorageKind.String; kind++)
+        {
+            if (new ColumnType(kind).IsOneOf(kinds))
+            {
+                names.Add(ScalarName(kind));
+            }
+        }
+
+        return names.Count switch
+        {
+            0 => "no type",
+            1 => names[0],
+            _ => string.Join(", ", names.GetRange(0, names.Count - 1)) + " or " + names[^1],
+        };
+    }
 
     public override string ToString()
     {

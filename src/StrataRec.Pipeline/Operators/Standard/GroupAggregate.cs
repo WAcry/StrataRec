@@ -89,14 +89,9 @@ public sealed class GroupAggregateFactory : IOperatorFactory
         var groupFailed = false;
         if (config.GroupCol is not null)
         {
-            if (!context.TryReadColumn(config.GroupCol, "/group_col", out var g))
+            if (!context.TryReadColumn(config.GroupCol, "/group_col", ColumnKinds.Integer | ColumnKinds.String, out var g,
+                    hint: "group by a column that names a group, such as an id or a category (a float is a measurement, and equal values would be a coincidence)"))
             {
-                groupFailed = true;
-            }
-            else if (g.Type.Kind is not (StorageKind.Int64 or StorageKind.Int32 or StorageKind.String))
-            {
-                context.Error("/group_col", "COLUMN_TYPE_MISMATCH", $"Group column '{config.GroupCol}' must be int64, int32 or string, not {g.Type}.",
-                    "group by a column that names a group, such as an id or a category (a float is a measurement, and equal values would be a coincidence)");
                 groupFailed = true;
             }
             else
@@ -154,14 +149,9 @@ public sealed class GroupAggregateFactory : IOperatorFactory
                 $"add \"value_col\", e.g. \"value_col\": \"score.final\"" + (function == Function.Rank ? "" : "; count needs none"));
             return Unusable(context, name);
         }
-        else if (!context.TryReadColumn(spec.ValueCol, at + "/value_col", out var v))
+        else if (!context.TryReadColumn(spec.ValueCol, at + "/value_col", ColumnKinds.Number, out var v,
+                     hint: "give an int32, int64, float32 or float64 column; to count the rows of a group, use \"fn\": \"count\" without value_col"))
         {
-            return Unusable(context, name);
-        }
-        else if (!v.Type.IsNumeric)
-        {
-            context.Error(at + "/value_col", "COLUMN_TYPE_MISMATCH", $"{spec.Fn} reads a numeric column, and '{spec.ValueCol}' is {v.Type}.",
-                "give an int32, int64, float32 or float64 column; to count the rows of a group, use \"fn\": \"count\" without value_col");
             return Unusable(context, name);
         }
         else

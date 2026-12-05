@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Numerics.Tensors;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -194,6 +195,107 @@ public static class ColumnValues
         for (var i = 0; i < source.Length; i++)
         {
             destination[i] = (float)source[i];
+        }
+    }
+
+    /// <summary>
+    /// The values of a numeric column (int32, int64, float32 or float64) at <paramref name="rows"/>, as float64:
+    /// <c>values[i]</c> is the value of <c>rows[i]</c>, NaN where the row has none. An int64 beyond 2^53 is rounded to
+    /// the nearest float64.
+    /// </summary>
+    /// <param name="present">Empty, or one flag per row: whether the row has a value.</param>
+    /// <returns>How many of the rows have no value.</returns>
+    /// <exception cref="InvalidOperationException">The column is not numeric.</exception>
+    public static int ReadFloats(ColumnBuffer column, ReadOnlySpan<int> rows, Span<double> values, Span<bool> present = default)
+    {
+        values = values[..rows.Length];
+        switch (column)
+        {
+            case ScalarColumn<double> c: Widen(c.Values, rows, values); break;
+            case ScalarColumn<float> c: Widen(c.Values, rows, values); break;
+            case ScalarColumn<long> c: Widen(c.Values, rows, values); break;
+            case ScalarColumn<int> c: Widen(c.Values, rows, values); break;
+            default: throw new InvalidOperationException($"A {column.Type} column is not read as numbers: it is not int32, int64, float32 or float64.");
+        }
+
+        if (!present.IsEmpty)
+        {
+            present = present[..rows.Length];
+            present.Fill(true);
+        }
+
+        if (column.Validity is not { } validity)
+        {
+            return 0;
+        }
+
+        var missing = 0;
+        for (var i = 0; i < rows.Length; i++)
+        {
+            if (!Bits.Get(validity, rows[i]))
+            {
+                missing++;
+                values[i] = double.NaN;
+                if (!present.IsEmpty)
+                {
+                    present[i] = false;
+                }
+            }
+        }
+
+        return missing;
+    }
+
+    private static void Widen<T>(T[] source, ReadOnlySpan<int> rows, Span<double> values)
+        where T : unmanaged, INumber<T>
+    {
+        for (var i = 0; i < rows.Length; i++)
+        {
+            values[i] = double.CreateTruncating(source[rows[i]]);
+        }
+    }
+
+    /// <summary>
+    /// Writes <c>values[i]</c> to <c>rows[i]</c> of a float32 or float64 column, as the column holds it (a float32
+    /// column's rounded; beyond its range is an infinity, which the non-finite rule then handles).
+    /// </summary>
+    /// <param name="present">Empty to write every row, or one flag per row: a row whose flag is false is left missing.</param>
+    /// <exception cref="InvalidOperationException">The column is not float32 or float64.</exception>
+    public static void WriteFloats(ColumnBuffer column, ReadOnlySpan<int> rows, ReadOnlySpan<double> values, ReadOnlySpan<bool> present = default)
+    {
+        values = values[..rows.Length];
+        switch (column)
+        {
+            case ScalarColumn<double> c:
+                var doubles = c.Values;
+                for (var i = 0; i < rows.Length; i++)
+                {
+                    doubles[rows[i]] = values[i];
+                }
+
+                break;
+            case ScalarColumn<float> c:
+                var floats = c.Values;
+                for (var i = 0; i < rows.Length; i++)
+                {
+                    floats[rows[i]] = (float)values[i];
+                }
+
+                break;
+            default:
+                throw new InvalidOperationException($"A {column.Type} column is not written as floats: it is not float32 or float64.");
+        }
+
+        if (present.IsEmpty)
+        {
+            column.SetValid(rows);
+            return;
+        }
+
+        present = present[..rows.Length];
+        for (var i = 0; i < rows.Length; i++)
+        {
+            column.SetValidity(rows[i], present[i]);
         }
     }
 

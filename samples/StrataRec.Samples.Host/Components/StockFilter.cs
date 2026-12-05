@@ -74,30 +74,21 @@ public sealed class StockFilterFactory : IOperatorFactory
                 return;
             }
 
-            var call = new ServiceCall
-            {
-                Service = service.Name,
-                BatchSize = count,
-                Items = context.KeysOf(rows),
-                Outputs = outputs,
-                RequestId = context.RequestId,
-            };
             var response = new ServiceResponse(context.Memory);
-            var status = await context.CallAsync(service, call, response);
+            var status = await context.CallAsync(service, rows, outputs, response);
             if (!status.Succeeded)
             {
                 context.Fail($"service '{service.Name}': {status.Error}");
                 return;
             }
 
-            var keep = outputs[0];
-            if (!response.TryGetValues(keep, out var values) || values.ElementType != TensorElementType.Bool || values.Length != count)
+            if (!response.TryGetValues<bool>(outputs[0], count, out var values, out var problem))
             {
-                context.Fail($"service '{service.Name}' answered no '{keep}' of one bool per row ({count} rows)");
+                context.Fail($"service '{service.Name}' answered {problem}");
                 return;
             }
 
-            var keepFlags = values.Bool.Span;
+            var keepFlags = values.Span;
             var kept = 0;
             foreach (var flag in keepFlags)
             {

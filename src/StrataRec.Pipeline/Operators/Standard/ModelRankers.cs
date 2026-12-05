@@ -133,7 +133,7 @@ public sealed class PairwiseRankerFactory : IOperatorFactory
                 if (n == 1 && scoreCol is { } single)
                 {
                     // One row has no other row to win against: its score is the empty sum.
-                    RankerColumns.Write(context, single, context.LiveRows[..1], [0.0]);
+                    context.WriteFloats(single, context.LiveRows[..1], [0.0]);
                 }
 
                 return;
@@ -202,7 +202,7 @@ public sealed class PairwiseRankerFactory : IOperatorFactory
 
             if (scoreCol is { } column)
             {
-                RankerColumns.Write(context, column, rows.AsSpan(0, n), scores.AsSpan(0, n));
+                context.WriteFloats(column, rows.AsSpan(0, n), scores.AsSpan(0, n));
             }
 
             RowRanking.Sort(rows.AsSpan(0, n), scores.AsSpan(0, n), context.Table, memory);
@@ -370,7 +370,7 @@ public sealed class ListwiseRerankerFactory : IOperatorFactory
 
             if (scoreCol is { } column)
             {
-                RankerColumns.Write(context, column, rows.AsSpan(0, n), scores.AsSpan(0, n));
+                context.WriteFloats(column, rows.AsSpan(0, n), scores.AsSpan(0, n));
             }
 
             RowRanking.Sort(rows.AsSpan(0, n), scores.AsSpan(0, n), context.Table, memory);
@@ -412,30 +412,6 @@ internal static class RankerColumns
 
         column = written;
         return ok;
-    }
-
-    /// <summary>Writes each row's score; rows not written stay missing.</summary>
-    public static void Write(OperatorContext context, OutputColumn column, ReadOnlySpan<int> rows, ReadOnlySpan<double> scores)
-    {
-        switch (context.Output(column))
-        {
-            case ScalarColumn<float> f:
-                for (var i = 0; i < rows.Length; i++)
-                {
-                    f.Set(rows[i], (float)scores[i]);
-                }
-
-                break;
-            case ScalarColumn<double> d:
-                for (var i = 0; i < rows.Length; i++)
-                {
-                    d.Set(rows[i], scores[i]);
-                }
-
-                break;
-            default:
-                throw new InvalidOperationException($"Score column '{column.Name}' is {column.Type}, not float32? or float64?.");
-        }
     }
 }
 

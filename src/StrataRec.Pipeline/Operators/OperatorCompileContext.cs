@@ -131,7 +131,19 @@ public sealed class OperatorCompileContext
 
     /// <summary>Resolves a column name (without <c>col.</c>) the operator reads.</summary>
     /// <param name="configKey">Pointer suffix under <c>/config</c> for diagnostics, e.g. <c>/score_col</c>.</param>
-    public bool TryReadColumn(string name, string configKey, out ColumnRef column, bool requireNonNullable = false)
+    public bool TryReadColumn(string name, string configKey, out ColumnRef column, bool requireNonNullable = false) =>
+        TryReadColumn(name, configKey, null, out column, requireNonNullable, null);
+
+    /// <summary>
+    /// Resolves a column name (without <c>col.</c>) the operator reads as one of <paramref name="kinds"/>: a column of
+    /// another type, a list among them, is an error at <paramref name="configKey"/>.
+    /// </summary>
+    /// <param name="configKey">Pointer suffix under <c>/config</c> for diagnostics, e.g. <c>/score_col</c>.</param>
+    /// <param name="hint">The fix a column of another type is reported with, when the operator has a better one than naming the types.</param>
+    public bool TryReadColumn(string name, string configKey, ColumnKinds kinds, out ColumnRef column, bool requireNonNullable = false, string? hint = null) =>
+        TryReadColumn(name, configKey, (ColumnKinds?)kinds, out column, requireNonNullable, hint);
+
+    private bool TryReadColumn(string name, string configKey, ColumnKinds? kinds, out ColumnRef column, bool requireNonNullable, string? hint)
     {
         column = default;
         if (!_scope.TryResolve("col." + name, out var symbol))
@@ -144,6 +156,13 @@ public sealed class OperatorCompileContext
 
             Error(configKey, "COLUMN_UNKNOWN", $"Column '{name}' is not declared, produced or a catalog feature.",
                 NameSuggestions.DidYouMean(name, _schema.KnownColumnNames()));
+            return false;
+        }
+
+        if (kinds is { } taken && !symbol.Type.IsOneOf(taken))
+        {
+            Error(configKey, "COLUMN_TYPE_MISMATCH", $"Column '{name}' is {symbol.Type}, but {Descriptor.Id} reads {ColumnType.NamesOf(taken)} here.",
+                hint ?? $"name a column or feature of type {ColumnType.NamesOf(taken)}");
             return false;
         }
 
@@ -172,7 +191,29 @@ public sealed class OperatorCompileContext
     /// </summary>
     /// <exception cref="InvalidOperationException">The operator declares neither <see cref="Effects.ColumnWriter"/> nor
     /// <see cref="Effects.RowSource"/>.</exception>
-    public bool TryWriteColumn(string name, string configKey, ColumnType? implicitType, out OutputColumn column)
+    public bool TryWriteColumn(string name, string configKey, ColumnType? implicitType, out OutputColumn column) =>
+        TryWriteColumn(name, configKey, implicitType, null, out column, null);
+
+    /// <summary>
+    /// Resolves a column the operator writes as one of <paramref name="kinds"/>: a column declared with another type, a
+    /// list among them, is an error at <paramref name="configKey"/>. Otherwise as
+    /// <see cref="TryWriteColumn(string, string, ColumnType?, out OutputColumn)"/>.
+    /// </summary>
+    /// <param name="hint">The fix a column of another type is reported with, when the operator has a better one than naming the types.</param>
+    /// <exception cref="ArgumentException"><paramref name="implicitType"/> is not one of <paramref name="kinds"/>.</exception>
+    /// <exception cref="InvalidOperationException">The operator declares neither <see cref="Effects.ColumnWriter"/> nor
+    /// <see cref="Effects.RowSource"/>.</exception>
+    public bool TryWriteColumn(string name, string configKey, ColumnKinds kinds, out OutputColumn column, ColumnType? implicitType = null, string? hint = null)
+    {
+        if (implicitType is { } type && !type.IsOneOf(kinds))
+        {
+            throw new ArgumentException($"Operator '{Descriptor.Id}' would declare '{name}' as {type}, which is not {ColumnType.NamesOf(kinds)}.", nameof(implicitType));
+        }
+
+        return TryWriteColumn(name, configKey, implicitType, kinds, out column, hint);
+    }
+
+    private bool TryWriteColumn(string name, string configKey, ColumnType? implicitType, ColumnKinds? kinds, out OutputColumn column, string? hint)
     {
         if ((Descriptor.Effects & (Effects.ColumnWriter | Effects.RowSource)) == 0)
         {
@@ -210,6 +251,13 @@ public sealed class OperatorCompileContext
         {
             Error(configKey, "COLUMN_NOT_WRITABLE", $"'{name}' is a {logical.Kind.ToString().ToLowerInvariant()} column and cannot be written by a node.",
                 "write a new column under score.* or another node-output namespace");
+            return false;
+        }
+
+        if (kinds is { } taken && !logical.Type.IsOneOf(taken))
+        {
+            Error(configKey, "COLUMN_TYPE_MISMATCH", $"Column '{name}' is {logical.Type}, but {Descriptor.Id} writes {ColumnType.NamesOf(taken)} here.",
+                hint ?? $"declare '{name}' under /columns as {ColumnType.NamesOf(taken)}, or name another column");
             return false;
         }
 
@@ -779,7 +827,7 @@ public sealed class OperatorCompileContext
 
     /// <summary>
     /// Resolves a name the operator reads outside an expression (<c>col.x</c>, <c>ctx.request.y</c>, <c>param.z</c>)
-    /// and records the read, as <see cref="CompileExpression"/>, <see cref="TryReadColumn"/> and <see cref="TryParam"/>
+    /// and records the read, as <see cref="CompileExpression"/>, <see cref="TryReadColumn(string, string, out ColumnRef, bool)"/> and <see cref="TryParam"/>
     /// do for theirs: the fetch planner then fetches a feature before the node runs, and data-flow validation and
     /// experiment footprints see the read.
     /// </summary>

@@ -7,7 +7,7 @@ namespace StrataRec.Pipeline.Operators;
 /// <summary>
 /// A service a node calls, bound at compile time (<see cref="OperatorCompileContext.Service"/>): its client, shared with
 /// every plan of the same binding, the role it plays for the node, and its binding's timeout. Immutable and
-/// shared by every request of the node; calls go through <see cref="OperatorContext.CallAsync"/>.
+/// shared by every request of the node; calls go through <see cref="OperatorContext.CallAsync(BoundService, ServiceCall, ServiceResponse)"/>.
 /// </summary>
 public sealed class BoundService
 {

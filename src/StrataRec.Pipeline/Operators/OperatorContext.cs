@@ -25,11 +25,11 @@ namespace StrataRec.Pipeline.Operators;
 /// </summary>
 /// <remarks>
 /// <para>The attempt has an absolute deadline, its time budget, and <see cref="CancellationToken"/> is cancelled at it
-/// or with the caller's token. <see cref="CallAsync"/> waits for a service no longer than the deadline (or the call's
+/// or with the caller's token. <see cref="CallAsync(BoundService, ServiceCall, ServiceResponse)"/> waits for a service no longer than the deadline (or the call's
 /// own timeout) and the caller allow, whether or not the client honours its token. A client still running then is
 /// abandoned: it keeps the request memory held until it really completes, and nothing it writes afterwards is read. An
 /// attempt whose operator returns only after the deadline has timed out all the same.</para>
-/// <para>Custom operators doing their own I/O outside <see cref="CallAsync"/> are responsible for bounding it: by
+/// <para>Custom operators doing their own I/O outside <see cref="CallAsync(BoundService, ServiceCall, ServiceResponse)"/> are responsible for bounding it: by
 /// <see cref="CancellationToken"/> when the client honours it, or by waiting no longer than <see cref="BudgetRemaining"/>
 /// and keeping every buffer the client may still write alive (through <see cref="RequestMemory.Hold"/>) until it completes.
 /// Such I/O is also not recorded or replayed.</para>
@@ -151,6 +151,51 @@ public sealed class OperatorContext : IServiceCallScope
 
         return _state.Table.GetOrCreateSlot(slot);
     }
+
+    /// <summary>
+    /// The values of a numeric column (int32, int64, float32 or float64) at <paramref name="rows"/>, as float64:
+    /// <c>values[i]</c> is the value of <c>rows[i]</c>. An int64 beyond 2^53 is rounded to the nearest float64.
+    /// </summary>
+    /// <param name="present">One flag per row for a column that may lack values: whether the row has one; a row without
+    /// one, or every row of a column not produced in this request, reads as NaN. Empty for a column the operator
+    /// resolved with <c>requireNonNullable</c>.</param>
+    /// <exception cref="InvalidOperationException">Without <paramref name="present"/>: the column is nullable, or a row
+    /// has no value. The column is not numeric.</exception>
+    public void ReadFloats(in ColumnRef column, ReadOnlySpan<int> rows, Span<double> values, Span<bool> present = default)
+    {
+        if (present.IsEmpty && column.Type.Nullable)
+        {
+            throw new InvalidOperationException(
+                $"Node '{NodeId}' reads column '{column.Name}' ({column.Type}) without 'present': pass it to learn which rows have a value, "
+                + "or resolve the column with requireNonNullable.");
+        }
+
+        if (Read(column) is not { } buffer)
+        {
+            if (present.IsEmpty && !rows.IsEmpty)
+            {
+                throw new InvalidOperationException($"Column '{column.Name}' was not produced in this request, and node '{NodeId}' needs a value in every row.");
+            }
+
+            values[..rows.Length].Fill(double.NaN);
+            present[..rows.Length].Clear();
+            return;
+        }
+
+        if (ColumnValues.ReadFloats(buffer, rows, values, present) is > 0 and var missing && present.IsEmpty)
+        {
+            throw new InvalidOperationException($"Column '{column.Name}' has no value in {missing} of the {rows.Length} row(s) node '{NodeId}' reads.");
+        }
+    }
+
+    /// <summary>
+    /// Writes <c>values[i]</c> to <c>rows[i]</c> of a float32 or float64 output column, as the column's type holds it.
+    /// Visible only if the node succeeds, as everything written to <see cref="Output"/> is.
+    /// </summary>
+    /// <param name="present">Empty to write every row, or one flag per row: a row whose flag is false is left missing.</param>
+    /// <exception cref="InvalidOperationException">The column is not float32 or float64.</exception>
+    public void WriteFloats(in OutputColumn column, ReadOnlySpan<int> rows, ReadOnlySpan<double> values, ReadOnlySpan<bool> present = default) =>
+        ColumnValues.WriteFloats(Output(column), rows, values, present);
 
     internal void Rewrites(int slot) => (_rewrites ??= new Dictionary<int, ColumnBuffer?>()).Add(slot, null);
 
@@ -590,6 +635,38 @@ public sealed class OperatorContext : IServiceCallScope
         }
 
         return ServiceCallPath.CallAsync(this, service, call, response);
+    }
+
+    /// <summary>
+    /// Calls <paramref name="service"/> about <paramref name="rows"/>: the call's items are the rows' entities, in their
+    /// order, and it carries the request's id and seed. Otherwise as
+    /// <see cref="CallAsync(BoundService, ServiceCall, ServiceResponse)"/>, which also sends a version, a limit or other
+    /// options.
+    /// </summary>
+    /// <param name="outputs">The outputs the operator reads, each one value per row
+    /// (<see cref="ServiceResponse.TryGetValues{T}(string, int, out ReadOnlyMemory{T}, out string?)"/>).</param>
+    /// <param name="response">Created for this call; read it only after the call succeeded.</param>
+    /// <param name="inputs">What the service is sent beside the items: each per row (its leading dimension the number of
+    /// rows) or shared by them.</param>
+    public Task<ServiceStatus> CallAsync(
+        BoundService service, ReadOnlySpan<int> rows, ReadOnlyMemory<string> outputs, ServiceResponse response, ReadOnlyMemory<NamedInput> inputs = default)
+    {
+        if (service is null)
+        {
+            return Task.FromException<ServiceStatus>(new ArgumentNullException(nameof(service)));
+        }
+
+        var call = new ServiceCall
+        {
+            Service = service.Name,
+            Inputs = inputs,
+            BatchSize = rows.Length,
+            Items = KeysOf(rows),
+            Outputs = outputs,
+            RequestId = RequestId,
+            Options = new ServiceCallOptions(Seed: Seed),
+        };
+        return CallAsync(service, call, response);
     }
 
     private void Check(BoundService service, ServiceCall call, ServiceResponse response)

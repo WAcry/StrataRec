@@ -96,14 +96,9 @@ public sealed class ConstrainedRerankFactory : IOperatorFactory
         ColumnRef? pin = null;
         if (config.PinCol is not null)
         {
-            if (!context.TryReadColumn(config.PinCol, "/pin_col", out var pinColumn))
+            if (!context.TryReadColumn(config.PinCol, "/pin_col", ColumnKinds.Integer, out var pinColumn,
+                    hint: $"declare '{config.PinCol}' as int64? (a missing value pins nothing), and write the rank a row is pinned to"))
             {
-                ok = false;
-            }
-            else if (!pinColumn.Type.IsInteger || pinColumn.Type.IsList)
-            {
-                context.Error("/pin_col", "COLUMN_TYPE_MISMATCH", $"Pin column '{config.PinCol}' is {pinColumn.Type}, but it holds ranks: it must be an integer column.",
-                    $"declare '{config.PinCol}' as int64? (a missing value pins nothing), and write the rank a row is pinned to");
                 ok = false;
             }
             else
@@ -147,14 +142,9 @@ public sealed class ConstrainedRerankFactory : IOperatorFactory
         ColumnRef? group = null;
         if (spec.GroupCol is not null)
         {
-            if (!context.TryReadColumn(spec.GroupCol, at + "/group_col", out var column))
+            if (!context.TryReadColumn(spec.GroupCol, at + "/group_col", ColumnKinds.Integer | ColumnKinds.String, out var column,
+                    hint: "group by a column that names a group, such as an id or a category"))
             {
-                ok = false;
-            }
-            else if (column.Type.IsList || column.Type.Kind is not (StorageKind.Int64 or StorageKind.Int32 or StorageKind.String))
-            {
-                context.Error(at + "/group_col", "COLUMN_TYPE_MISMATCH", $"Group column '{spec.GroupCol}' must be int64, int32 or string, not {column.Type}.",
-                    "group by a column that names a group, such as an id or a category");
                 ok = false;
             }
             else

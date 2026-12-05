@@ -28,7 +28,7 @@ public enum Effects : byte
 /// <param name="Version">Major version; breaking config changes bump it.</param>
 /// <param name="Effects">
 /// Effects the operator may exercise, enforced: row changes at run time by <see cref="OperatorContext"/>, column writes at
-/// compile time by <see cref="OperatorCompileContext.TryWriteColumn"/> (<see cref="Effects.ColumnWriter"/>, or
+/// compile time by <see cref="OperatorCompileContext.TryWriteColumn(string, string, ColumnType?, out OutputColumn)"/> (<see cref="Effects.ColumnWriter"/>, or
 /// <see cref="Effects.RowSource"/> for the columns of the rows it appends), request column writes at compile time by
 /// <see cref="OperatorCompileContext.TryWriteRequestColumn"/> (<see cref="Effects.RequestWriter"/>).
 /// </param>

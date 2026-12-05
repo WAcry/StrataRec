@@ -34,15 +34,9 @@ public sealed class TopKFactory : IOperatorFactory
     public Operator? Compile(OperatorCompileContext context)
     {
         var config = context.BindConfig<TopKConfig>();
-        if (config is null || !context.TryReadColumn(config.ScoreCol, "/score_col", out var score))
+        if (config is null || !context.TryReadColumn(config.ScoreCol, "/score_col", ColumnKinds.Number, out var score,
+                hint: "sort by a numeric column, e.g. \"score_col\": \"score.final\""))
         {
-            return null;
-        }
-
-        if (!score.Type.IsNumeric)
-        {
-            context.Error("/score_col", "COLUMN_TYPE_MISMATCH", $"Score column '{config.ScoreCol}' must be numeric, not {score.Type}.",
-                "sort by a numeric column, e.g. \"score_col\": \"score.final\"");
             return null;
         }
 
@@ -167,16 +161,10 @@ public sealed class MmrDiversifierFactory : IOperatorFactory
     {
         var config = context.BindConfig<MmrDiversifierConfig>();
         if (config is null
-            || !context.TryReadColumn(config.ScoreCol, "/score_col", out var score)
+            || !context.TryReadColumn(config.ScoreCol, "/score_col", ColumnKinds.Number, out var score,
+                hint: "use the score the rows are ranked by, e.g. \"score_col\": \"score.final\"")
             || !context.TryReadColumn(config.EmbeddingCol, "/embedding_col", out var embedding))
         {
-            return null;
-        }
-
-        if (!score.Type.IsNumeric)
-        {
-            context.Error("/score_col", "COLUMN_TYPE_MISMATCH", $"Score column '{config.ScoreCol}' must be numeric, not {score.Type}.",
-                "use the score the rows are ranked by, e.g. \"score_col\": \"score.final\"");
             return null;
         }
 

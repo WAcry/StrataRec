@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using StrataRec.Core.Keys;
 using StrataRec.Core.Memory;
@@ -6,7 +7,7 @@ using StrataRec.Core.Services;
 namespace StrataRec.Pipeline.Operators;
 
 /// <summary>
-/// The response an operator passes to <see cref="OperatorContext.CallAsync"/>: tensor outputs into buffers rented from
+/// The response an operator passes to <see cref="OperatorContext.CallAsync(BoundService, ServiceCall, ServiceResponse)"/>: tensor outputs into buffers rented from
 /// the request, of the element type the client asks for; text outputs as the strings it sets; and the items it adds, in
 /// rank order, capped at <see cref="Limit"/> (excess is dropped and counted). Read it only after the call
 /// succeeded.
@@ -116,6 +117,38 @@ public sealed class ServiceResponse : IServiceResponse
         }
 
         values = default;
+        return false;
+    }
+
+    /// <summary>
+    /// The output <paramref name="name"/> as exactly <paramref name="count"/> values of <typeparamref name="T"/>'s
+    /// element type (<see cref="TensorValues.TypeOf{T}"/>): one per row of a call about <paramref name="count"/> rows.
+    /// </summary>
+    /// <param name="problem">When false, what the service answered instead, to follow <c>"service 'x' answered "</c>
+    /// in the node's failure: no such output, another element type, or another number of values.</param>
+    public bool TryGetValues<T>(string name, int count, out ReadOnlyMemory<T> values, [NotNullWhen(false)] out string? problem)
+    {
+        var type = TensorValues.TypeOf<T>();
+        values = default;
+        if (!TryGetValues(name, out var answered))
+        {
+            problem = $"no output '{name}'";
+        }
+        else if (answered.ElementType != type)
+        {
+            problem = $"output '{name}' as {TensorValues.Name(answered.ElementType)}, not {TensorValues.Name(type)}";
+        }
+        else if (answered.Length != count)
+        {
+            problem = $"{answered.Length} value(s) of output '{name}' for {count} row(s)";
+        }
+        else
+        {
+            values = answered.As<T>();
+            problem = null;
+            return true;
+        }
+
         return false;
     }
 
