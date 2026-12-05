@@ -68,7 +68,19 @@ internal sealed partial class UnifiedCompilation
             }
         }
 
+        // Every arm alone before any pair: an error an arm has alone is reported with it alone, and a pair holding
+        // such an arm is not checked.
         Note(NewCombination());
+        foreach (var a in _arms)
+        {
+            if (a.Valid && choices.ContainsKey(a.LayerIndex))
+            {
+                var single = NewCombination();
+                single[a.LayerIndex] = a.Index;
+                Note(single);
+            }
+        }
+
         foreach (var a in _arms)
         {
             if (!a.Valid || !choices.ContainsKey(a.LayerIndex))
@@ -76,16 +88,17 @@ internal sealed partial class UnifiedCompilation
                 continue;
             }
 
-            var single = NewCombination();
-            single[a.LayerIndex] = a.Index;
-            Note(single);
             foreach (var b in _arms)
             {
                 if (b.Index > a.Index && b.Valid && b.LayerIndex != a.LayerIndex && choices.ContainsKey(b.LayerIndex))
                 {
-                    var pair = (int[])single.Clone();
+                    var pair = NewCombination();
+                    pair[a.LayerIndex] = a.Index;
                     pair[b.LayerIndex] = b.Index;
-                    Note(pair);
+                    if (!Holds(Running(pair)))
+                    {
+                        Note(pair);
+                    }
                 }
             }
         }
@@ -194,7 +207,7 @@ internal sealed partial class UnifiedCompilation
             long product;
             if (scope.MayBreak is not null)
             {
-                if (Search(scope, changing, Refused))
+                if (Search(scope, changing, Refused, Holds))
                 {
                     continue;
                 }
@@ -272,16 +285,18 @@ internal sealed partial class UnifiedCompilation
         return key.ToString();
     }
 
+    private readonly HashSet<string> _counted = new(StringComparer.Ordinal);
+
     /// <summary>How many times a search may ask whether a rule can still break, per combination it may check.</summary>
     private const int TestsPerCombination = 16;
 
     /// <summary>
-    /// Checks the combinations of the scope's layers that may break its rule (<see cref="DataFlowScope.MayBreak"/>), and
-    /// stops at the first with an error: the release is rejected with it. Chooses next the layer that leaves the
-    /// fewest choices, so a node that settles the rule is chosen before the layers it makes irrelevant.
+    /// Checks the combinations of the scope's layers that may break its rule (<see cref="DataFlowScope.MayBreak"/>) and
+    /// hold none already refused (<paramref name="known"/>); stops at the first with an error. Chooses next the layer
+    /// that leaves the fewest choices: a node that settles the rule comes before the layers it makes irrelevant.
     /// </summary>
     /// <returns>False when the limit ran out before the search ended.</returns>
-    private bool Search(DataFlowScope scope, SortedDictionary<int, List<int>> changing, Func<int[], bool> fails)
+    private bool Search(DataFlowScope scope, SortedDictionary<int, List<int>> changing, Func<int[], bool> fails, Func<int[], bool> known)
     {
         var mayBreak = scope.MayBreak!;
         var combination = NewCombination();
@@ -375,7 +390,7 @@ internal sealed partial class UnifiedCompilation
                     }
 
                     combination[layer] = arm;
-                    if (mayBreak(choice))
+                    if (mayBreak(choice) && !(arm >= 0 && known(combination)))
                     {
                         left.Add(arm);
                     }
@@ -513,19 +528,17 @@ internal sealed partial class UnifiedCompilation
         }
 
         var start = _diagnostics.Count;
-        if (CheckArms(combination, assigned, timeline, fallbacks, output, start))
-        {
-            report.Checked++;
-        }
-        else
-        {
-            failed = true;
-        }
-
+        var compiled = CheckArms(combination, assigned, timeline, fallbacks, output, start);
+        failed = !compiled;
         var items = _diagnostics.Items;
         for (var i = start; i < items.Count && !failed; i++)
         {
             failed = items[i].IsError;
+        }
+
+        if (compiled && _counted.Add(key))
+        {
+            report.Checked++;
         }
 
         if (quiet && failed)

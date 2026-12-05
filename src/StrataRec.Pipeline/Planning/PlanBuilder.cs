@@ -1741,6 +1741,9 @@ public sealed class PlanBuilder
         // Where a row source may append: only its variants that are one count (an arm may turn a node into a row source).
         (long Earliest, long Latest) AppendsAt(string rowSource, SortedSet<int>? each = null) => RunsAt(rowSource, IsRowSource, each);
 
+        // The latest order of a span; one that is empty (nothing known to run it) is not known to end.
+        static long Until((long Earliest, long Latest) span) => span.Earliest > span.Latest ? long.MaxValue : span.Latest;
+
         var appendOrders = new SortedSet<int>();
         foreach (var rowSource in rowSources)
         {
@@ -1748,18 +1751,25 @@ public sealed class PlanBuilder
         }
 
         var tapAttach = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
-        var tapSpan = new Dictionary<string, long>(StringComparer.Ordinal); // the earliest order the tap may be captured after
+        var tapSpan = new Dictionary<string, (long Earliest, long Latest)>(StringComparer.Ordinal); // the orders the tap may be captured after
         var tapReaders = new Dictionary<int, SortedSet<string>>();
         foreach (var (tapId, variants) in taps)
         {
             var attach = new SortedSet<string>(StringComparer.Ordinal);
             var earliest = long.MaxValue;
+            var latest = long.MinValue;
             foreach (var tap in variants)
             {
                 if (tap.AttachAfter is { } after)
                 {
                     attach.Add(after);
-                    earliest = Math.Min(earliest, RunsAt(after).Earliest);
+                    var runs = RunsAt(after);
+                    earliest = Math.Min(earliest, runs.Earliest);
+                    latest = Math.Max(latest, Until(runs));
+                }
+                else
+                {
+                    latest = long.MaxValue; // at the output
                 }
 
                 foreach (var logical in tap.ReadOutputs)
@@ -1772,27 +1782,20 @@ public sealed class PlanBuilder
             }
 
             tapAttach[tapId] = attach;
-            tapSpan[tapId] = earliest;
+            tapSpan[tapId] = (earliest, latest);
         }
 
         void Scope(
             string subject, string pointer, SortedSet<string> involved, string? tap = null, IReadOnlyCollection<string>? moreTaps = null,
             Func<IVariantChoice, bool>? mayBreak = null)
         {
+            // What a node does at its position includes its fallback's, and where a fallback runs is its referrers' to
+            // decide. No further: the other nodes falling back to a node's fallback decide nothing about that node.
             var closed = new SortedSet<string>(involved, StringComparer.Ordinal);
-            var pending = new Queue<string>(involved);
-            while (pending.TryDequeue(out var id))
+            foreach (var id in involved)
             {
-                foreach (var related in new[] { fallbacksOf.GetValueOrDefault(id), referrers.GetValueOrDefault(id) })
-                {
-                    foreach (var other in related ?? none)
-                    {
-                        if (closed.Add(other))
-                        {
-                            pending.Enqueue(other);
-                        }
-                    }
-                }
+                closed.UnionWith(fallbacksOf.GetValueOrDefault(id) ?? none);
+                closed.UnionWith(referrers.GetValueOrDefault(id) ?? none);
             }
 
             var scopeTaps = new SortedSet<string>(moreTaps ?? Array.Empty<string>(), StringComparer.Ordinal);
@@ -1921,6 +1924,18 @@ public sealed class PlanBuilder
             }
         }
 
+        var outputBinds = new HashSet<int>(); // columns it names whose declaration differs between combinations
+        foreach (var (_, expression) in output.Columns)
+        {
+            foreach (var symbol in expression.Names)
+            {
+                if (symbol.Kind == SymbolKind.Column && schema.Columns[symbol.Id].Kind == ColumnKind.Output && conditional(new NameRef(SymbolKind.Column, symbol.Id)))
+                {
+                    outputBinds.Add(symbol.Id);
+                }
+            }
+        }
+
         var outputContext = new HashSet<int>(); // the features the output's expressions read
         foreach (var expression in output.Expressions())
         {
@@ -1930,6 +1945,7 @@ public sealed class PlanBuilder
         var columns = new SortedSet<int>(producers.Keys);
         columns.UnionWith(readers.Keys);
         columns.UnionWith(binders.Keys);
+        columns.UnionWith(outputBinds);
         foreach (var logical in columns)
         {
             var column = schema.Columns[logical];
@@ -1981,8 +1997,39 @@ public sealed class PlanBuilder
 
             foreach (var binder in binders.GetValueOrDefault(logical) ?? none)
             {
-                Scope($"the declaration of column '{column.Name}' bound by '{binder}'", column.Pointer, With(produced, new[] { binder }));
+                var name = new NameRef(SymbolKind.Column, logical);
+                Declaration(logical, $"'{binder}'", column.Pointer, new[] { binder }, null, RunsAt(binder).Earliest,
+                    choice => NodeMay(choice, binder, v => v.Requires.IndexOf(name) >= 0));
             }
+
+            if (outputBinds.Contains(logical))
+            {
+                Declaration(logical, "the output", column.Pointer, Array.Empty<string>(), null, long.MaxValue, static _ => true);
+            }
+        }
+
+        // A column only its writers declare, or one an arm declares, is declared for what binds it where a node writing
+        // it runs before (for a tap, a fallback and the output: any node of the timeline). Only a timeline variant rules
+        // a break out here: whether a fallback counts depends on what binds the name.
+        void Declaration(int logical, string binder, string pointer, IEnumerable<string> more, string? tap, long before, Func<IVariantChoice, bool> binds)
+        {
+            var declaring = declarers.GetValueOrDefault(logical);
+            Scope($"the declaration of column '{schema.Columns[logical].Name}' bound by {binder}", pointer, With(declaring, more), tap,
+                mayBreak: choice => binds(choice)
+                    && NoneRulesOut(choice, declaring, (_, v) => v.Order is { } order && order < before && Declares(v, logical)));
+        }
+
+        static bool Declares(CompiledNode node, int logical)
+        {
+            foreach (var declared in node.Declares)
+            {
+                if (declared.Logical == logical)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         // A row source and one thing that relies on a non-nullable column for every row after it: what it appends has no
@@ -2020,9 +2067,11 @@ public sealed class PlanBuilder
                 }
             }
 
-            void Relying(string what, long from, SortedSet<string> more, string? tap = null, string? laterWriter = null)
+            // `from` and `until`: the earliest and the latest order it may rely on the column at. What can only do so
+            // before the first row is appended relies on none of them, whatever the arms between do.
+            void Relying(string what, long from, long until, SortedSet<string> more, string? tap = null, string? laterWriter = null)
             {
-                if (early.Count == 0 && laterWriter is null)
+                if ((early.Count == 0 && laterWriter is null) || until < appends.Earliest)
                 {
                     return;
                 }
@@ -2046,24 +2095,26 @@ public sealed class PlanBuilder
 
             foreach (var reader in readers.GetValueOrDefault(logical) ?? none)
             {
-                Relying($"its reader '{reader}'", RunsAt(reader).Earliest, new SortedSet<string>(StringComparer.Ordinal) { reader });
+                var reads = RunsAt(reader);
+                Relying($"its reader '{reader}'", reads.Earliest, Until(reads), new SortedSet<string>(StringComparer.Ordinal) { reader });
             }
 
             foreach (var tapId in tapReaders.GetValueOrDefault(logical) ?? none)
             {
-                Relying($"tap '{tapId}'", tapSpan[tapId], tapAttach[tapId], tapId);
+                Relying($"tap '{tapId}'", tapSpan[tapId].Earliest, tapSpan[tapId].Latest, tapAttach[tapId], tapId);
             }
 
             if (outputRelies.Contains(logical))
             {
-                Relying("the output", long.MaxValue, none);
+                Relying("the output", long.MaxValue, long.MaxValue, none);
             }
 
             foreach (var later in produced)
             {
                 if (later != rowSource && rowSources.Contains(later) && Any(later, v => IsRowSource(v) && Writer(v)))
                 {
-                    Relying($"row source '{later}' writing it", AppendsAt(later).Earliest, none, laterWriter: later);
+                    var writes = AppendsAt(later);
+                    Relying($"row source '{later}' writing it", writes.Earliest, Until(writes), none, laterWriter: later);
                 }
             }
         }
@@ -2172,7 +2223,7 @@ public sealed class PlanBuilder
         foreach (var (tapId, variants) in taps)
         {
             var attach = tapAttach[tapId];
-            var capturedFrom = tapSpan[tapId];
+            var capturedFrom = tapSpan[tapId].Earliest;
             var pinned = new SortedSet<string>(StringComparer.Ordinal);
             var reads = new SortedSet<int>();
             var bound = new SortedSet<int>(); // columns whose declaration differs between combinations
@@ -2237,8 +2288,9 @@ public sealed class PlanBuilder
 
             foreach (var logical in bound)
             {
-                Scope($"the declaration of '{schema.Columns[logical].Name}' bound by tap '{tapId}'", pointer,
-                    With(attach, producers.GetValueOrDefault(logical) ?? none), tapId);
+                var name = new NameRef(SymbolKind.Column, logical);
+                Declaration(logical, $"tap '{tapId}'", pointer, Array.Empty<string>(), tapId, long.MaxValue,
+                    choice => TapMay(choice, tapId, t => t.Requires.IndexOf(name) >= 0));
             }
 
             foreach (var logical in reads)

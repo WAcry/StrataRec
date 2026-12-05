@@ -57,7 +57,7 @@ public sealed class GeneratedDataFlowTests
         pipeline.RequestColumns["g.n"] = new ColumnSpec { Type = "int64", Flow = true };
         var described = new List<string>();
         var baseline = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
-        var kind = random.Next(3) == 0 ? '-' : "wnofabcqt"[random.Next(9)];
+        var kind = random.Next(3) == 0 ? '-' : "wnofabcqtd"[random.Next(10)];
         Plant? plant;
         for (var tries = 0; ; tries++)
         {
@@ -68,6 +68,7 @@ public sealed class GeneratedDataFlowTests
             }
 
             pipeline.Output.Columns.Remove("gx");
+            pipeline.Output.Columns.Remove("gp");
             pipeline.Output.Values.Remove("gn");
             described.Clear();
             baseline.Clear();
@@ -119,6 +120,12 @@ public sealed class GeneratedDataFlowTests
             {
                 pipeline.Output.Columns["gx"] = "col.g.x";
                 described.Add("the output reads col.g.x");
+            }
+
+            if (plant?.OutputBindsRank == true)
+            {
+                pipeline.Output.Columns["gp"] = "col.g.pos ?? 0";
+                described.Add("the output reads col.g.pos ?? 0");
             }
 
             if (plant is null && random.Next(2) == 0)
@@ -225,6 +232,8 @@ public sealed class GeneratedDataFlowTests
         /// <summary>Nodes and taps the baseline is without: a row source among the readers of a feature leaves its rows without it.</summary>
         public string[] Without { get; init; } = [];
 
+        public bool OutputBindsRank { get; init; }
+
         public static Plant Of(char kind, Random random)
         {
             var nodes = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
@@ -315,6 +324,28 @@ public sealed class GeneratedDataFlowTests
                     nodes["q1"] = Later("true");
                     Tap("q1", "x", "col.g.x")["context"] = new JsonObject { ["n"] = "req.g.n" };
                     return new Plant(nodes, taps, steps) { Without = ["s1", "s2"] };
+                case 'd': // a column only its writers declare: what binds it, nullable or not, needs one of them where it binds
+                {
+                    // Moved late it still declares for a tap and the output; skipped it declares for all three.
+                    var binds = random.Next(3);
+                    Three("w123", i => Ranked(600 + (10 * i) + random.Next(8)), binds == 0 ? ["gone", "gone", "late", "when"] : ["gone", "gone", "gone", "when"]);
+                    if (binds == 0)
+                    {
+                        nodes["r1"] = Later("(col.g.pos ?? 0) >= 0");
+                    }
+                    else if (binds == 1)
+                    {
+                        nodes["r2"] = Later("true");
+                        Tap("r2", "p", "col.g.pos");
+                    }
+
+                    return new Plant(nodes, taps, steps, r => Patch("nodes", "w4", Ranked(600 + r.Next(40))))
+                    {
+                        OutputBindsRank = binds == 2,
+                        Without = ["w4", "s1", "s2", "r1", "r2", "n1", "n2", "n3", "q1", "f1", "f2", "f3", "t1", "t2"],
+                    };
+                }
+
                 default: // a tap after the node that read the feature has it, unless the node's position appends rows
                     nodes["n1"] = Count(600);
                     nodes["f1"] = Filter(610, ReadsFeature);
@@ -384,6 +415,12 @@ public sealed class GeneratedDataFlowTests
 
         return Ordered(order, new JsonObject { ["op"] = "Rows@1", ["config"] = config });
     }
+
+    /// <summary>A row source that declares the nullable column g.pos by writing it.</summary>
+    private static JsonObject Ranked(int? order) => Ordered(order, new JsonObject
+    {
+        ["op"] = "ListSource@1", ["config"] = new JsonObject { ["ids"] = "[10]", ["max_items"] = 1, ["rank_col"] = "g.pos" },
+    });
 
     private static JsonObject Count(int? order) => Ordered(order, new JsonObject
     {
