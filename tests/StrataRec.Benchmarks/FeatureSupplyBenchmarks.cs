@@ -35,6 +35,8 @@ public class FeatureSupplyBenchmarks
         {
             throw new InvalidOperationException("Benchmark request failed or degraded: " + check.Error);
         }
+
+        HomeFeedBenchWorkspace.RequireCandidates(check, Candidates);
     }
 
     [GlobalCleanup]

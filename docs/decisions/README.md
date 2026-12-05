@@ -28,5 +28,5 @@
 | [`replay.md`](replay.md) | 录制和回放 |
 | [`config-errors.md`](config-errors.md) | 配置的绑定和错误信息 |
 | [`plan-tools.md`](plan-tools.md) | `explain-plan`、`diff`、`compare` 等计划工具 |
-| [`engineering.md`](engineering.md) | 构建、测试、分配预算、目标运行时、格式版本 |
+| [`engineering.md`](engineering.md) | 构建、测试、每请求的分配、目标运行时、格式版本 |
 | [`scope.md`](scope.md) | 不做的和暂时不做的 |

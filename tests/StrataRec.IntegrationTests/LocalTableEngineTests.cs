@@ -294,28 +294,32 @@ public sealed class LocalReadRecordingTests
         var table = Assert.Single(pipeline.Bindings.Tables, t => t.Schema.Source == "author_store");
         var followers = table.Schema.FieldIndex("a_followers");
 
-        // The read counts its keys after the fill and before it records: the update lands in that window, on the request's
-        // thread, while the snapshot source (finished loading) leaves the writer idle.
+        // A fill counts the non-finite values it replaced once the rows are written, before the read is recorded: one
+        // author's NaN puts the update in that window, on the request's thread, while the snapshot source (finished
+        // loading) leaves the writer idle.
+        var stored = table.Writer.Begin(100L, 2);
+        stored.SetFloat32(followers, float.NaN);
+        stored.Commit();
         var updates = 0;
         using (var listener = new MeterListener())
         {
             listener.InstrumentPublished = (instrument, l) =>
             {
-                if (instrument.Name == StrataRecMetrics.Names.LocalKeys)
+                if (instrument.Name == StrataRecMetrics.Names.ColumnNonFinite)
                 {
                     l.EnableMeasurementEvents(instrument);
                 }
             };
             listener.SetMeasurementEventCallback<long>((_, _, tags, _) =>
             {
-                if (!IsAuthorStore(tags) || Interlocked.Increment(ref updates) != 1)
+                if (!IsFollowers(tags) || Interlocked.Increment(ref updates) != 1)
                 {
                     return;
                 }
 
                 for (var author = 100L; author <= 110; author++)
                 {
-                    var builder = table.Writer.Begin(author, 2);
+                    var builder = table.Writer.Begin(author, 3);
                     builder.Set(followers, ScalarValue.FromFloat64(Updated));
                     builder.Commit();
                 }
@@ -325,9 +329,9 @@ public sealed class LocalReadRecordingTests
             var recorded = await engine.ExecuteAsync(ReplayTests.Request("req-update-window", 1001, "home", ReplayTests.ControlArms), TestContext.Current.CancellationToken);
 
             Assert.True(recorded.Succeeded, recorded.Error);
-            Assert.True(updates >= 1, "the read counted no keys");
+            Assert.True(updates >= 1, "the fill replaced no non-finite value");
             var call = Assert.Single(recorded.Recording!.Runs[0].FeatureCalls, c => c.Source == "author_store");
-            Assert.True(call.Keys.GetArrayLength() > 1, "the items' authors, several of them");
+            Assert.Contains(call.Keys.EnumerateArray(), key => key.GetInt64() == 101);
             var recordedFollowers = call.Values!["a_followers"].GetRawText();
             Assert.DoesNotContain("9876543", recordedFollowers, StringComparison.Ordinal);
             listener.Dispose();
@@ -342,13 +346,13 @@ public sealed class LocalReadRecordingTests
         Assert.Equal(Updated, version.Read(followers, version.Find(EntityKey.FromInt64(100))).AsFloat64());
     }
 
-    private static bool IsAuthorStore(ReadOnlySpan<KeyValuePair<string, object?>> tags)
+    private static bool IsFollowers(ReadOnlySpan<KeyValuePair<string, object?>> tags)
     {
         foreach (var (key, value) in tags)
         {
-            if (key == StrataRecTags.Source)
+            if (key == StrataRecTags.Column)
             {
-                return value as string == "author_store";
+                return value as string == "author.followers";
             }
         }
 

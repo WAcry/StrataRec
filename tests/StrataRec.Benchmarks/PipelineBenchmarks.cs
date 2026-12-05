@@ -39,6 +39,8 @@ public class PipelineBenchmarks
         {
             throw new InvalidOperationException("Benchmark request failed: " + check.Error);
         }
+
+        HomeFeedBenchWorkspace.RequireCandidates(check, Candidates);
     }
 
     [GlobalSetup(Target = nameof(BaselineMetered))]

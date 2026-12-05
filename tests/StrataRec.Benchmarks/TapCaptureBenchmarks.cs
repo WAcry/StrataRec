@@ -65,6 +65,8 @@ public class TapCaptureBenchmarks
         {
             throw new InvalidOperationException("Benchmark request failed: " + check.Error);
         }
+
+        HomeFeedBenchWorkspace.RequireCandidates(check, Candidates);
     }
 
     [GlobalCleanup]

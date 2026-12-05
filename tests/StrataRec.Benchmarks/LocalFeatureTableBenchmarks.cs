@@ -68,13 +68,15 @@ public class LocalFeatureTableBenchmarks
         var listFields = new List<int>();
         for (var f = 0; f < fields.Count; f++)
         {
-            _columns[f] = ColumnBuffer.Create(fields[f].Type, Keys, _memory);
             _absent[f] = fields[f].Type.Kind == StorageKind.Float32 ? ScalarValue.FromFloat64(0) : ScalarValue.Missing;
-            _reads[f] = new LocalFieldRead(f, _columns[f], _absent[f]);
             if (fields[f].Type.IsList)
             {
                 listFields.Add(f);
+                continue;
             }
+
+            _columns[f] = ColumnBuffer.Create(fields[f].Type, Keys, _memory);
+            _reads[f] = new LocalFieldRead(f, _columns[f], _absent[f]);
         }
 
         _listFields = listFields.ToArray();
@@ -141,7 +143,7 @@ public class LocalFeatureTableBenchmarks
         var memory = new RequestMemory();
         foreach (var f in _listFields)
         {
-            _columns[f] = ColumnBuffer.Create(_columns[f].Type, Keys, memory);
+            _columns[f] = ColumnBuffer.Create(_table.Schema.Fields[f].Type, Keys, memory);
             _reads[f] = new LocalFieldRead(f, _columns[f], _absent[f]);
         }
 

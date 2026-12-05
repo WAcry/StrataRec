@@ -6,6 +6,7 @@ using StrataRec.Artifacts.Model;
 using StrataRec.Experiments.Compilation;
 using StrataRec.Hosting.Bindings;
 using StrataRec.Hosting.Workspace;
+using StrataRec.Pipeline.Execution;
 using StrataRec.Pipeline.Planning;
 using StrataRec.Testing;
 
@@ -56,6 +57,25 @@ internal static class HomeFeedBenchWorkspace
         return plan;
     }
 
+    /// <summary>Throws unless the request recalled exactly <paramref name="candidates"/> rows: what the workspace's size means.</summary>
+    public static void RequireCandidates(PipelineResult result, int candidates)
+    {
+        foreach (var outcome in result.Outcomes)
+        {
+            if (outcome.NodeId == "recall")
+            {
+                if (outcome.RowsOut != candidates)
+                {
+                    throw new InvalidOperationException($"The benchmark request recalled {outcome.RowsOut} rows; its workspace is sized for {candidates}.");
+                }
+
+                return;
+            }
+        }
+
+        throw new InvalidOperationException("The benchmark request ran no 'recall' node.");
+    }
+
     public static void Delete(string root)
     {
         try
@@ -101,11 +121,13 @@ internal static class HomeFeedBenchWorkspace
                 break;
         }
 
-        // Two thirds from the personalized source, the rest from the popular list; the lists overlap by design.
+        // Two thirds of the candidates come from the personalized source; the popular list brings the rest and, as real
+        // lists do, repeats some of the personalized ones. The sources return more items than the request has rows.
         var twoTower = candidates * 2 / 3;
-        var popular = candidates - twoTower;
+        var repeated = (candidates - twoTower) / 2;
+        var popular = candidates - twoTower + repeated;
         File.WriteAllText(Path.Combine(root, "fixtures", "recall_vectors.json"), RecallVectors(1, twoTower));
-        File.WriteAllText(Path.Combine(root, "fixtures", "recall_popular.json"), RecallList(candidates - popular - (popular / 2) + 1, popular));
+        File.WriteAllText(Path.Combine(root, "fixtures", "recall_popular.json"), RecallList(twoTower - repeated + 1, popular));
 
         var pipeline = Path.Combine(root, "pipelines", "home_feed.jsonc");
         var text = File.ReadAllText(pipeline)
