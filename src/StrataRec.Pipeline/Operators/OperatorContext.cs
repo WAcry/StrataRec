@@ -163,7 +163,7 @@ public sealed class OperatorContext : IServiceCallScope
     /// is nullable, or a row has no value. The column is not numeric, whatever the rows.</exception>
     public void ReadFloats(in ColumnRef column, ReadOnlySpan<int> rows, Span<double> values, Span<bool> present = default)
     {
-        if (!column.Type.IsOneOf(ColumnKinds.Number))
+        if (!column.Type.IsOneOf(StorageKinds.Number))
         {
             throw new InvalidOperationException($"Column '{column.Name}' is {column.Type}: node '{NodeId}' cannot read it as numbers.");
         }

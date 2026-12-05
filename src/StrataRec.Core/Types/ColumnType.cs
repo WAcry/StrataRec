@@ -28,7 +28,7 @@ public enum StorageKind : byte
 /// column is none of them.
 /// </summary>
 [Flags]
-public enum ColumnKinds
+public enum StorageKinds
 {
     None = 0,
     Bool = 1 << (StorageKind.Bool - 1),
@@ -104,7 +104,7 @@ public readonly struct ColumnType : IEquatable<ColumnType>
     public bool IsList => Kind == StorageKind.List;
 
     /// <summary>True for a scalar of one of <paramref name="kinds"/>, nullable or not; false for every list.</summary>
-    public bool IsOneOf(ColumnKinds kinds) => Kind is >= StorageKind.Bool and <= StorageKind.String && ((int)kinds & (1 << (Kind - StorageKind.Bool))) != 0;
+    public bool IsOneOf(StorageKinds kinds) => Kind is >= StorageKind.Bool and <= StorageKind.String && ((int)kinds & (1 << (Kind - StorageKind.Bool))) != 0;
 
     /// <summary>True for a list whose type fixes its length (<c>list&lt;E,N&gt;</c>).</summary>
     public bool IsFixedLength => FixedLength > 0;
@@ -362,7 +362,7 @@ public readonly struct ColumnType : IEquatable<ColumnType>
     };
 
     /// <summary>The kinds as a message names them: <c>float32 or float64</c>, <c>int32, int64 or string</c>.</summary>
-    public static string NamesOf(ColumnKinds kinds)
+    public static string NamesOf(StorageKinds kinds)
     {
         var names = new List<string>();
         for (var kind = StorageKind.Bool; kind <= StorageKind.String; kind++)

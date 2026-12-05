@@ -140,28 +140,28 @@ public sealed class OperatorAuthoringTests
     }
 
     [Theory]
-    [InlineData(ColumnKinds.Float, "float32", true)]
-    [InlineData(ColumnKinds.Float, "float64?", true)]
-    [InlineData(ColumnKinds.Float, "int64", false)]
-    [InlineData(ColumnKinds.Float, "list<float32>", false)]
-    [InlineData(ColumnKinds.Integer | ColumnKinds.String, "string?", true)]
-    [InlineData(ColumnKinds.Integer | ColumnKinds.String, "int32", true)]
-    [InlineData(ColumnKinds.Integer | ColumnKinds.String, "bool", false)]
-    [InlineData(ColumnKinds.Bool, "bool", true)]
-    [InlineData(ColumnKinds.Number, "list<int64>", false)]
-    [InlineData(ColumnKinds.None, "float64", false)]
-    public void AType_IsOneOfTheKinds_WhenItIsAScalarOfOne(ColumnKinds kinds, string type, bool expected)
+    [InlineData(StorageKinds.Float, "float32", true)]
+    [InlineData(StorageKinds.Float, "float64?", true)]
+    [InlineData(StorageKinds.Float, "int64", false)]
+    [InlineData(StorageKinds.Float, "list<float32>", false)]
+    [InlineData(StorageKinds.Integer | StorageKinds.String, "string?", true)]
+    [InlineData(StorageKinds.Integer | StorageKinds.String, "int32", true)]
+    [InlineData(StorageKinds.Integer | StorageKinds.String, "bool", false)]
+    [InlineData(StorageKinds.Bool, "bool", true)]
+    [InlineData(StorageKinds.Number, "list<int64>", false)]
+    [InlineData(StorageKinds.None, "float64", false)]
+    public void AType_IsOneOfTheKinds_WhenItIsAScalarOfOne(StorageKinds kinds, string type, bool expected)
     {
         Assert.Equal(expected, ColumnType.Parse(type).IsOneOf(kinds));
         Assert.False(default(ColumnType).IsOneOf(kinds));
     }
 
     [Theory]
-    [InlineData(ColumnKinds.None, "no type")]
-    [InlineData(ColumnKinds.String, "string")]
-    [InlineData(ColumnKinds.Float, "float32 or float64")]
-    [InlineData(ColumnKinds.Number | ColumnKinds.Bool, "bool, int32, int64, float32 or float64")]
-    public void Kinds_AreNamedAsTypesAreWritten(ColumnKinds kinds, string names) => Assert.Equal(names, ColumnType.NamesOf(kinds));
+    [InlineData(StorageKinds.None, "no type")]
+    [InlineData(StorageKinds.String, "string")]
+    [InlineData(StorageKinds.Float, "float32 or float64")]
+    [InlineData(StorageKinds.Number | StorageKinds.Bool, "bool, int32, int64, float32 or float64")]
+    public void Kinds_AreNamedAsTypesAreWritten(StorageKinds kinds, string names) => Assert.Equal(names, ColumnType.NamesOf(kinds));
 
     [Fact]
     public async Task ACallAboutRows_SendsTheirEntitiesInOrder_WithTheRequestsIdAndSeed()
@@ -414,8 +414,8 @@ public sealed class OperatorAuthoringTests
 
             var ok = config.Any
                 ? context.TryReadColumn(config.In, "/in", out var input)
-                : context.TryReadColumn(config.In, "/in", ColumnKinds.Number, out input, requireNonNullable: !config.Nullable, hint: config.Hint);
-            var writes = config.Writes switch { "bool" => ColumnKinds.Bool, "none" => ColumnKinds.None, _ => ColumnKinds.Float };
+                : context.TryReadColumn(config.In, "/in", StorageKinds.Number, out input, requireNonNullable: !config.Nullable, hint: config.Hint);
+            var writes = config.Writes switch { "bool" => StorageKinds.Bool, "none" => StorageKinds.None, _ => StorageKinds.Float };
             ok &= context.TryWriteColumn(config.Out, "/out", writes, out var output, config.Declare is { } type ? ColumnType.Parse(type) : null, config.Hint);
             return ok ? new Scale(this, config, input, output) : null;
         }

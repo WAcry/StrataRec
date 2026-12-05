@@ -63,8 +63,8 @@ public sealed class CategoryBoostFactory : IOperatorFactory
 
         // Reads before the write: when output_col is a flow column that score_col also names, the read resolves to the
         // version before this node. Each names the types the operator takes; a column of another type is an error at its key.
-        var ok = context.TryReadColumn(config.ScoreCol, "/score_col", ColumnKinds.Float, out var score, requireNonNullable: true);
-        ok &= context.TryReadColumn(config.CategoryCol, "/category_col", ColumnKinds.String, out var category);
+        var ok = context.TryReadColumn(config.ScoreCol, "/score_col", StorageKinds.Float, out var score, requireNonNullable: true);
+        ok &= context.TryReadColumn(config.CategoryCol, "/category_col", StorageKinds.String, out var category);
 
         // Checked in ordinal order, so the errors do not depend on how the JSON object was written. The map is built once
         // here and only read by requests, which a Dictionary allows from any number of threads.
@@ -84,7 +84,7 @@ public sealed class CategoryBoostFactory : IOperatorFactory
             boosts[name] = factor;
         }
 
-        if (!ok || !context.TryWriteColumn(config.OutputCol, "/output_col", ColumnKinds.Float, out var output))
+        if (!ok || !context.TryWriteColumn(config.OutputCol, "/output_col", StorageKinds.Float, out var output))
         {
             return null;
         }

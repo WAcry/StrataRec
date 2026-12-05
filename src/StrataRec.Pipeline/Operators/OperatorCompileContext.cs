@@ -141,14 +141,14 @@ public sealed class OperatorCompileContext
     /// <param name="configKey">Pointer suffix under <c>/config</c> for diagnostics, e.g. <c>/score_col</c>.</param>
     /// <param name="hint">The fix a column of another type is reported with, when the operator has a better one than naming the types.</param>
     /// <exception cref="ArgumentException"><paramref name="kinds"/> names no type.</exception>
-    public bool TryReadColumn(string name, string configKey, ColumnKinds kinds, out ColumnRef column, bool requireNonNullable = false, string? hint = null) =>
-        TryReadColumn(name, configKey, (ColumnKinds?)Some(kinds), out column, requireNonNullable, hint);
+    public bool TryReadColumn(string name, string configKey, StorageKinds kinds, out ColumnRef column, bool requireNonNullable = false, string? hint = null) =>
+        TryReadColumn(name, configKey, (StorageKinds?)Some(kinds), out column, requireNonNullable, hint);
 
-    private ColumnKinds Some(ColumnKinds kinds) => kinds != ColumnKinds.None
+    private StorageKinds Some(StorageKinds kinds) => kinds != StorageKinds.None
         ? kinds
         : throw new ArgumentException($"Operator '{Descriptor.Id}' names no type it takes: no column could be configured for it.", nameof(kinds));
 
-    private bool TryReadColumn(string name, string configKey, ColumnKinds? kinds, out ColumnRef column, bool requireNonNullable, string? hint)
+    private bool TryReadColumn(string name, string configKey, StorageKinds? kinds, out ColumnRef column, bool requireNonNullable, string? hint)
     {
         column = default;
         if (!_scope.TryResolve("col." + name, out var symbol))
@@ -194,7 +194,7 @@ public sealed class OperatorCompileContext
         return true;
     }
 
-    private List<string> ColumnNamesOf(ColumnKinds kinds)
+    private List<string> ColumnNamesOf(StorageKinds kinds)
     {
         var names = new List<string>();
         foreach (var known in _schema.KnownColumnNames())
@@ -228,7 +228,7 @@ public sealed class OperatorCompileContext
     /// <exception cref="ArgumentException"><paramref name="implicitType"/> is not one of <paramref name="kinds"/>, or they name no type.</exception>
     /// <exception cref="InvalidOperationException">The operator declares neither <see cref="Effects.ColumnWriter"/> nor
     /// <see cref="Effects.RowSource"/>.</exception>
-    public bool TryWriteColumn(string name, string configKey, ColumnKinds kinds, out OutputColumn column, ColumnType? implicitType = null, string? hint = null)
+    public bool TryWriteColumn(string name, string configKey, StorageKinds kinds, out OutputColumn column, ColumnType? implicitType = null, string? hint = null)
     {
         if (implicitType is { } type && !type.IsOneOf(Some(kinds)))
         {
@@ -238,7 +238,7 @@ public sealed class OperatorCompileContext
         return TryWriteColumn(name, configKey, implicitType, Some(kinds), out column, hint);
     }
 
-    private bool TryWriteColumn(string name, string configKey, ColumnType? implicitType, ColumnKinds? kinds, out OutputColumn column, string? hint)
+    private bool TryWriteColumn(string name, string configKey, ColumnType? implicitType, StorageKinds? kinds, out OutputColumn column, string? hint)
     {
         if ((Descriptor.Effects & (Effects.ColumnWriter | Effects.RowSource)) == 0)
         {

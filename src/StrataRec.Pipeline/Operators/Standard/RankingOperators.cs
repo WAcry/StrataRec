@@ -34,7 +34,7 @@ public sealed class TopKFactory : IOperatorFactory
     public Operator? Compile(OperatorCompileContext context)
     {
         var config = context.BindConfig<TopKConfig>();
-        if (config is null || !context.TryReadColumn(config.ScoreCol, "/score_col", ColumnKinds.Number, out var score,
+        if (config is null || !context.TryReadColumn(config.ScoreCol, "/score_col", StorageKinds.Number, out var score,
                 hint: "sort by a numeric column, e.g. \"score_col\": \"score.final\""))
         {
             return null;
@@ -164,7 +164,7 @@ public sealed class MmrDiversifierFactory : IOperatorFactory
             return null;
         }
 
-        var scored = context.TryReadColumn(config.ScoreCol, "/score_col", ColumnKinds.Number, out var score,
+        var scored = context.TryReadColumn(config.ScoreCol, "/score_col", StorageKinds.Number, out var score,
             hint: "use the score the rows are ranked by, e.g. \"score_col\": \"score.final\"");
         if (!context.TryReadColumn(config.EmbeddingCol, "/embedding_col", out var embedding) || !scored)
         {

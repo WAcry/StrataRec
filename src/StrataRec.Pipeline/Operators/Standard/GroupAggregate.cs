@@ -89,7 +89,7 @@ public sealed class GroupAggregateFactory : IOperatorFactory
         var groupFailed = false;
         if (config.GroupCol is not null)
         {
-            if (!context.TryReadColumn(config.GroupCol, "/group_col", ColumnKinds.Integer | ColumnKinds.String, out var g,
+            if (!context.TryReadColumn(config.GroupCol, "/group_col", StorageKinds.Integer | StorageKinds.String, out var g,
                     hint: "group by a column that names a group, such as an id or a category (a float is a measurement, and equal values would be a coincidence)"))
             {
                 groupFailed = true;
@@ -149,7 +149,7 @@ public sealed class GroupAggregateFactory : IOperatorFactory
                 $"add \"value_col\", e.g. \"value_col\": \"score.final\"" + (function == Function.Rank ? "" : "; count needs none"));
             return Unusable(context, name);
         }
-        else if (!context.TryReadColumn(spec.ValueCol, at + "/value_col", ColumnKinds.Number, out var v,
+        else if (!context.TryReadColumn(spec.ValueCol, at + "/value_col", StorageKinds.Number, out var v,
                      hint: "give an int32, int64, float32 or float64 column; to count the rows of a group, use \"fn\": \"count\" without value_col"))
         {
             return Unusable(context, name);
