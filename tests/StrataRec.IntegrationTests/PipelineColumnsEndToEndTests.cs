@@ -362,6 +362,20 @@ public sealed class PipelineColumnsEndToEndTests
         Assert.Equal((code, pointer), (error.Code, error.Pointer));
     }
 
+    [Fact]
+    public void AnOutputThatMayBeMissing_ReadWhereEveryRowNeedsAValue_IsRefused_SayingHowToGiveItOne()
+    {
+        // The recall's best score is missing on a row no source scored; a list holds no missing element.
+        var host = Host(TwoPipelines, more: root => File.WriteAllText(Path.Combine(root, "pipelines", "tagged.jsonc"),
+            Tagged.Replace("\"col.recall.best_score ?? 0.0\"", "\"col.recall.best_score\"", StringComparison.Ordinal)));
+
+        var error = TheError(host);
+
+        Assert.Equal(("PIPELINE_CALL_OUTPUT", "/nodes/content/config/pipelines/8/columns/bids"), (error.Code, error.Pointer));
+        Assert.Contains("'weight' of pipeline 'tagged' is float64?, which may be missing", error.Message, StringComparison.Ordinal);
+        Assert.Contains("in pipeline 'tagged' with '?? <default>'", error.Hint, StringComparison.Ordinal);
+    }
+
     private static ConfigDiagnostic TheError(HomeFeedTestHost host)
     {
         var diagnostics = new DiagnosticBag();

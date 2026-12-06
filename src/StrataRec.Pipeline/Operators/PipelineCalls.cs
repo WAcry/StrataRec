@@ -209,7 +209,7 @@ public sealed class PipelineCall
 
         foreach (var column in _columns)
         {
-            if (OutputMismatch(callee, column.Name, column.Type, value: false) is { } error)
+            if (OutputMismatch(callee, column.Name, column.Type, value: false, out _) is { } error)
             {
                 return error;
             }
@@ -217,7 +217,7 @@ public sealed class PipelineCall
 
         foreach (var value in _values)
         {
-            if (OutputMismatch(callee, value.Name, value.Type, value: true) is { } error)
+            if (OutputMismatch(callee, value.Name, value.Type, value: true, out _) is { } error)
             {
                 return error;
             }
@@ -298,8 +298,9 @@ public sealed class PipelineCall
         return null;
     }
 
-    internal static string? OutputMismatch(PipelineInterface callee, string name, ColumnType into, bool value)
+    internal static string? OutputMismatch(PipelineInterface callee, string name, ColumnType into, bool value, out string? fix)
     {
+        fix = null;
         var (what, found) = value ? ("value", callee.TryGetValue(name, out var type)) : ("column", callee.TryGetColumn(name, out type));
         if (!found)
         {
@@ -311,9 +312,13 @@ public sealed class PipelineCall
             return $"output {what} '{name}' of pipeline '{callee.PipelineId}' is {type} and is read as {into}: {failure}";
         }
 
-        return type.Nullable && !into.Nullable
-            ? $"output {what} '{name}' of pipeline '{callee.PipelineId}' is {type}, which may be missing, and is read as {into}"
-            : null;
+        if (!type.Nullable || into.Nullable)
+        {
+            return null;
+        }
+
+        fix = $"give '{name}' a value in pipeline '{callee.PipelineId}' with '?? <default>' in its output, or read it where it may be missing";
+        return $"output {what} '{name}' of pipeline '{callee.PipelineId}' is {type}, which may be missing, and is read as {into}";
     }
 
     private static string Name(EntityKeyType type) => type == EntityKeyType.Int64 ? "int64" : "string";

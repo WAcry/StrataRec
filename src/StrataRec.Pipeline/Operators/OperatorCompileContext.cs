@@ -743,10 +743,10 @@ public sealed class OperatorCompileContext
             call.AddColumn(name, into);
         }
 
-        if (call.Interface is { } callee && PipelineCall.OutputMismatch(callee, name, into, value) is { } mismatch)
+        if (call.Interface is { } callee && PipelineCall.OutputMismatch(callee, name, into, value, out var fix) is { } mismatch)
         {
             var found = value ? callee.TryGetValue(name, out _) : callee.TryGetColumn(name, out _);
-            Error(configKey, "PIPELINE_CALL_OUTPUT", Sentence(mismatch), found ? null : Spelling.DidYouMean(name, Names(value ? callee.Values : callee.Columns))
+            Error(configKey, "PIPELINE_CALL_OUTPUT", Sentence(mismatch), found ? fix : Spelling.DidYouMean(name, Names(value ? callee.Values : callee.Columns))
                 ?? $"read an output {(value ? "value" : "column")} '{callee.PipelineId}' declares under 'output'");
             return false;
         }
