@@ -580,21 +580,34 @@ public sealed class DeclarationTests
         Assert.Contains("declare it in the baseline", mismatch.Hint, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void ABaselineWriteDeclaringAColumnAnArmDeclaresOtherwise_IsATypeMismatch()
+    [Theory]
+    [InlineData("""{ "fn": "count" }""", "int64?", null)]
+    [InlineData("""{ "fn": "mean", "value_col": "score.final" }""", "float64", -7.0)]
+    public void ABaselineWriteDeclaringAColumnAnArmDeclaresOtherwise_IsATypeMismatch_ThatDeclaringItInTheBaselineAsTheArmDoesFixes(
+        string output, string type, double? @default)
     {
         var host = HomeFeedTestHost.Load();
         host.Request.Pipeline.Nodes["count_b"] = new NodeSpec
         {
-            Order = 600, Op = "GroupAggregate@1", Config = JsonNode.Parse("""{ "outputs": { "stat.b": { "fn": "count" } } }""")!.AsObject(),
+            Order = 600, Op = "GroupAggregate@1", Config = JsonNode.Parse($$"""{ "outputs": { "stat.b": {{output}} } }""")!.AsObject(),
         };
-        var request = With(host.Request, [Treatment("a", """{ "columns": { "stat.b": { "type": "int64?" } } }""")], validateArmsIndependently: true);
+        var declaration = new ColumnSpec { Type = type, Default = @default is { } d ? JsonValue.Create(d) : null };
+        var json = new JsonObject { ["type"] = type };
+        if (declaration.Default is { } value)
+        {
+            json["default"] = value.DeepClone();
+        }
+
+        var request = With(host.Request, [Treatment("a", $$"""{ "columns": { "stat.b": {{json.ToJsonString()}} } }""")], validateArmsIndependently: true);
         Assert.True(PlanCompiler.CompileMerged(request, ["a/t"], host.Environment).Succeeded);
 
-        var unified = PlanCompiler.Compile(request, host.Environment);
+        var error = Assert.Single(PlanCompiler.Compile(request, host.Environment).Diagnostics, d => d.IsError);
 
-        var error = Assert.Single(unified.Diagnostics, d => d.IsError);
         Assert.Equal(("COLUMN_TYPE_MISMATCH", "/nodes/count_b"), (error.Code, error.Pointer));
+        Assert.StartsWith("declare it in the baseline as 'a/t' does", error.Hint, StringComparison.Ordinal);
+        host.Request.Pipeline.Columns["stat.b"] = declaration;
+        var fixedRequest = PlanCompiler.Compile(request, host.Environment);
+        Assert.True(fixedRequest.Succeeded, string.Join("\n", fixedRequest.Diagnostics));
     }
 
     [Fact]

@@ -110,8 +110,8 @@ internal sealed partial class UnifiedCompilation
                 $"{kind} '{node.NodeId}' writes 'col.{column.Name}' as {declaration.Type}, which declares it here, but {arms} "
                 + $"{(count == 1 ? "declares" : "declare")} it as {declared}, and {(count == 1 ? "it is" : "none of them is")} not assigned "
                 + "with it here: a column is the same in every arm combination.",
-                $"declare it in the baseline (e.g. \"{column.Name}\": {{ \"type\": \"{column.Type}\" }}), so that every combination has the "
-                + $"declaration; or declare it in the arm as '{node.NodeId}' writes it ({declaration.Type}, without a default)");
+                $"declare it in the baseline as {arms} {(count == 1 ? "does" : "do")}, so that every combination has the declaration; "
+                + $"or declare it in the arm as '{node.NodeId}' writes it ({declaration.Type}, without a default)");
         }
     }
 

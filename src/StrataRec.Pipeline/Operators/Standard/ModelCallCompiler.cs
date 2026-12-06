@@ -85,7 +85,9 @@ internal sealed class ModelCallCompiler
             if (expr.Reference is null)
             {
                 _context.Error(pointer, "MODEL_INPUT_NOT_REFERENCE", $"Model input '{name}' must be a plain column or context reference, not an expression.",
-                    "define the transformation as a derived feature so training and serving share one definition");
+                    ReadsNodeOutput(expr)
+                        ? "write the expression into a column declared under /columns with ExpressionScorer@1, and map that column"
+                        : "define the transformation as a derived feature so training and serving share one definition");
                 ok = false;
                 continue;
             }
@@ -94,14 +96,14 @@ internal sealed class ModelCallCompiler
             var declared = _context.Schema.DeclaredType(expr);
             if (!ModelTensorRule.TryGetInputTensor(declared, out var tensor))
             {
-                var problem = ModelTensorRule.UnsendableInput(name, symbol.Name, declared);
+                var problem = ModelTensorRule.UnsendableInput(name, symbol.Name, declared, IsNodeOutput(symbol));
                 _context.Error(problem.ConfigKey, problem.Code, problem.Message, problem.Hint);
                 ok = false;
                 continue;
             }
 
             _inputs[i] = new ModelInput(name, expr, symbol, declared, tensor);
-            _mapped[i] = new ModelTensorRule.MappedInput(name, symbol.Name, declared, _inputs[i].Broadcast);
+            _mapped[i] = new ModelTensorRule.MappedInput(name, symbol.Name, declared, _inputs[i].Broadcast, IsNodeOutput(symbol));
         }
 
         return ok;
@@ -143,6 +145,21 @@ internal sealed class ModelCallCompiler
         }
 
         return new CompiledModelCall(_model, _inputs, names);
+    }
+
+    private bool IsNodeOutput(Symbol symbol) => symbol.Kind == SymbolKind.Column && _context.Schema.Columns[symbol.Id].Kind == ColumnKind.Output;
+
+    private bool ReadsNodeOutput(CompiledExpression expression)
+    {
+        foreach (var symbol in expression.Reads)
+        {
+            if (IsNodeOutput(symbol))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }
 

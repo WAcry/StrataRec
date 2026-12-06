@@ -159,6 +159,25 @@ public sealed class ModelScorerTests
         Assert.False(string.IsNullOrEmpty(error.Hint));
     }
 
+    [Theory]
+    [InlineData("col.recall.best_score", "MODEL_INPUT_TYPE", "ExpressionScorer@1")]
+    [InlineData("col.recall.best_rank", "MODEL_TENSOR_MISMATCH", "ExpressionScorer@1")]
+    [InlineData("col.recall.best_score ?? 0.0", "MODEL_INPUT_NOT_REFERENCE", "ExpressionScorer@1")]
+    [InlineData("col.item.maybe", "MODEL_INPUT_TYPE", "derived feature")]
+    [InlineData("col.item.code", "MODEL_TENSOR_MISMATCH", "derived feature")]
+    [InlineData("col.item.ctr * 2.0", "MODEL_INPUT_NOT_REFERENCE", "derived feature")]
+    public void AnInputItCannotSend_IsFixedWithWhatCanReadIt_ANodeForANodesOutput_ADerivedFeatureForAFeature(string source, string code, string writer)
+    {
+        var models = new CapturingModels(new ServiceSignature(new[] { new TensorSpec("x", TensorElementType.Int32, Rows) }, AllKindsSignature.Outputs));
+
+        var compilation = TryCompile(models, $$"""{ "x": "{{source}}" }""", batchSize: 2);
+
+        var error = Assert.Single(compilation.Diagnostics, d => d.IsError);
+        Assert.Equal(("/nodes/scorer/config/inputs/x", code), (error.Pointer, error.Code));
+        Assert.Contains(writer, error.Hint, StringComparison.Ordinal);
+        Assert.DoesNotContain(writer == "derived feature" ? "ExpressionScorer@1" : "derived feature", error.Hint, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void AnIntColumnMappedToAFloat32Input_IsAMismatch_WithTheFix()
     {

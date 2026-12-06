@@ -317,7 +317,7 @@ public sealed class PipelineCall
             return null;
         }
 
-        fix = $"give '{name}' a value in pipeline '{callee.PipelineId}' with '?? <default>' in its output, or read it where it may be missing";
+        fix = $"make '{name}' always have a value in pipeline '{callee.PipelineId}', or read it where it may be missing";
         return $"output {what} '{name}' of pipeline '{callee.PipelineId}' is {type}, which may be missing, and is read as {into}";
     }
 

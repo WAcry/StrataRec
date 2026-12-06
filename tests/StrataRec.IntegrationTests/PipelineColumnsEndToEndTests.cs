@@ -373,7 +373,7 @@ public sealed class PipelineColumnsEndToEndTests
 
         Assert.Equal(("PIPELINE_CALL_OUTPUT", "/nodes/content/config/pipelines/8/columns/bids"), (error.Code, error.Pointer));
         Assert.Contains("'weight' of pipeline 'tagged' is float64?, which may be missing", error.Message, StringComparison.Ordinal);
-        Assert.Contains("in pipeline 'tagged' with '?? <default>'", error.Hint, StringComparison.Ordinal);
+        Assert.Equal("make 'weight' always have a value in pipeline 'tagged', or read it where it may be missing", error.Hint);
     }
 
     private static ConfigDiagnostic TheError(HomeFeedTestHost host)

@@ -253,7 +253,7 @@ public sealed class ModelTensorRuleTests
         "declare the length of col.x, e.g. list<float32,64>")]
     public void AColumnTypeTheScorerCannotSend_IsAnInputTypeError(string type, string message, string hint)
     {
-        var problem = ModelTensorRule.UnsendableInput("x", "col.x", ColumnType.Parse(type));
+        var problem = ModelTensorRule.UnsendableInput("x", "col.x", ColumnType.Parse(type), nodeOutput: false);
 
         Assert.Equal(("/inputs/x", "MODEL_INPUT_TYPE", message), (problem.ConfigKey, problem.Code, problem.Message));
         Assert.Contains(hint, problem.Hint);
@@ -262,7 +262,7 @@ public sealed class ModelTensorRuleTests
     [Fact]
     public void ASendableType_HasNoInputTypeError()
     {
-        Assert.Throws<ArgumentException>(() => ModelTensorRule.UnsendableInput("x", "col.x", ColumnType.String));
+        Assert.Throws<ArgumentException>(() => ModelTensorRule.UnsendableInput("x", "col.x", ColumnType.String, nodeOutput: false));
     }
 
     [Fact]
