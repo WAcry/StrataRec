@@ -110,7 +110,7 @@ internal sealed partial class UnifiedCompilation
                 $"{kind} '{node.NodeId}' writes 'col.{column.Name}' as {declaration.Type}, which declares it here, but {arms} "
                 + $"{(count == 1 ? "declares" : "declare")} it as {declared}, and {(count == 1 ? "it is not" : "none of them is")} assigned "
                 + "with it here: a column is the same in every arm combination.",
-                $"declare it in the baseline as {arms} {(count == 1 ? "does" : "do")}, so that every combination has the declaration");
+                "declare it in the baseline, so that every combination has the declaration");
         }
     }
 

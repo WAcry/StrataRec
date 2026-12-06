@@ -604,7 +604,7 @@ public sealed class DeclarationTests
         var error = Assert.Single(PlanCompiler.Compile(request, host.Environment).Diagnostics, d => d.IsError);
 
         Assert.Equal(("COLUMN_TYPE_MISMATCH", "/nodes/count_b"), (error.Code, error.Pointer));
-        Assert.StartsWith("declare it in the baseline as 'a/t' does", error.Hint, StringComparison.Ordinal);
+        Assert.Equal("declare it in the baseline, so that every combination has the declaration", error.Hint);
         host.Request.Pipeline.Columns["stat.b"] = declaration;
         var fixedRequest = PlanCompiler.Compile(request, host.Environment);
         Assert.True(fixedRequest.Succeeded, string.Join("\n", fixedRequest.Diagnostics));
@@ -630,7 +630,7 @@ public sealed class DeclarationTests
 
         Assert.Equal(("COLUMN_TYPE_MISMATCH", "/nodes/count_b"), (error.Code, error.Pointer));
         Assert.Contains("but 'g/t0', 'g/t1' declare it as int64?, and none of them is assigned with it here", error.Message, StringComparison.Ordinal);
-        Assert.Equal("declare it in the baseline as 'g/t0', 'g/t1' do, so that every combination has the declaration", error.Hint);
+        Assert.Equal("declare it in the baseline, so that every combination has the declaration", error.Hint);
         host.Request.Pipeline.Columns["stat.b"] = new ColumnSpec { Type = "int64?" };
         var fixedInTheBaseline = PlanCompiler.Compile(With(host.Request, [new ExperimentPlacement(Experiment("g", Arms("int64?")), "layer_g")]), host.Environment);
         Assert.True(fixedInTheBaseline.Succeeded, string.Join("\n", fixedInTheBaseline.Diagnostics));
