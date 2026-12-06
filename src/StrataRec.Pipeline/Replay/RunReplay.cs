@@ -22,6 +22,9 @@ internal sealed class RunReplay : IFeatureCallHook
 {
     private readonly object _gate = new();
     private readonly CallEpoch _epoch = new();
+
+    // Per recorded service and version, built once: the recordings are only read. Rebuilt per call, replaying 4,096 rows
+    // in batches of 32 allocates 187 MB.
     private readonly Dictionary<List<ServiceEntry>, (Dictionary<(EntityKey Key, string Digest), List<(ServiceEntry Entry, int Row)>> Rows, HashSet<EntityKey> Scored)> _rowsOf =
         new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<ulong, List<FeatureEntry>> _featureCalls = new();
