@@ -630,7 +630,8 @@ public sealed class DeclarationTests
 
         Assert.Equal(("COLUMN_TYPE_MISMATCH", "/nodes/count_b"), (error.Code, error.Pointer));
         Assert.Contains("but 'g/t0', 'g/t1' declare it as int64?, and none of them is assigned with it here", error.Message, StringComparison.Ordinal);
-        Assert.EndsWith("or declare it in each of them as 'count_b' writes it: int64, without a default, not as a flow column", error.Hint, StringComparison.Ordinal);
+        Assert.EndsWith("or, if no arm rewrites it, declare it in each of them as 'count_b' writes it: int64, without a default, not as a flow column",
+            error.Hint, StringComparison.Ordinal);
         var fixedInEach = PlanCompiler.Compile(With(host.Request, [new ExperimentPlacement(Experiment("g", Arms("int64")), "layer_g")]), host.Environment);
         Assert.True(fixedInEach.Succeeded, string.Join("\n", fixedInEach.Diagnostics));
     }
