@@ -24,6 +24,6 @@
   },
   "output": {
     "limit_param": "top_k",
-    "columns": { "score": "col.recall.best_score" }
+    "columns": { "score": "col.recall.best_score ?? 0.0" }
   }
 }

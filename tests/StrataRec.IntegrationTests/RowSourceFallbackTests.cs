@@ -147,7 +147,7 @@ public sealed class RowSourceFallbackTests
         "fails" => "gave up after appending",
         "throws" => "InvalidOperationException: broke after appending",
         "returns late" => "timed out after 50 ms",
-        _ => "left non-nullable column 'recall.best_score' without a value on 1 of 2 live rows",
+        _ => "left non-nullable column 'recall.best_rank' without a value on 1 of 2 live rows",
     };
 
     /// <param name="how">How the primary fails once it has appended its candidates; null for a primary whose source fails, so it appends nothing.</param>
@@ -205,10 +205,10 @@ public sealed class RowSourceFallbackTests
 
         public Operator? Compile(OperatorCompileContext context) =>
             new MultiSourceRecallFactory().Compile(context) is { } recall
-                ? new FailingRecall(recall, how, context.Outputs.Single(o => o.Name == "recall.best_score"))
+                ? new FailingRecall(recall, how, context.Outputs.Single(o => o.Name == "recall.best_rank"))
                 : null;
 
-        private sealed class FailingRecall(Operator recall, string how, OutputColumn score) : Operator
+        private sealed class FailingRecall(Operator recall, string how, OutputColumn rank) : Operator
         {
             public override int GetRowLimit(ReadOnlySpan<ScalarValue> parameters) => recall.GetRowLimit(parameters);
 
@@ -229,7 +229,7 @@ public sealed class RowSourceFallbackTests
                         Assert.True(context.CancellationToken.WaitHandle.WaitOne(Patience));
                         break;
                     default:
-                        context.Output(score).SetMissing(before);
+                        context.Output(rank).SetMissing(before);
                         break;
                 }
             }

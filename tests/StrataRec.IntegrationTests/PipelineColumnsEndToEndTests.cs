@@ -28,7 +28,7 @@ public sealed class PipelineColumnsEndToEndTests
             "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "recall_quotas" } }
           },
           "output": { "limit_param": "top_k",
-                      "columns": { "weight": "col.recall.best_score", "tag": "col.item.category", "country": "ctx.request.country" } }
+                      "columns": { "weight": "col.recall.best_score ?? 0.0", "tag": "col.item.category", "country": "ctx.request.country" } }
         }
         """;
 

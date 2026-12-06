@@ -65,7 +65,7 @@ public sealed class RecallSourceColumns
 /// declared source order (independent of arrival order), deduplicates by <c>entity_id</c> and appends the rows with
 /// <c>recall.sources_mask</c>, <c>recall.best_rank</c>, <c>recall.best_score</c> and <c>recall.primary_source</c>.
 /// A NaN or ±∞ score is none: <c>recall.best_score</c> is the highest of the others, and on a row no source scored, the
-/// column's default, or missing (on an undeclared column, which has no default, this fails the node). Every called
+/// column's default, or missing (undeclared, it is <c>float64?</c>; the other three always have a value). Every called
 /// source failing fails the node; some failing, Degraded. Bit <c>i</c> of the mask is the <c>i</c>-th source in merge
 /// order among those the request has a quota for (0 included): a source only an experiment's arm gives a quota has none
 /// without that arm, and takes no bit there.
@@ -89,7 +89,7 @@ public sealed class MultiSourceRecallFactory : IOperatorFactory
         // when something below is wrong (a misspelled source, an unbound one), instead of reporting them unknown.
         var declared = TryWrite(context, "recall.sources_mask", ColumnType.Int64, out var mask)
             & TryWrite(context, "recall.best_rank", ColumnType.Int64, out var bestRank)
-            & TryWrite(context, "recall.best_score", ColumnType.Float64, out var bestScore)
+            & TryWrite(context, "recall.best_score", ColumnType.Float64.AsNullable(), out var bestScore)
             & TryWrite(context, "recall.primary_source", ColumnType.String, out var primary);
         var config = context.BindConfig<MultiSourceRecallConfig>();
         if (config is null)
@@ -327,7 +327,7 @@ public sealed class MultiSourceRecallFactory : IOperatorFactory
         }
 
         context.Error(string.Empty, "COLUMN_TYPE_MISMATCH", $"{context.Descriptor.Id} writes '{name}' as {type}, but it is declared as {column.Type}.",
-            $"declare it as {type} or {type.AsNullable()}, or leave it undeclared");
+            $"declare it as {type.AsNonNullable()} or {type.AsNullable()}, or leave it undeclared");
         return false;
     }
 

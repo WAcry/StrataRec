@@ -27,7 +27,7 @@
     // A sponsor pays more for an item people click: the bid is the list's score scaled by the item's click rate.
     "bid": {
       "order": 200, "op": "ExpressionScorer@1",
-      "config": { "output_col": "bid", "expr": "col.recall.best_score * col.item.ctr_7d" }
+      "config": { "output_col": "bid", "expr": "(col.recall.best_score ?? 0.0) * col.item.ctr_7d" }
     },
     "rank": {
       "order": 300, "op": "TopK@1",

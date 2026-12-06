@@ -30,7 +30,7 @@ public sealed class UnwrittenAndUncommittedDataTests
     [Fact]
     public void ARowSourceBeforeRecall_ThatDoesNotWriteTheRecallColumns_IsRejected_AtIt()
     {
-        // recall.* are non-nullable: the seed's rows would have no value in them.
+        // recall.sources_mask, best_rank and primary_source are non-nullable: the seed's rows would have no value in them.
         var compilation = TryCompile(columns: "", nodes: """
             "seed": { "order": 50, "op": "Rows@1", "config": { "ids": [1, 2] } },
             "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "quotas_r" } }
@@ -38,11 +38,11 @@ public sealed class UnwrittenAndUncommittedDataTests
 
         Assert.False(compilation.Succeeded);
         var errors = compilation.Diagnostics.Where(d => d.IsError).ToList();
-        Assert.Equal(4, errors.Count);
+        Assert.Equal(3, errors.Count);
         Assert.All(errors, d => Assert.Equal(("ROW_SOURCE_BEFORE_COLUMN", "/nodes/seed"), (d.Code, d.Pointer)));
-        var score = errors.Single(d => d.Message.Contains("'recall.best_score'", StringComparison.Ordinal));
-        Assert.Contains("which the later row source 'recall' writes", score.Message, StringComparison.Ordinal);
-        Assert.Contains("\"recall.best_score\": { \"type\": \"float64?\" }", score.Hint, StringComparison.Ordinal);
+        var rank = errors.Single(d => d.Message.Contains("'recall.best_rank'", StringComparison.Ordinal));
+        Assert.Contains("which the later row source 'recall' writes", rank.Message, StringComparison.Ordinal);
+        Assert.Contains("\"recall.best_rank\": { \"type\": \"int64?\" }", rank.Hint, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -224,7 +224,7 @@ public sealed class UnwrittenAndUncommittedDataTests
     [InlineData("row source fallback first to write", "ROW_SOURCE_BEFORE_COLUMN /nodes/seed", "later row source 'backup'")]
     [InlineData("rows of the fallback, later row source", "ROW_SOURCE_BEFORE_COLUMN /nodes/backup|ROW_SOURCE_BEFORE_COLUMN /nodes/seed", "later row source 'more'")]
     [InlineData("column fallback of a row source", "COLUMN_MULTIPLE_PRODUCERS /nodes/backup", "both 'seed' and 'backup'")]
-    [InlineData("row source fallback of a row source", "ROW_SOURCE_BEFORE_COLUMN /nodes/seed|ROW_SOURCE_BEFORE_COLUMN /nodes/seed|ROW_SOURCE_BEFORE_COLUMN /nodes/seed|ROW_SOURCE_BEFORE_COLUMN /nodes/seed", "later row source 'recall'")]
+    [InlineData("row source fallback of a row source", "ROW_SOURCE_BEFORE_COLUMN /nodes/seed|ROW_SOURCE_BEFORE_COLUMN /nodes/seed|ROW_SOURCE_BEFORE_COLUMN /nodes/seed", "later row source 'recall'")]
     public void AFallbackIsChecked_AgainstWhatCameBeforeItsNode_AndWhatFollowsSeesWhatEitherMayLeave(string scenario, string expected, string mention)
     {
         var (columns, nodes) = scenario switch

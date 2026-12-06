@@ -145,27 +145,19 @@ public sealed class RecallMergeTests
     }
 
     [Theory]
+    [InlineData(null, null)]
     [InlineData("""{ "type": "float64?" }""", null)]
     [InlineData("""{ "type": "float64", "default": -1.0 }""", -1.0)]
-    public async Task AnItemASourceGaveNoScore_HasTheBestScoreAnotherSourceGave_OrTheColumnsDefaultOrMissing(string declared, double? unscored)
+    public async Task AnItemASourceGaveNoScore_HasTheBestScoreAnotherSourceGave_OrTheColumnsDefaultOrMissing(string? declared, double? unscored)
     {
-        var plan = Compile("int64", columns: $$""" "columns": { "recall.best_score": {{declared}} }, """, sources: Unscored);
+        var columns = declared is null ? string.Empty : $$""" "columns": { "recall.best_score": {{declared}} }, """;
+        var plan = Compile("int64", columns: columns, sources: Unscored);
 
         var result = await Run(plan);
 
         Assert.True(result.Succeeded, result.Error);
         Assert.Equal([(3L, -0.3), (9, unscored), (5, -0.5), (7, 0.0), (11, 0.1)], result.Items.Select(item => (item.Id.Int64Value, Double(item.Columns["score"]))));
         Assert.True(double.IsPositive(result.Items[3].Columns["score"].AsFloat64()), "0.0 is higher than -0.0");
-    }
-
-    [Fact]
-    public async Task AnItemNoSourceGaveAScore_FailsTheNode_WhenTheScoreColumnIsUndeclared_SayingHowToDeclareIt()
-    {
-        var result = await Run(Compile("int64", sources: Unscored));
-
-        Assert.False(result.Succeeded);
-        Assert.Equal("node 'recall' failed: left non-nullable column 'recall.best_score' without a value on 1 of 5 live rows "
-                     + "(1 NaN or ±∞, and no default): declare it under /columns with a \"default\", or as float64?", result.Error);
     }
 
     // "b" answers like a search sorted by a field: ids without scores.
