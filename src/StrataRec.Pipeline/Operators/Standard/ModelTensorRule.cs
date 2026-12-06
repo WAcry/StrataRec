@@ -23,8 +23,7 @@ internal static class ModelTensorRule
     /// <summary>One mismatch, located by a config key (a JSON pointer below the node's <c>config</c>).</summary>
     public readonly record struct Problem(string ConfigKey, string Code, string Message, string Hint);
 
-    /// <param name="NodeOutput">The source is a column a node writes: no derived feature can read it.</param>
-    public readonly record struct MappedInput(string Name, string Source, ColumnType Type, bool Broadcast = false, bool NodeOutput = false);
+    public readonly record struct MappedInput(string Name, string Source, ColumnType Type, bool Broadcast = false);
 
     public readonly record struct MappedOutput(string Name, string ConfigKey, ColumnType? Column = null);
 
@@ -120,16 +119,18 @@ internal static class ModelTensorRule
 
     public static int ColumnEntries(TensorLayout layout) => layout == TensorLayout.Pairs ? 2 : 1;
 
-    public static Problem UnsendableInput(string name, string source, ColumnType type, bool nodeOutput)
+    /// <summary>What a model input can map in place of what it cannot send. A derived feature reads only the catalog's
+    /// names: not a node's output, a parameter, a request column or a lookup table.</summary>
+    public const string Holders = "a derived feature (one definition for training and serving), or a column written by ExpressionScorer@1 for names a derived feature cannot read";
+
+    public static Problem UnsendableInput(string name, string source, ColumnType type)
     {
         var pointer = "/inputs/" + JsonPointer.Escape(name);
         if (type.Nullable)
         {
             return new Problem(pointer, "MODEL_INPUT_TYPE", $"Model input '{name}' maps {source}, which is nullable ({type}): a model needs a value in every row.",
-                nodeOutput
-                    ? $"map a column that settles the missing case instead: declare one under /columns and write '{source} ?? <default>' into it with ExpressionScorer@1"
-                    : $"make {source} non-nullable (a feature with a default, a request input declared without '?'), or map a derived feature "
-                      + "that settles the missing case with '??'");
+                $"make {source} non-nullable (a feature with a default, a request input declared without '?'), or map a value that settles the "
+                + $"missing case with '??' instead: {Holders}");
         }
 
         if (type.IsList && !type.IsFixedLength)
@@ -158,7 +159,7 @@ internal static class ModelTensorRule
             }
             else if (!TryGetInputTensor(input.Type, out var tensor))
             {
-                problems.Add(UnsendableInput(input.Name, input.Source, input.Type, input.NodeOutput));
+                problems.Add(UnsendableInput(input.Name, input.Source, input.Type));
             }
             else if (!Accepts(spec, tensor.ElementType, InputShape(layout, input.Broadcast, -1, tensor.Dimension)))
             {
@@ -234,9 +235,7 @@ internal static class ModelTensorRule
         var fix = $"declare input '{input.Name}' as {sent} in the model's signature";
         if (ReferenceTypeFor(layout, input.Broadcast, declared) is { } type)
         {
-            return input.NodeOutput
-                ? $"{fix}, or map {Article(type)} {type} column that ExpressionScorer@1 writes from {input.Source} instead"
-                : $"{fix}, or map {Article(type)} {type} derived feature of {input.Source} instead (one definition for training and serving)";
+            return $"{fix}, or map {Article(type)} {type} value instead: {Holders}";
         }
 
         if (layout != TensorLayout.Rows && ReferenceTypeFor(layout, !input.Broadcast, declared) is { } other)

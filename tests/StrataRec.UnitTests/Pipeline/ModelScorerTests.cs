@@ -159,14 +159,16 @@ public sealed class ModelScorerTests
         Assert.False(string.IsNullOrEmpty(error.Hint));
     }
 
+    // A derived feature reads only the catalog's names; a node's output and a parameter need a column a node writes.
     [Theory]
-    [InlineData("col.recall.best_score", "MODEL_INPUT_TYPE", "ExpressionScorer@1")]
-    [InlineData("col.recall.best_rank", "MODEL_TENSOR_MISMATCH", "ExpressionScorer@1")]
-    [InlineData("col.recall.best_score ?? 0.0", "MODEL_INPUT_NOT_REFERENCE", "ExpressionScorer@1")]
-    [InlineData("col.item.maybe", "MODEL_INPUT_TYPE", "derived feature")]
-    [InlineData("col.item.code", "MODEL_TENSOR_MISMATCH", "derived feature")]
-    [InlineData("col.item.ctr * 2.0", "MODEL_INPUT_NOT_REFERENCE", "derived feature")]
-    public void AnInputItCannotSend_IsFixedWithWhatCanReadIt_ANodeForANodesOutput_ADerivedFeatureForAFeature(string source, string code, string writer)
+    [InlineData("col.recall.best_score", "MODEL_INPUT_TYPE")]
+    [InlineData("col.recall.best_rank", "MODEL_TENSOR_MISMATCH")]
+    [InlineData("col.recall.best_score ?? 0.0", "MODEL_INPUT_NOT_REFERENCE")]
+    [InlineData("param.weight", "MODEL_TENSOR_MISMATCH")]
+    [InlineData("col.item.maybe", "MODEL_INPUT_TYPE")]
+    [InlineData("col.item.code", "MODEL_TENSOR_MISMATCH")]
+    [InlineData("col.item.ctr * 2.0", "MODEL_INPUT_NOT_REFERENCE")]
+    public void AnInputItCannotSend_IsFixedByMappingAValueThatHoldsIt_AColumnForWhatADerivedFeatureCannotRead(string source, string code)
     {
         var models = new CapturingModels(new ServiceSignature(new[] { new TensorSpec("x", TensorElementType.Int32, Rows) }, AllKindsSignature.Outputs));
 
@@ -174,8 +176,8 @@ public sealed class ModelScorerTests
 
         var error = Assert.Single(compilation.Diagnostics, d => d.IsError);
         Assert.Equal(("/nodes/scorer/config/inputs/x", code), (error.Pointer, error.Code));
-        Assert.Contains(writer, error.Hint, StringComparison.Ordinal);
-        Assert.DoesNotContain(writer == "derived feature" ? "ExpressionScorer@1" : "derived feature", error.Hint, StringComparison.Ordinal);
+        Assert.Contains("a derived feature (one definition for training and serving), or a column written by ExpressionScorer@1 for names a "
+            + "derived feature cannot read", error.Hint, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -189,8 +191,8 @@ public sealed class ModelScorerTests
         Assert.Equal(("/nodes/scorer/config/inputs/id", "MODEL_TENSOR_MISMATCH"), (error.Pointer, error.Code));
         Assert.Equal("Model 'm' version 'default' declares input 'id' as float32 [-1], but it maps col.entity_id (int64), which ModelScorer@1 sends as int64 [-1].",
             error.Message);
-        Assert.Equal("declare input 'id' as int64 [-1] in the model's signature, or map a float32 derived feature of col.entity_id instead "
-            + "(one definition for training and serving)", error.Hint);
+        Assert.Equal("declare input 'id' as int64 [-1] in the model's signature, or map a float32 value instead: a derived feature (one "
+            + "definition for training and serving), or a column written by ExpressionScorer@1 for names a derived feature cannot read", error.Hint);
     }
 
     [Fact]
@@ -214,8 +216,8 @@ public sealed class ModelScorerTests
         Assert.Equal(("/nodes/scorer/config/inputs/safe", "MODEL_TENSOR_MISMATCH"), (error.Pointer, error.Code));
         Assert.Equal("Model 'm' version 'default' declares input 'safe' as float32 [-1], but it maps col.item.safe (bool), which ModelScorer@1 sends as bool [-1].",
             error.Message);
-        Assert.Equal("declare input 'safe' as bool [-1] in the model's signature, or map a float32 derived feature of col.item.safe instead "
-            + "(one definition for training and serving)", error.Hint);
+        Assert.Equal("declare input 'safe' as bool [-1] in the model's signature, or map a float32 value instead: a derived feature (one "
+            + "definition for training and serving), or a column written by ExpressionScorer@1 for names a derived feature cannot read", error.Hint);
     }
 
     [Fact]

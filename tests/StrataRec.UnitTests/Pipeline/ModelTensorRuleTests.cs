@@ -102,20 +102,20 @@ public sealed class ModelTensorRuleTests
     }
 
     [Theory]
-    [InlineData("int64", TensorElementType.Float32, new[] { -1 }, "float32 [-1]", "int64 [-1]", "a float32 derived feature of col.x")]
-    [InlineData("int32", TensorElementType.Float32, new[] { -1 }, "float32 [-1]", "int32 [-1]", "a float32 derived feature of col.x")]
-    [InlineData("int32", TensorElementType.Int64, new[] { -1 }, "int64 [-1]", "int32 [-1]", "an int64 derived feature of col.x")]
-    [InlineData("float32", TensorElementType.Int64, new[] { -1 }, "int64 [-1]", "float32 [-1]", "an int64 derived feature of col.x")]
-    [InlineData("float64", TensorElementType.Float32, new[] { -1 }, "float32 [-1]", "float64 [-1]", "a float32 derived feature of col.x")]
-    [InlineData("bool", TensorElementType.Int64, new[] { -1 }, "int64 [-1]", "bool [-1]", "an int64 derived feature of col.x")]
-    [InlineData("string", TensorElementType.Int64, new[] { -1 }, "int64 [-1]", "string [-1]", "an int64 derived feature of col.x")]
-    [InlineData("list<bool,2>", TensorElementType.Float32, new[] { -1, 2 }, "float32 [-1, 2]", "bool [-1, 2]", "a list<float32,2> derived feature of col.x")]
-    [InlineData("list<float32,8>", TensorElementType.Float32, new[] { -1, 16 }, "float32 [-1, 16]", "float32 [-1, 8]", "a list<float32,16> derived feature of col.x")]
-    [InlineData("list<float32,8>", TensorElementType.Float32, new[] { -1 }, "float32 [-1]", "float32 [-1, 8]", "a float32 derived feature of col.x")]
-    [InlineData("list<float32,8>", TensorElementType.Int64, new[] { -1, 8 }, "int64 [-1, 8]", "float32 [-1, 8]", "a list<int64,8> derived feature of col.x")]
+    [InlineData("int64", TensorElementType.Float32, new[] { -1 }, "float32 [-1]", "int64 [-1]", "a float32 value")]
+    [InlineData("int32", TensorElementType.Float32, new[] { -1 }, "float32 [-1]", "int32 [-1]", "a float32 value")]
+    [InlineData("int32", TensorElementType.Int64, new[] { -1 }, "int64 [-1]", "int32 [-1]", "an int64 value")]
+    [InlineData("float32", TensorElementType.Int64, new[] { -1 }, "int64 [-1]", "float32 [-1]", "an int64 value")]
+    [InlineData("float64", TensorElementType.Float32, new[] { -1 }, "float32 [-1]", "float64 [-1]", "a float32 value")]
+    [InlineData("bool", TensorElementType.Int64, new[] { -1 }, "int64 [-1]", "bool [-1]", "an int64 value")]
+    [InlineData("string", TensorElementType.Int64, new[] { -1 }, "int64 [-1]", "string [-1]", "an int64 value")]
+    [InlineData("list<bool,2>", TensorElementType.Float32, new[] { -1, 2 }, "float32 [-1, 2]", "bool [-1, 2]", "a list<float32,2> value")]
+    [InlineData("list<float32,8>", TensorElementType.Float32, new[] { -1, 16 }, "float32 [-1, 16]", "float32 [-1, 8]", "a list<float32,16> value")]
+    [InlineData("list<float32,8>", TensorElementType.Float32, new[] { -1 }, "float32 [-1]", "float32 [-1, 8]", "a float32 value")]
+    [InlineData("list<float32,8>", TensorElementType.Int64, new[] { -1, 8 }, "int64 [-1, 8]", "float32 [-1, 8]", "a list<int64,8> value")]
     [InlineData("list<float32,8>", TensorElementType.Text, new[] { -1, 8 }, "text [-1, 8]", "float32 [-1, 8]", null)]
-    [InlineData("float64", TensorElementType.Float32, new[] { -1, 2 }, "float32 [-1, 2]", "float64 [-1]", "a list<float32,2> derived feature of col.x")]
-    [InlineData("float32", TensorElementType.Float32, new[] { -1, -1 }, "float32 [-1, -1]", "float32 [-1]", "a list<float32,N> derived feature of col.x")]
+    [InlineData("float64", TensorElementType.Float32, new[] { -1, 2 }, "float32 [-1, 2]", "float64 [-1]", "a list<float32,2> value")]
+    [InlineData("float32", TensorElementType.Float32, new[] { -1, -1 }, "float32 [-1, -1]", "float32 [-1]", "a list<float32,N> value")]
     public void AnInputDeclaredOtherwiseThanItsColumnGives_IsAMismatch_SayingWhatIsSentAndHowToFixIt(
         string column, TensorElementType declaredType, int[] declaredShape, string declared, string sent, string? mapInstead)
     {
@@ -253,7 +253,7 @@ public sealed class ModelTensorRuleTests
         "declare the length of col.x, e.g. list<float32,64>")]
     public void AColumnTypeTheScorerCannotSend_IsAnInputTypeError(string type, string message, string hint)
     {
-        var problem = ModelTensorRule.UnsendableInput("x", "col.x", ColumnType.Parse(type), nodeOutput: false);
+        var problem = ModelTensorRule.UnsendableInput("x", "col.x", ColumnType.Parse(type));
 
         Assert.Equal(("/inputs/x", "MODEL_INPUT_TYPE", message), (problem.ConfigKey, problem.Code, problem.Message));
         Assert.Contains(hint, problem.Hint);
@@ -262,7 +262,7 @@ public sealed class ModelTensorRuleTests
     [Fact]
     public void ASendableType_HasNoInputTypeError()
     {
-        Assert.Throws<ArgumentException>(() => ModelTensorRule.UnsendableInput("x", "col.x", ColumnType.String, nodeOutput: false));
+        Assert.Throws<ArgumentException>(() => ModelTensorRule.UnsendableInput("x", "col.x", ColumnType.String));
     }
 
     [Fact]
@@ -373,24 +373,24 @@ public sealed class ModelTensorRuleTests
     [InlineData("Pairs", false, "float32", TensorElementType.Float32, new[] { -1 }, "float32 [-1]", "float32 [-1, 2]",
         "or map a float32 context value instead (PairwiseRanker@1 sends a column's values of the two rows of each pair, and a context value once per pair)")]
     [InlineData("Pairs", false, "int64", TensorElementType.Float32, new[] { -1, 2 }, "float32 [-1, 2]", "int64 [-1, 2]",
-        "or map a float32 derived feature of col.x instead")]
+        "or map a float32 value instead")]
     [InlineData("Pairs", false, "list<float32,4>", TensorElementType.Float32, new[] { -1, 2, 8 }, "float32 [-1, 2, 8]", "float32 [-1, 2, 4]",
-        "or map a list<float32,8> derived feature of col.x instead")]
+        "or map a list<float32,8> value instead")]
     [InlineData("Pairs", true, "int64", TensorElementType.Int64, new[] { -1, 2, 3 }, "int64 [-1, 2, 3]", "int64 [-1]",
         "or map a list<int64,3> column instead (PairwiseRanker@1 sends a column's values of the two rows of each pair, and a context value once per pair)")]
     [InlineData("Pairs", true, "int64", TensorElementType.Int64, new[] { -1, 2, 3, 4 }, "int64 [-1, 2, 3, 4]", "int64 [-1]",
         "no column gives int64 [-1, 2, 3, 4]")]
     [InlineData("List", true, "float32", TensorElementType.Int64, new[] { 1, -1 }, "int64 [1, -1]", "float32 [1]",
-        "or map a list<int64,N> derived feature of ctx.x instead")]
+        "or map a list<int64,N> value instead")]
     [InlineData("List", true, "float32", TensorElementType.Int64, new[] { 1, -1, 3 }, "int64 [1, -1, 3]", "float32 [1]",
         "or map a list<int64,3> column instead (ListwiseReranker@1 sends a column's values of the rows of the list, and a context value once per list)")]
     // Same kind first: a context list whose N is declared -1 gives [1, -1] too.
     [InlineData("List", true, "float32", TensorElementType.Float32, new[] { 1, -1 }, "float32 [1, -1]", "float32 [1]",
-        "or map a list<float32,N> derived feature of ctx.x instead")]
+        "or map a list<float32,N> value instead")]
     [InlineData("List", false, "float32", TensorElementType.Float32, new[] { 1 }, "float32 [1]", "float32 [1, -1]",
         "or map a float32 context value instead")]
     [InlineData("List", false, "float32", TensorElementType.Int64, new[] { 1, -1 }, "int64 [1, -1]", "float32 [1, -1]",
-        "or map an int64 derived feature of col.x instead")]
+        "or map an int64 value instead")]
     public void AMismatchInAPairOrListLayout_SaysWhatTheOperatorSends_AndWhichReferenceWouldGiveTheDeclaredTensor(
         string layoutName, bool broadcast, string column, TensorElementType declaredType, int[] declaredShape, string declared, string sent, string hint)
     {

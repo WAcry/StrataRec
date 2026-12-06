@@ -390,7 +390,8 @@ public sealed record LogSchema(string Id, string TapId, ImmutableArray<LogField>
 /// <c>col.score.final@fusion</c>, <c>ctx.request.age</c>, <c>param.k</c>) has the type the name is declared with, nullability
 /// included: an <c>int32</c> feature logs as <c>int32</c>, a <c>list&lt;float32,64&gt;</c> embedding as itself. A computed
 /// expression declares nothing and has its promoted result type (<c>int64</c>, <c>float64</c>, lists of those); to log a
-/// computed value at a narrow type, declare a derived feature of that type and log the feature. A column's values are
+/// computed value at a narrow type, declare a derived feature of that type (or, for names a derived feature cannot read, a
+/// column of that type written by <c>ExpressionScorer@1</c>) and log it. A column's values are
 /// stored in this type (<see cref="LogColumn.Values"/>); a context field's value is a <see cref="ScalarValue"/>, held
 /// promoted like every value, which a sink narrows by this type (<see cref="ScalarValue.AsInt32"/>,
 /// <see cref="ScalarValue.AsFloat32"/>).

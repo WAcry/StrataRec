@@ -282,7 +282,8 @@ public sealed class PlanSchema
     /// (<c>int32</c>, <c>float32?</c>, <c>list&lt;float32,64&gt;</c>), a context field's
     /// <see cref="ContextField.DeclaredType"/>, a parameter's; a host or log sink whose own types are narrow reads it
     /// at that width. For a computed expression, its promoted <see cref="CompiledExpression.ResultType"/>, and a user
-    /// who wants a computed value at a narrow type declares a derived feature of that type and reads it.
+    /// who wants a computed value at a narrow type declares a derived feature of that type (or, for names a derived
+    /// feature cannot read, a column of that type written by <c>ExpressionScorer@1</c>) and reads it.
     /// </summary>
     public ColumnType DeclaredType(CompiledExpression expression)
     {

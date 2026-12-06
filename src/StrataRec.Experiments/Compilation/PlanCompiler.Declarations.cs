@@ -108,10 +108,10 @@ internal sealed partial class UnifiedCompilation
             var arms = DeclaringArms("columns", column.Name, null, out var count);
             _diagnostics.Error("COLUMN_TYPE_MISMATCH", _pipelineLabel, node.Pointer,
                 $"{kind} '{node.NodeId}' writes 'col.{column.Name}' as {declaration.Type}, which declares it here, but {arms} "
-                + $"{(count == 1 ? "declares" : "declare")} it as {declared}, and {(count == 1 ? "it is" : "none of them is")} not assigned "
+                + $"{(count == 1 ? "declares" : "declare")} it as {declared}, and {(count == 1 ? "it is not" : "none of them is")} assigned "
                 + "with it here: a column is the same in every arm combination.",
                 $"declare it in the baseline as {arms} {(count == 1 ? "does" : "do")}, so that every combination has the declaration; "
-                + $"or declare it in the arm as '{node.NodeId}' writes it ({declaration.Type}, without a default)");
+                + $"or declare it in {(count == 1 ? "that arm" : "each of them")} as '{node.NodeId}' writes it: {declaration.Type}, without a default, not as a flow column");
         }
     }
 

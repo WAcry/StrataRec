@@ -76,7 +76,7 @@ public sealed class ModelSignatureTests
         Assert.Equal(("/nodes/ctr_ranker/config/inputs/log_followers", "MODEL_TENSOR_MISMATCH"), (error.Pointer, error.Code));
         Assert.Equal("Model 'ctr_model' version 'default' declares input 'log_followers' as float32 [-1], but it maps col.entity_id (int64), "
             + "which ModelScorer@1 sends as int64 [-1].", error.Message);
-        Assert.Contains("or map a float32 derived feature of col.entity_id instead", error.Hint);
+        Assert.Contains("or map a float32 value instead", error.Hint);
     }
 
     /// <summary>The scorer's own errors; the log tap that reads ctr_ranker's inputs fails with it and reports its own.</summary>

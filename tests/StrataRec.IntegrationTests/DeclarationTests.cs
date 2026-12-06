@@ -611,6 +611,31 @@ public sealed class DeclarationTests
     }
 
     [Fact]
+    public void ArmsDeclaringAColumnABaselineWriteDeclaresOtherwise_AreOneError_WhoseFixInEachOfThemCompiles()
+    {
+        var host = HomeFeedTestHost.Load();
+        host.Request.Pipeline.Nodes["count_b"] = new NodeSpec
+        {
+            Order = 600, Op = "GroupAggregate@1", Config = JsonNode.Parse("""{ "outputs": { "stat.b": { "fn": "count" } } }""")!.AsObject(),
+        };
+        JsonObject Arms(string type) => new()
+        {
+            ["t0"] = JsonNode.Parse($$"""{ "columns": { "stat.b": { "type": "{{type}}" } } }"""),
+            ["t1"] = JsonNode.Parse($$"""{ "columns": { "stat.b": { "type": "{{type}}" } } }"""),
+        };
+
+        var error = Assert.Single(
+            PlanCompiler.Compile(With(host.Request, [new ExperimentPlacement(Experiment("g", Arms("int64?")), "layer_g")]), host.Environment).Diagnostics,
+            d => d.IsError);
+
+        Assert.Equal(("COLUMN_TYPE_MISMATCH", "/nodes/count_b"), (error.Code, error.Pointer));
+        Assert.Contains("but 'g/t0', 'g/t1' declare it as int64?, and none of them is assigned with it here", error.Message, StringComparison.Ordinal);
+        Assert.EndsWith("or declare it in each of them as 'count_b' writes it: int64, without a default, not as a flow column", error.Hint, StringComparison.Ordinal);
+        var fixedInEach = PlanCompiler.Compile(With(host.Request, [new ExperimentPlacement(Experiment("g", Arms("int64")), "layer_g")]), host.Environment);
+        Assert.True(fixedInEach.Succeeded, string.Join("\n", fixedInEach.Diagnostics));
+    }
+
+    [Fact]
     public void AnArmDeclaringAColumnItWritesWithAnotherType_IsAccepted()
     {
         var host = HomeFeedTestHost.Load();
