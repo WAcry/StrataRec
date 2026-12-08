@@ -36,7 +36,8 @@ public sealed class RunTextTests
             Assert.Matches($@"^ *{i + 1}\. {id} +category '{category}', primary_source '", itemLines[i][12..]); // past the label column
         }
 
-        Assert.Contains(lines, l => l.StartsWith("  trace     recall: succeeded, ", StringComparison.Ordinal));
+        Assert.Contains(lines, l => l.StartsWith("  trace     two_tower: succeeded, ", StringComparison.Ordinal));
+        Assert.Contains(lines, l => l.StartsWith("            recall: succeeded, ", StringComparison.Ordinal));
         Assert.Contains(lines, l => l.StartsWith("  columns   ", StringComparison.Ordinal) && l.Contains("score <- ", StringComparison.Ordinal));
         Assert.Contains("  explain   17: dropped by safety_filter", lines);
         Assert.Contains("              not live in 11 other nodes", lines);

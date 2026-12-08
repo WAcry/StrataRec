@@ -1,4 +1,3 @@
-using System.Text.Json.Nodes;
 using StrataRec.Artifacts.Model;
 using StrataRec.Experiments.Compilation;
 using StrataRec.Pipeline.Execution;
@@ -9,71 +8,55 @@ namespace StrataRec.IntegrationTests;
 
 public sealed class ArmAddedSourceTests
 {
-    /// <summary>With the sample's source_order, which does not list the new source, and without one (sources by name).</summary>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ASourceOnlyAnArmAdds_TakesNoBitWhereThatArmIsNotAssigned(bool sourceOrder)
+    // First of the branches, so the rows it brings are its own.
+    private const string Branch = """
+        { "role": "branch", "of": "recall", "order": 0, "on_failure": "skip", "op": "ServiceSource@1",
+          "config": { "service": "aaa", "limit_param": "recall_quotas.aaa" } }
+        """;
+
+    [Fact]
+    public async Task ASourceAnArmAdds_AsABranchWithItsQuota_RunsOnlyWhereThatArmIs()
     {
         var host = Host();
-        var pipeline = host.Request.Pipeline;
-        if (!sourceOrder)
-        {
-            pipeline.Nodes["recall"].Config!.Remove("source_order");
-        }
-
-        pipeline.Nodes["mask_filter"] = new NodeSpec
-        {
-            Order = 150, Op = "ExpressionFilter@1", Config = new JsonObject { ["predicate"] = sourceOrder ? "col.recall.sources_mask == 1" : "col.recall.sources_mask == 2" },
-        };
-        pipeline.Output.Columns["mask"] = "col.recall.sources_mask";
-        pipeline.Output.Columns["primary"] = "col.recall.primary_source";
-        var request = With(host.Request, [Treatment("a", """{ "params": { "recall_quotas": { "aaa": 10 } } }""")], validateArmsIndependently: true);
+        host.Request.Pipeline.Output.Columns["primary"] = "col.recall.primary_source";
+        var request = With(host.Request, [Treatment("a", $$"""{ "params": { "recall_quotas": { "aaa": 10 } }, "nodes": { "aaa": {{Branch}} } }""")],
+            validateArmsIndependently: true);
 
         var unified = Loaded(host, bindings => PlanCompiler.Compile(request, host.Environment, bindings));
 
         foreach (var arms in new[] { Array.Empty<string>(), ["a/t"] })
         {
             var merged = Loaded(host, bindings => PlanCompiler.CompileMerged(request, arms, host.Environment, bindings));
-            var actual = await Run(unified, unified.ArmsFromIds(arms));
+            var (actual, ran, called) = await Run(unified, unified.ArmsFromIds(arms));
             var expected = await Run(merged, default);
-            Assert.NotEmpty(expected);
-            Assert.Equal(expected, actual);
+            Assert.NotEmpty(expected.Items);
+            Assert.Equal(expected.Items, actual);
+            Assert.Equal(expected.Ran, ran);
+            Assert.Equal(expected.Called, called);
+            Assert.Equal(arms.Length > 0, ran.Contains("aaa"));
+            Assert.Equal(arms.Length > 0, called.Contains("aaa"));
         }
     }
 
     [Theory]
-    [InlineData("""{ "source_order": ["aaa", "two_tower", "popular"] }""")]
-    [InlineData("""{ "source_columns": { "aaa": { "rank": "recall.aaa_rank" } } }""")]
-    [InlineData("""{ "queries": { "aaa": { "seed": "ctx.request.seed" } } }""")]
-    public void ASourceTheConfigurationNames_MustHaveAQuotaWhereTheNamingArmIs(string config)
+    [InlineData($$"""{ "nodes": { "aaa": {{Branch}} } }""", "/arms/t/nodes/aaa")]
+    [InlineData("""{ "nodes": { "popular": { "config": { "limit_param": "recall_quotas.aaa" } } } }""", "/arms/t/nodes/popular")]
+    public void ASourcesQuota_MustBeDeclaredWhereTheArmThatNamesItIs(string patch, string pointer)
     {
         var host = Host();
         var request = With(host.Request,
         [
             Treatment("a", """{ "params": { "recall_quotas": { "aaa": 10 } } }"""),
-            Treatment("b", $$"""{ "nodes": { "recall": { "config": {{config}} } } }"""),
+            Treatment("b", patch),
         ]);
-        Assert.Contains(PlanCompiler.CompileMerged(request, ["b/t"], host.Environment).Diagnostics, d => d.IsError && d.Code == "RECALL_UNKNOWN_SOURCE");
+        Assert.Contains(PlanCompiler.CompileMerged(request, ["b/t"], host.Environment).Diagnostics, d => d.IsError && d.Code == "PARAM_UNKNOWN");
         Assert.True(PlanCompiler.CompileMerged(request, ["a/t", "b/t"], host.Environment).Succeeded);
 
         var unified = PlanCompiler.Compile(request, host.Environment);
 
         var error = Assert.Single(unified.Diagnostics, d => d.IsError);
-        Assert.Equal(("NAME_NOT_DECLARED", "experiment:b", "/arms/t/nodes/recall"), (error.Code, error.Artifact, error.Pointer));
+        Assert.Equal(("NAME_NOT_DECLARED", "experiment:b", pointer), (error.Code, error.Artifact, error.Pointer));
         Assert.Contains("'param.recall_quotas.aaa'", error.Message, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void ASourceListedTwice_IsAnError()
-    {
-        var host = Host();
-        host.Request.Pipeline.Nodes["recall"].Config!["source_order"] = new JsonArray("two_tower", "popular", "two_tower");
-
-        var compilation = PlanCompiler.Compile(host.Request, host.Environment);
-
-        var error = Assert.Single(compilation.Diagnostics, d => d.IsError);
-        Assert.Equal(("RECALL_SOURCE_ORDER", "/nodes/recall/config/source_order/2"), (error.Code, error.Pointer));
     }
 
     private static HomeFeedTestHost Host() => HomeFeedTestHost.LoadModified(root =>
@@ -96,10 +79,18 @@ public sealed class ArmAddedSourceTests
         return compilation.Plan!;
     }
 
-    private static async Task<List<string>> Run(ExecutionPlan plan, RequestArms arms)
+    /// <returns>The items with the branch that brought each, the nodes that ran, and the services called.</returns>
+    private static async Task<(List<string> Items, List<string> Ran, List<string> Called)> Run(ExecutionPlan plan, RequestArms arms)
     {
-        var result = await new PipelineExecutor().ExecuteAsync(plan, HomeFeedTestHost.NewRequest(arms: arms), TestContext.Current.CancellationToken);
+        var result = await new PipelineExecutor().ExecuteAsync(plan, new PipelineRequest
+        {
+            RequestId = "req-1001", Inputs = HomeFeedTestHost.Inputs(1001, "home"), Arms = arms, Deadline = HomeFeedTestHost.Deadline,
+            TimeMs = 1_767_225_600_000, Record = true,
+        }, TestContext.Current.CancellationToken);
         Assert.True(result.Succeeded, result.Error);
-        return result.Items.Select(i => $"{i.Id}:{i.Columns["mask"]}:{i.Columns["primary"]}").ToList();
+        return (result.Items.Select(i => $"{i.Id}:{i.Columns["primary"]}").ToList(),
+            result.Outcomes.Where(o => o.Kind is not (NodeOutcomeKind.SkippedWhen or NodeOutcomeKind.SkippedDeadline or NodeOutcomeKind.SkippedInput))
+                .Select(o => o.NodeId).ToList(),
+            result.Recording!.ServiceCalls.Select(c => c.Service).Order(StringComparer.Ordinal).ToList());
     }
 }

@@ -49,9 +49,9 @@ internal sealed class ReleaseFixture : IDisposable
               "param_schema": { "quotas": { "type": "map<string,int64>" }, "k": { "type": "int64" } },
               "params": { "quotas": { "s": 10 }, "k": {{k}} },
               "nodes": {
-                "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "quotas" } },
+                "recall": { "order": 100, "op": "ServiceSource@1", "config": { "service": "s", "limit_param": "quotas.s", "rank_col": "recall.rank" } },
                 "top": { "order": 200, "op": "TopK@1", "config": { "score_col": "entity_id", "k": 3 } } },
-              "output": { "limit_param": "k", "columns": { "source": "col.recall.primary_source" } } }
+              "output": { "limit_param": "k", "columns": { "rank": "col.recall.rank" } } }
             """);
         return this;
     }

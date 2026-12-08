@@ -21,20 +21,20 @@
     "track_ids":   { "type": "list<string>?", "flow": true }
   },
   "param_schema": {
-    "recall_quotas": { "type": "map<string,int64>", "min": 0, "max": 50 },
-    "shelves":       { "type": "int64", "min": 1, "max": 10 },
-    "head":          { "type": "int64", "min": 0, "max": 20 }
+    "recall_k": { "type": "int64", "min": 0, "max": 50 },
+    "shelves":  { "type": "int64", "min": 1, "max": 10 },
+    "head":     { "type": "int64", "min": 0, "max": 20 }
   },
   "params": {
-    "recall_quotas": { "shelf_list": 10 },
+    "recall_k": 10,
     "shelves": 10,
     "head": 3
   },
   "nodes": {
     // The candidates are shelves: here a fixed list (bindings/local.jsonc).
     "shelves": {
-      "order": 100, "op": "MultiSourceRecall@1",
-      "config": { "quotas_param": "recall_quotas" }
+      "order": 100, "op": "ServiceSource@1",
+      "config": { "service": "shelf_list", "limit_param": "recall_k" }
     },
     // A pipeline per shelf, chosen by the row's key, all called at once. What the node writes is the same for every
     // shelf (the ids and a score per item): an entry says where its pipeline has it, and adds what only its pipeline has.

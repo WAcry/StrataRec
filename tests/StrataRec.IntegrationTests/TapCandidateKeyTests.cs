@@ -211,7 +211,7 @@ public sealed class TapCandidateKeyTests
               "log_taps": { "key": { "group": "all", "attach": { "after": "next" }, "rows": { "scope": "dropped" },
                                      "columns": { "r": "col.score.t", "v": "max(col.score.t)", "w": "col.score.t + 1.0" } } },
               "nodes": {
-                "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "q" } },
+                "recall": { "order": 100, "op": "ServiceSource@1", "config": { "service": "first", "limit_param": "q.first" } },
                 "next": { "order": 200, "op": "DropsAll@1", "config": { "output_col": "score.t" } } },
               "output": { "limit_param": "k", "columns": { "score": "col.score.t" } } }
             """;
@@ -693,7 +693,7 @@ public sealed class TapCandidateKeyTests
           "funnel_groups": { "all": { "key": ["ctx.request.id"], "rate": 1.0 } },
           "log_taps": { "key": { "group": "all", "attach": {{attach}}, "columns": { "v": "{{logged}}" }{{(context is null ? "" : $$""", "context": { "w": "{{context}}" }""")}} } },
           "nodes": {
-            "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "q" } },
+            "recall": { "order": 100, "op": "ServiceSource@1", "config": { "service": "first", "limit_param": "q.first" } },
             "next": { "order": 200, "op": "ExpressionScorer@1", {{next}} "on_failure": "fallback", "fallback": "backup",
               "config": { "output_col": "score.t", "expr": "{{primary}}" } },
             {{(laterReader ? """ "later": { "order": 300, "op": "ExpressionScorer@1", "config": { "output_col": "score.l", "expr": "double(col.creator.pop)" } }, """ : "")}}

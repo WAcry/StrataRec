@@ -22,7 +22,7 @@ namespace StrataRec.IntegrationTests;
 public sealed class TimerFaultTests
 {
     [Theory]
-    [InlineData("call", "recall sources failed: popular: timed out after 300 ms")] // BoundedCall's own timeout
+    [InlineData("call", "popular: timed out after 300 ms")] // BoundedCall's own timeout
     [InlineData("node", "timed out after")] // the node's budget (AttemptBudget), no timeout of the call's own
     [InlineData("fetch", "timed out")] // a feature fetch's budget (its CallBound)
     [InlineData("assignment", "deadline exceeded during assignment")]
@@ -356,7 +356,7 @@ internal static class TimerFaultChild
     }
 
     /// <summary>
-    /// The sample's recall, its <c>popular</c> source bound to a client that never answers on its own: cut off at its
+    /// The sample's recall, its <c>popular</c> branch bound to a client that never answers on its own: cut off at its
     /// own timeout (<c>call</c>), or, without one, at the node's budget, here the request's deadline (<c>node</c>), or by
     /// the caller's token, cancelled by its own timer (<c>caller</c>).
     /// </summary>
@@ -373,8 +373,8 @@ internal static class TimerFaultChild
             return ("cancelled by the caller", callerTimeoutMs!.Value, elapsed, events);
         }
 
-        var recall = result.Trace?.FirstOrDefault(n => n.NodeId == "recall");
-        return ($"{result.Error} | recall: {recall?.Detail}", deadlineMs, elapsed, events);
+        var popular = result.Trace?.FirstOrDefault(n => n.NodeId == "popular");
+        return ($"{result.Error} | popular: {popular?.Detail}", deadlineMs, elapsed, events);
     }
 
     private static (string Ended, int BudgetMs, long ElapsedMs, RequestEventLog? Events) Fetch(ListLoggerFactory loggers, int timeoutMs, int deadlineMs)

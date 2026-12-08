@@ -12,7 +12,7 @@ namespace StrataRec.Pipeline.Sources;
 /// <summary>
 /// <c>memory_vectors@1</c>: an in-memory vector index for local runs and tests, the stand-in for a two-tower retrieval
 /// service. It scores every item by the dot product of its vector with the query vector, a value of the source's query
-/// (<c>MultiSourceRecall@1</c>'s <c>queries</c>) such as the user's embedding from the feature catalog, and
+/// (<c>ServiceSource@1</c>'s <c>query</c>) such as the user's embedding from the feature catalog, and
 /// returns the best, ties by id (int64 ids before strings). A pipeline written against it runs unchanged against the real
 /// service, which gets the same query.
 /// </summary>
@@ -57,7 +57,7 @@ public sealed class MemoryVectorsService : IServiceClient
         {
             return ServiceStatus.Failed(
                 $"{MemoryVectorsServiceFactory.TypeName} reads the query vector '{_query}', and the query of '{call.Service}' has no such value; " +
-                $"give it one in the recall node's queries, e.g. \"queries\": {{ \"{call.Service}\": {{ \"{_query}\": \"ctx.user.embedding\" }} }}.");
+                $"give it one in the node's query, e.g. \"query\": {{ \"{_query}\": \"ctx.user.embedding\" }}.");
         }
 
         // The query's type first, so a wrong one fails whether or not this request has a value.
@@ -199,7 +199,7 @@ public class MemoryVectorsData
 public sealed class MemoryVectorsSettings : MemoryVectorsData
 {
     /// <summary>
-    /// The query value holding the query vector (<c>MultiSourceRecall@1</c>'s <c>queries</c>), such as
+    /// The query value holding the query vector (<c>ServiceSource@1</c>'s <c>query</c>), such as
     /// <c>"user_embedding"</c>: a list of floats of the items' vectors' length.
     /// </summary>
     public required string Query { get; init; }

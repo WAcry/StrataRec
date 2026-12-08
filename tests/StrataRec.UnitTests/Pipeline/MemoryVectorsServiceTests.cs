@@ -74,7 +74,7 @@ public sealed class MemoryVectorsServiceTests
         var (absent, _) = await RetrieveAsync(source, []);
         Assert.False(absent.Succeeded);
         Assert.Contains("reads the query vector 'user_embedding', and the query of 'two_tower' has no such value", absent.Error, StringComparison.Ordinal);
-        Assert.Contains("\"queries\": { \"two_tower\": { \"user_embedding\": \"ctx.user.embedding\" } }", absent.Error, StringComparison.Ordinal);
+        Assert.Contains("\"query\": { \"user_embedding\": \"ctx.user.embedding\" }", absent.Error, StringComparison.Ordinal);
 
         var (length, _) = await RetrieveAsync(source, Values(ScalarValue.FromFloat64List([1.0, 0.0, 0.0])));
         Assert.Equal("The query vector 'user_embedding' has 3 elements; the items' vectors have 2.", length.Error);

@@ -113,8 +113,8 @@ public class OutputFeatureRowsTests
               "param_schema": { "q1": { "type": "map<string,int64>" }, "q2": { "type": "map<string,int64>" }, "k": { "type": "int64" } },
               "params": { "q1": { "first": 10 }, "q2": { "second": 10 }, "k": 1 },
               "nodes": {
-                "recall_first": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "q1" } },
-                "recall_second": { "order": 200, "op": "MultiSourceRecall@1", "fetch_barrier": false, "config": { "quotas_param": "q2" } },
+                "recall_first": { "order": 100, "op": "ServiceSource@1", "config": { "service": "first", "limit_param": "q1.first" } },
+                "recall_second": { "order": 200, "op": "ServiceSource@1", "fetch_barrier": false, "config": { "service": "second", "limit_param": "q2.second" } },
                 "next": { "order": 300, "op": "ExpressionScorer@1", "on_failure": "fallback", "fallback": "backup",
                   "config": { "output_col": "score.t", "expr": "1.0" } },
                 "keep": { "order": 400, "op": "ExpressionFilter@1", "config": { "predicate": "col.entity_id == 2" } },
@@ -145,7 +145,7 @@ public class OutputFeatureRowsTests
             { "pipeline_id": "p",
               "param_schema": { "recall_quotas": { "type": "map<string,int64>" }, "k": { "type": "int64" } },
               "params": { "recall_quotas": { "pool": 10 }, "k": 2 },
-              "nodes": { "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "recall_quotas" } } },
+              "nodes": { "recall": { "order": 100, "op": "ServiceSource@1", "config": { "service": "pool", "limit_param": "recall_quotas.pool" } } },
               "output": { "limit_param": "k", "columns": { "narrow": "col.item.narrow" } } }
             """,
             inPart: inPart);
@@ -171,7 +171,7 @@ public class OutputFeatureRowsTests
             { "pipeline_id": "p",
               "param_schema": { "recall_quotas": { "type": "map<string,int64>" }, "k": { "type": "int64" } },
               "params": { "recall_quotas": { "pool": 10 }, "k": {{limit}} },
-              "nodes": { "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "recall_quotas" } } },
+              "nodes": { "recall": { "order": 100, "op": "ServiceSource@1", "config": { "service": "pool", "limit_param": "recall_quotas.pool" } } },
               "output": { "limit_param": "k", "columns": { "narrow": "col.item.narrow" } } }
             """);
 
@@ -186,9 +186,9 @@ public class OutputFeatureRowsTests
               "param_schema": { "q1": { "type": "map<string,int64>" }, "q2": { "type": "map<string,int64>" }, "k": { "type": "int64" } },
               "params": { "q1": { "first": 10 }, "q2": { "second": 10 }, "k": {{limit}} },
               "nodes": {
-                "recall_first": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "q1" } },
+                "recall_first": { "order": 100, "op": "ServiceSource@1", "config": { "service": "first", "limit_param": "q1.first" } },
                 "score": { "order": 200, "op": "ExpressionScorer@1", "config": { "output_col": "score.s", "expr": "double(col.item.base)" } },
-                "recall_second": { "order": 300, "op": "MultiSourceRecall@1", "config": { "quotas_param": "q2" } },
+                "recall_second": { "order": 300, "op": "ServiceSource@1", "config": { "service": "second", "limit_param": "q2.second" } },
                 "next": { "order": 400, "op": "ExpressionScorer@1", "on_failure": "fallback", "fallback": "backup",
                   "config": { "output_col": "score.t", "expr": "1.0" } },
                 "backup": { "role": "fallback", "op": "ExpressionScorer@1", "config": { "output_col": "score.t", "expr": "double(col.item.base)" } } },

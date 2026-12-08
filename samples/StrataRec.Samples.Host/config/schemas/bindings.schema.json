@@ -575,7 +575,7 @@
                   ]
                 },
                 "by_input": {
-                  "description": "The input of the call whose value picks the list of lists a call gets: a value the recall node's queries sends, e.g. \"queries\": { \"popular\": { \"user_id\": \"ctx.request.user_id\" } }.",
+                  "description": "The input of the call whose value picks the list of lists a call gets: a value the node's query sends, e.g. \"query\": { \"user_id\": \"ctx.request.user_id\" }.",
                   "type": [
                     "string",
                     "null"
@@ -626,7 +626,7 @@
                 "timeout_ms": {},
                 "cache": {},
                 "query": {
-                  "description": "The query value holding the query vector (MultiSourceRecall@1's queries), such as \"user_embedding\": a list of floats of the items' vectors' length.",
+                  "description": "The query value holding the query vector (ServiceSource@1's query), such as \"user_embedding\": a list of floats of the items' vectors' length.",
                   "type": "string"
                 },
                 "min_score": {

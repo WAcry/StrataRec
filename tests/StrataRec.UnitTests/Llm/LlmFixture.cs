@@ -35,10 +35,7 @@ internal static class LlmFixture
 
     public const string DefaultOutput = "\"title\": \"col.item.title\"";
 
-    public const string NullableRecallColumns = """
-        "recall.sources_mask": { "type": "int64?" }, "recall.best_rank": { "type": "int64?" },
-        "recall.best_score": { "type": "float64?" }, "recall.primary_source": { "type": "string?" }
-        """;
+    public const string NullableRecallColumns = """ "recall.source": { "type": "string?" } """;
 
     public static RequestInputs Inputs() => new RequestInputs()
         .Set("user_id", 7L)
@@ -96,7 +93,8 @@ internal static class LlmFixture
               "params": { "quotas": { "s": 100 }, "k": 100, "tone": "friendly", "boost": 1.5, "llm_version": "v1" },
               "columns": { {{columns}} },
               "nodes": {
-                "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "quotas" } },
+                "recall": { "order": 100, "op": "ParallelSources@1", "config": { "source_col": "recall.source" } },
+                "s": { "role": "branch", "of": "recall", "op": "ServiceSource@1", "config": { "service": "s", "limit_param": "quotas.s" } },
                 "rank": { "order": 200, "op": "{{op}}", "timeout_ms": 30000, "on_failure": "{{onFailure}}", "config": {{config}} }{{(nodes.Length == 0 ? "" : ", " + nodes)}} },
               "output": { "limit_param": "k", "columns": { {{output}} } } }
             """);

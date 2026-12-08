@@ -9,21 +9,21 @@
     "region":  { "type": "string?" }
   },
   "param_schema": {
-    "recall_quotas": { "type": "map<string,int64>", "min": 0, "max": 100 },
-    "top_k":         { "type": "int64", "min": 1, "max": 20 }
+    "recall_k": { "type": "int64", "min": 0, "max": 100 },
+    "top_k":    { "type": "int64", "min": 1, "max": 20 }
   },
   "params": {
-    "recall_quotas": { "editorial": 4 },
+    "recall_k": 4,
     "top_k": 4
   },
   "nodes": {
     "recall": {
-      "order": 100, "op": "MultiSourceRecall@1",
-      "config": { "quotas_param": "recall_quotas" }
+      "order": 100, "op": "ServiceSource@1",
+      "config": { "service": "editorial", "limit_param": "recall_k", "score_col": "recall.score" }
     }
   },
   "output": {
     "limit_param": "top_k",
-    "columns": { "score": "col.recall.best_score ?? 0.0" }
+    "columns": { "score": "col.recall.score ?? 0.0" }
   }
 }

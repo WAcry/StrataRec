@@ -82,7 +82,7 @@ public sealed class GroupAggregateTests
     {
         var plan = Compile(
             ("z_rank", """{ "op": "GroupAggregate@1", "order": 200, "config": { "group_col": "item.author", "outputs": { "author.rank": { "fn": "rank", "value_col": "item.weight" } } } }"""),
-            ("a_filter", """{ "op": "ExpressionFilter@1", "order": 300, "config": { "predicate": "(col.author.rank ?? 1) <= 1 && col.recall.best_rank >= 0" } }"""));
+            ("a_filter", """{ "op": "ExpressionFilter@1", "order": 300, "config": { "predicate": "(col.author.rank ?? 1) <= 1 && (col.recall.rank ?? 0) >= 1" } }"""));
 
         Assert.Equal([3L, 5, 6], ById(await Run(plan)).Keys.Order());
     }
@@ -298,7 +298,7 @@ public sealed class GroupAggregateTests
               "param_schema": { "q": { "type": "map<string,int64>" }, "k": { "type": "int64" } },
               "params": { "q": { "r": 3 }, "k": 3 },
               "nodes": {
-                "recall": { "op": "MultiSourceRecall@1", "order": 100, "config": { "quotas_param": "q" } },
+                "recall": { "op": "ServiceSource@1", "order": 100, "config": { "service": "r", "limit_param": "q.r" } },
                 "group": {{node}} },
               "output": { "limit_param": "k", "columns": {} } }
             """);
@@ -375,7 +375,7 @@ public sealed class GroupAggregateTests
               "param_schema": { "quotas": { "type": "map<string,int64>" }, "k": { "type": "int64" } },
               "params": { "quotas": { "s": 100 }, "k": 100 },
               "nodes": {
-                "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "quotas" } },
+                "recall": { "order": 100, "op": "ServiceSource@1", "config": { "service": "s", "limit_param": "quotas.s", "rank_col": "recall.rank" } },
                 {{string.Join(",\n", named)}} },
               "output": { "limit_param": "k", "columns": { {{string.Join(", ", columns)}} } } }
             """);

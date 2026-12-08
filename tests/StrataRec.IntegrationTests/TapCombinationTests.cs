@@ -157,8 +157,8 @@ public sealed class TapCombinationTests
             const string Pipeline = "pipelines/home_feed.jsonc";
             ReplayTests.Edit(root, Pipeline, "\"region\": \"ctx.region.boost\"", "\"region\": \"1.0\"");
             ReplayTests.Edit(root, Pipeline,
-                "\"queries\": { \"two_tower\": { \"user_embedding\": \"ctx.user.embedding\" } }",
-                "\"queries\": { \"two_tower\": { \"user_embedding\": \"ctx.user.embedding\", \"region\": \"ctx.region.boost\" } }");
+                "\"query\": { \"user_embedding\": \"ctx.user.embedding\" }",
+                "\"query\": { \"user_embedding\": \"ctx.user.embedding\", \"region\": \"ctx.region.boost\" }");
             ReplayTests.Edit(root, Pipeline,
                 "\"surface\": \"ctx.request.surface\" }",
                 "\"surface\": \"ctx.request.surface\", \"region\": \"ctx.country.region\" }");

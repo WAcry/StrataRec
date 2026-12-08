@@ -75,9 +75,9 @@ public sealed class ReplayTests
         Assert.Equal(ReplayTiming.Ran, Assert.Single(recall.Attempts).Timing);
 
         // Candidate calls with the returned candidates, feature calls with the values per key, model outputs per row.
-        // popular is sent at once; two_tower once the user's embedding its query reads is stored, with it.
+        // The recall's branches call their services at the same time: two_tower with the user's embedding its query reads.
         var recalls = run.ServiceCalls.FindAll(c => c.Role == "recall");
-        Assert.Equal(new[] { ("popular", 19), ("two_tower", 40) }, recalls.Select(c => (c.Service, c.Ids!.Value.GetArrayLength())));
+        Assert.Equal(new[] { ("popular", 19), ("two_tower", 40) }, recalls.Select(c => (c.Service, c.Ids!.Value.GetArrayLength())).Order());
         Assert.All(recalls, c => Assert.Equal(("ok", 1, null), (c.Status, c.InputDigests.Count, c.Keys)));
         var items = run.FeatureCalls.Where(c => c.Source == "item_store").ToList();
         Assert.True(items.Count >= 3, "max_batch 25 splits the 59 recalled items into chunks");

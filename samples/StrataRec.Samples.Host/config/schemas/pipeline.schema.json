@@ -173,7 +173,6 @@
               "ListwiseReranker@1",
               "MmrDiversifier@1",
               "ModelScorer@1",
-              "MultiSourceRecall@1",
               "PairwiseRanker@1",
               "ParallelColumns@1",
               "ParallelFilters@1",
@@ -198,7 +197,6 @@
               "Reranks the leading rows by scores a model gives them as one list.",
               "Maximal marginal relevance rerank of the leading rows using an embedding column.",
               "Scores rows with a model: named inputs from columns, named outputs to columns, batched.",
-              "Concurrent multi-source retrieval with deterministic merge and entity_id dedup.",
               "Reranks the leading rows by a model's pairwise preferences, aggregated into expected wins.",
               "Runs branch nodes that write columns at the same time, each on the rows as they are; every branch writes its own columns.",
               "Runs branch nodes that drop rows at the same time, each on the rows as they are, and keeps the rows all of them kept.",
@@ -929,89 +927,6 @@
                     "model",
                     "inputs",
                     "outputs"
-                  ],
-                  "additionalProperties": false
-                }
-              },
-              "required": [
-                "config"
-              ]
-            }
-          },
-          {
-            "if": {
-              "properties": {
-                "op": {
-                  "const": "MultiSourceRecall@1"
-                }
-              },
-              "required": [
-                "op"
-              ]
-            },
-            "then": {
-              "properties": {
-                "config": {
-                  "description": "Concurrent multi-source retrieval with deterministic merge and entity_id dedup.",
-                  "type": "object",
-                  "properties": {
-                    "quotas_param": {
-                      "description": "Map parameter source name → quota (e.g. recall_quotas); a quota of 0 disables a source.",
-                      "type": "string"
-                    },
-                    "source_order": {
-                      "description": "Merge order of sources: the listed ones first, then the others by name (all by name without it). Earlier sources win the primary source. An experiment adds a source by giving it a quota, and lists it here to move it ahead.",
-                      "type": [
-                        "array",
-                        "null"
-                      ],
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "queries": {
-                      "description": "Per source, the values its query sends, its call's only inputs: value name → a request-level expression over ctx.* and param.*, such as { \"two_tower\": { \"user_embedding\": \"ctx.user.embedding\" } } for a two-tower service that needs the user's features to retrieve. A source waits for the context features its own query reads and for nothing else: one without a query starts at once, one reading the user's embedding as soon as it is stored (a derived feature as soon as it is computed), while the others run; sources whose features are stored together are sent in source order. The wait is within the node's budget. A source whose query reads a feature that failed is not called, as soon as that feature failed, and counts as a failed source; a degraded one degrades the node; a missing value is sent as missing.",
-                      "type": [
-                        "object",
-                        "null"
-                      ],
-                      "additionalProperties": {
-                        "type": "object",
-                        "additionalProperties": {
-                          "type": "string"
-                        }
-                      }
-                    },
-                    "source_columns": {
-                      "description": "Per source, columns for what it answered about each row, missing on the rows it did not return: rank, the row's 1-based position in its answer (int64? or int32?), and score, the score it gave the row (float64? or float32?), e.g. { \"bm25\": { \"rank\": \"recall.bm25_rank\" }, \"vector\": { \"rank\": \"recall.vector_rank\" } } for a reciprocal rank fusion of the two in an expression. Undeclared columns are written as int64? and float64?.",
-                      "type": [
-                        "object",
-                        "null"
-                      ],
-                      "additionalProperties": {
-                        "type": "object",
-                        "properties": {
-                          "rank": {
-                            "description": "The row's 1-based position in the source's answer: int64? or int32?.",
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          },
-                          "score": {
-                            "description": "The score the source gave the row: float64? or float32?. Where it gave none (a NaN or ±∞ score), the column's default, or missing.",
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          }
-                        },
-                        "additionalProperties": false
-                      }
-                    }
-                  },
-                  "required": [
-                    "quotas_param"
                   ],
                   "additionalProperties": false
                 }

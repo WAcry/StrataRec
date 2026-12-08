@@ -24,7 +24,7 @@ public sealed class PipelineCallEndToEndTests
           "param_schema": { "recall_quotas": { "type": "map<string,int64>", "min": 0, "max": 1000 }, "top_k": { "type": "int64", "min": 1, "max": 100 } },
           "params": { "recall_quotas": { "popular": 20 }, "top_k": 5 },
           "nodes": {
-            "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "recall_quotas" } },
+            "recall": { "order": 100, "op": "ServiceSource@1", "config": { "service": "popular", "limit_param": "recall_quotas.popular" } },
             "bid":    { "order": 200, "op": "ExpressionScorer@1", "config": { "output_col": "bid", "expr": "col.item.clicks_7d / 100.0 + ctx.request.slots" } },
             "count":  { "order": 300, "op": "RequestAggregate@1", "config": { "values": { "promoted.count": { "fn": "count" } } } }
           },
@@ -42,8 +42,8 @@ public sealed class PipelineCallEndToEndTests
                             "promoted_k": { "type": "int64", "min": 0, "max": 100 } },
           "params": { "recall_quotas": { "two_tower": 6 }, "top_k": 50, "promoted_k": 10 },
           "nodes": {
-            "recall": { "order": 100, "op": "MultiSourceRecall@1",
-                        "config": { "quotas_param": "recall_quotas", "queries": { "two_tower": { "user_embedding": "ctx.user.embedding" } } } },
+            "recall": { "order": 100, "op": "ServiceSource@1",
+                        "config": { "service": "two_tower", "limit_param": "recall_quotas.two_tower", "query": { "user_embedding": "ctx.user.embedding" } } },
             CALL_NODE
           },
           "output": { "limit_param": "top_k", "columns": { "promoted": "col.is_promoted ?? false", "promo_bid": "col.promo.bid" } }
@@ -679,7 +679,7 @@ public sealed class PipelineCallEndToEndTests
 
         var host = Host();
         var request = RequestOf(host, "feed");
-        var without = new OperatorRegistry().Add(new StrataRec.Pipeline.Operators.Standard.MultiSourceRecallFactory())
+        var without = new OperatorRegistry().Add(new StrataRec.Pipeline.Operators.Standard.ServiceSourceFactory())
             .Add(new StrataRec.Pipeline.Operators.Standard.PipelineSourceFactory());
         var lacking = PlanCompiler.Compile(request, new PlanEnvironment { BaseDirectory = host.Root, Operators = without });
         Assert.Contains(lacking.Diagnostics, d => d.Code == "PIPELINE_CALL_FAILED");

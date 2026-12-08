@@ -36,8 +36,8 @@ public sealed class PipelineCallCacheEndToEndTests
                             "promoted_k": { "type": "int64", "min": 0, "max": 100 } },
           "params": { "recall_quotas": { "two_tower": 6 }, "top_k": 50, "promoted_k": 10 },
           "nodes": {
-            "recall": { "order": 100, "op": "MultiSourceRecall@1",
-                        "config": { "quotas_param": "recall_quotas", "queries": { "two_tower": { "user_embedding": "ctx.user.embedding" } } } },
+            "recall": { "order": 100, "op": "ServiceSource@1",
+                        "config": { "service": "two_tower", "limit_param": "recall_quotas.two_tower", "query": { "user_embedding": "ctx.user.embedding" } } },
             "promoted": { "order": 200, "op": "PipelineSource@1", "on_failure": "fail_request",
               "config": { "pipeline": "promoted", "limit_param": "promoted_k", "inputs": { "slots": "3" }, "columns": { "promo.bid": "bid" }, "mark": "is_promoted",
                           "cache": CACHE, "computed_by": COMPUTED_BY } }
@@ -255,7 +255,7 @@ public sealed class PipelineCallCacheEndToEndTests
           "param_schema": { "recall_quotas": { "type": "map<string,int64>", "min": 0, "max": 1000 }, "top_k": { "type": "int64", "min": 1, "max": 100 } },
           "params": { "recall_quotas": { "popular": 3 }, "top_k": 50 },
           "nodes": {
-            "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "recall_quotas" } },
+            "recall": { "order": 100, "op": "ServiceSource@1", "config": { "service": "popular", "limit_param": "recall_quotas.popular" } },
             "content": { "order": 200, "op": "PipelineColumns@1",
               {{PageContent}} }
           },
@@ -713,8 +713,8 @@ public sealed class PipelineCallCacheEndToEndTests
         {
             ReplayTests.Edit(root, "catalog/home_feed.jsonc", "\"user.tenure_days\":",
                 "\"user.w\": { \"type\": \"float32\", \"source\": \"user_store\", \"field\": \"u_w\" },\n    \"user.tenure_days\":"); // no default: it can be missing
-            ReplayTests.Edit(root, "pipelines/promoted.jsonc", "\"recall\": { \"order\": 100, \"op\": \"MultiSourceRecall@1\",",
-                $"\"recall\": {{ \"order\": 100, \"op\": \"MultiSourceRecall@1\", \"when\": \"{when}\",{policy}");
+            ReplayTests.Edit(root, "pipelines/promoted.jsonc", "\"recall\": { \"order\": 100, \"op\": \"ServiceSource@1\",",
+                $"\"recall\": {{ \"order\": 100, \"op\": \"ServiceSource@1\", \"when\": \"{when}\",{policy}");
             SampleBindings.Rebind(root, "user_store", $$"""
                 { "connector": "{{RequestReadsEndToEndTests.CountedConnectors.TypeName}}", "data_file": "fixtures/users.json", "timeout_ms": {{HomeFeedTestHost.UntimedMs}} }
                 """);
@@ -779,8 +779,8 @@ public sealed class PipelineCallCacheEndToEndTests
         var connectors = new RequestReadsEndToEndTests.CountedConnectors();
         var host = PageHost(more: root =>
         {
-            ReplayTests.Edit(root, "pipelines/promoted.jsonc", "\"recall\": { \"order\": 100, \"op\": \"MultiSourceRecall@1\",",
-                $"\"recall\": {{ \"order\": 100, \"op\": \"MultiSourceRecall@1\", \"when\": \"{when}\",");
+            ReplayTests.Edit(root, "pipelines/promoted.jsonc", "\"recall\": { \"order\": 100, \"op\": \"ServiceSource@1\",",
+                $"\"recall\": {{ \"order\": 100, \"op\": \"ServiceSource@1\", \"when\": \"{when}\",");
             SampleBindings.Rebind(root, "user_store", $$"""
                 { "connector": "{{RequestReadsEndToEndTests.CountedConnectors.TypeName}}", "data_file": "fixtures/users.json", "timeout_ms": {{HomeFeedTestHost.UntimedMs}},
                   "cache": { "ttl_ms": 60000, "stale_if_error_ms": 600000, "memory": { "max_bytes": "1MiB" } } }

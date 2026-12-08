@@ -152,16 +152,16 @@ public sealed class LlmGenerativeEndToEndTests
     }
 
     /// <summary>
-    /// The recall's attribution columns are declared nullable: the retriever's rows have none.
+    /// The recall's source column is declared nullable: the retriever's rows have none.
     /// </summary>
     private static void AddLlm(string root, string ids, string reason)
     {
         ReplayTests.Edit(root, Pipeline, "    \"score.coarse\":",
             """
-                "recall.sources_mask": { "type": "int64?" }, "recall.best_rank": { "type": "int64?" },
-                "recall.best_score": { "type": "float64?" }, "recall.primary_source": { "type": "string?" },
+                "recall.primary_source": { "type": "string?" },
                 "score.coarse":
             """);
+        ReplayTests.Edit(root, Pipeline, "\"where\": \"col.recall.primary_source == 'popular'\"", "\"where\": \"(col.recall.primary_source ?? '') == 'popular'\"");
         ReplayTests.Edit(root, Pipeline, "    \"safety_filter\": {",
             """
                 "llm_retrieve": {

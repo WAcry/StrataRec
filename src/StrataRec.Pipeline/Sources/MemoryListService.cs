@@ -15,7 +15,7 @@ namespace StrataRec.Pipeline.Sources;
 /// <remarks>
 /// Settings: <c>"items"</c> — array of ids or <c>{"id": …, "score": …}</c> objects (scores default to a descending
 /// ramp); or <c>"by_input": "user_id"</c> with <c>"lists": {"&lt;input value&gt;": [...], "*": [...]}</c>
-/// (<c>"*"</c> is the fallback, also of a missing value), the input sent by the recall node's <c>queries</c>. Also <c>"data_file"</c> to load the same object from a file (settings in the binding
+/// (<c>"*"</c> is the fallback, also of a missing value), the input sent by the node's <c>query</c>. Also <c>"data_file"</c> to load the same object from a file (settings in the binding
 /// override the file's), plus <c>"latency_ms"</c> and <c>"fail"</c> for fault injection.
 /// </remarks>
 public sealed class MemoryListService : IServiceClient
@@ -53,8 +53,8 @@ public sealed class MemoryListService : IServiceClient
             if (!call.TryGetInput(_byInput, out var input))
             {
                 return ServiceStatus.Failed(
-                    $"memory_list@1 picks its list by the input '{_byInput}', and the call of '{call.Service}' has none; send it from the recall node's " +
-                    $"queries, e.g. \"queries\": {{ \"{call.Service}\": {{ \"{_byInput}\": \"ctx.request.{_byInput}\" }} }}.");
+                    $"memory_list@1 picks its list by the input '{_byInput}', and the call of '{call.Service}' has none; send it from the node's " +
+                    $"query, e.g. \"query\": {{ \"{_byInput}\": \"ctx.request.{_byInput}\" }}.");
             }
 
             if (KeyText(input, out var error) is { } keyText && _lists.TryGetValue(keyText, out var keyed))
@@ -144,8 +144,8 @@ public class MemoryListData
     public List<JsonElement>? Items { get; init; }
 
     /// <summary>
-    /// The input of the call whose value picks the list of <c>lists</c> a call gets: a value the recall node's
-    /// <c>queries</c> sends, e.g. <c>"queries": { "popular": { "user_id": "ctx.request.user_id" } }</c>.
+    /// The input of the call whose value picks the list of <c>lists</c> a call gets: a value the node's <c>query</c>
+    /// sends, e.g. <c>"query": { "user_id": "ctx.request.user_id" }</c>.
     /// </summary>
     public string? ByInput { get; init; }
 
@@ -201,7 +201,7 @@ public sealed class MemoryListServiceFactory : BindingFactory<IServiceClient, Me
         if (byInput is { Length: 0 })
         {
             throw In(settings.ByInput is null ? file : null, new BindingException("/by_input", "'by_input' must name an input of the call.",
-                "give the input whose value picks the list, which the recall node's queries send, e.g. \"by_input\": \"user_id\""));
+                "give the input whose value picks the list, which the node's query sends, e.g. \"by_input\": \"user_id\""));
         }
 
         var lists = new Dictionary<string, MemoryListService.Entry[]>(StringComparer.Ordinal);

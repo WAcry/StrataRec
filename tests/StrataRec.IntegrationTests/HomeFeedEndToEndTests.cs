@@ -37,7 +37,7 @@ public sealed class HomeFeedEndToEndTests
 
         Assert.Equal(new[]
         {
-            (100, "recall"), (120, "recall_stats"), (200, "safety_filter"), (300, "coarse_score"), (350, "coarse_top_k"), (400, "ctr_ranker"),
+            (100, "popular"), (100, "two_tower"), (100, "recall"), (120, "recall_stats"), (200, "safety_filter"), (300, "coarse_score"), (350, "coarse_top_k"), (400, "ctr_ranker"),
             (450, "fusion"), (460, "engagement_boost"), (470, "freshness_calibration"), (500, "rank_sort"), (502, "best_score"), (512, "author_rank"),
             (515, "author_cap"), (520, "diversity_cap"), (550, "mmr_diversifier"),
         }, orders);

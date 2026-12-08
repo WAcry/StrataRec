@@ -232,7 +232,7 @@ public sealed class PipelineRegressionTests
     public void RowSourceOutputsCannotBePinned()
     {
         var host = WithPipelineEdit("\"primary_source\": \"col.recall.primary_source\"",
-            "\"primary_source\": \"col.recall.primary_source\", \"pinned\": \"col.recall.best_score@recall ?? -100.0\"");
+            "\"primary_source\": \"col.recall.primary_source\", \"pinned\": \"col.recall.primary_source@recall\"");
 
         Assert.Contains(host.Compile().Diagnostics, d => d.IsError && d.Code == "VERSION_REF_ROW_SOURCE");
     }

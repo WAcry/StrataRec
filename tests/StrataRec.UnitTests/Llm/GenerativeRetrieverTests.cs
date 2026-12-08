@@ -196,13 +196,13 @@ public sealed class GenerativeRetrieverTests
         var unread = TryCompile(new TextModels("[]"), Retrieve("x"), Op);
         Assert.True(unread.Succeeded, string.Join("\n", unread.Diagnostics));
 
-        var compilation = TryCompile(new TextModels("[]"), Retrieve("x"), Op, output: DefaultOutput + ", \"best\": \"col.recall.best_rank\"");
+        var compilation = TryCompile(new TextModels("[]"), Retrieve("x"), Op, output: DefaultOutput + ", \"source\": \"col.recall.source\"");
 
         Assert.False(compilation.Succeeded);
         var error = Assert.Single(compilation.Diagnostics, d => d.IsError);
         Assert.Equal(("ROW_SOURCE_AFTER_COLUMN", "/nodes/rank"), (error.Code, error.Pointer));
-        Assert.Contains("'recall.best_rank'", error.Message);
-        Assert.Contains("output column 'best' relies on it for every row", error.Message);
+        Assert.Contains("'recall.source'", error.Message);
+        Assert.Contains("output column 'source' relies on it for every row", error.Message);
         Assert.Contains("declare the column nullable", error.Hint);
     }
 

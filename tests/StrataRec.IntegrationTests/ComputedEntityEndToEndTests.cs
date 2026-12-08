@@ -647,7 +647,7 @@ public sealed class ComputedEntityEndToEndTests
               "params": { "recall_quotas": { "pool": 10 }, "k": 5 },
               "columns": { "out.s": { "type": "float32?" }{{extraColumns}} },
               "nodes": {
-                "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "recall_quotas" } },
+                "recall": { "order": 100, "op": "ServiceSource@1", "config": { "service": "pool", "limit_param": "recall_quotas.pool" } },
                 "boost":  { "order": 200, "op": "ExpressionScorer@1", "on_failure": "skip", "config": { "output_col": "out.s", "expr": "ctx.intent.score * 2.0" } }{{extraNodes}}
               },
               "output": { "limit_param": "k", "columns": {{output}} } }

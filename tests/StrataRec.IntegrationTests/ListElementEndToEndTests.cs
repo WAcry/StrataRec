@@ -126,7 +126,7 @@ public class ListElementEndToEndTests
                 "out.f":  { "type": "list<bool>?" }
               },
               "nodes": {
-                "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "recall_quotas" } },
+                "recall": { "order": 100, "op": "ServiceSource@1", "config": { "service": "pool", "limit_param": "recall_quotas.pool" } },
                 "w":  { "order": 200, "op": "ExpressionScorer@1", "config": { "output_col": "out.w", "expr": "col.entity_id == 3 ? ctx.request.big : (ctx.request.weights ?? [0.5])" } },
                 "wn": { "order": 210, "op": "ExpressionScorer@1", "config": { "output_col": "out.wn", "expr": "col.entity_id == 3 ? ctx.request.big : (ctx.request.weights ?? [1])" } },
                 "n":  { "order": 220, "op": "ExpressionScorer@1", "config": { "output_col": "out.n", "expr": "size(col.out.w ?? [0]) + (2.5 in (col.out.w ?? [0]) ? 10 : 0)" } },

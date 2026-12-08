@@ -27,11 +27,11 @@ public sealed class CustomPlacementTests
     public async Task AnInjectorAfterRanking_PutsASourcesNewCandidatesAtFixedPositions_WithTheirScore_AsInAReplay()
     {
         var plan = Compile("""
-            "recall": { "order": 10, "op": "MultiSourceRecall@1", "config": { "quotas_param": "quotas" } },
-            "score": { "order": 20, "op": "ExpressionScorer@1", "config": { "output_col": "score.final", "expr": "col.recall.best_score ?? 0.0" } },
+            "recall": { "order": 10, "op": "ServiceSource@1", "config": { "service": "organic", "limit_param": "quotas.organic", "score_col": "recall.score" } },
+            "score": { "order": 20, "op": "ExpressionScorer@1", "config": { "output_col": "score.final", "expr": "col.recall.score ?? 0.0" } },
             "top": { "order": 30, "op": "TopK@1", "config": { "score_col": "score.final", "k": 4 } },
             "ads": { "order": 40, "op": "SlotInjector@1", "config": { "source": "ads", "slots": [4, 2], "score_col": "score.final" } }
-            """, """ "score": "col.score.final", "source": "col.recall.primary_source ?? 'injected'" """);
+            """, """ "score": "col.score.final", "source": "has(col.recall.score) ? 'organic' : 'injected'" """);
 
         var recorded = await Execute(plan, record: true);
 
@@ -46,8 +46,8 @@ public sealed class CustomPlacementTests
     public async Task AnInjector_PlacesWhatItGot_AndAFailedSourceInjectsNothing()
     {
         var plan = Compile("""
-            "recall": { "order": 10, "op": "MultiSourceRecall@1", "config": { "quotas_param": "quotas" } },
-            "score": { "order": 20, "op": "ExpressionScorer@1", "config": { "output_col": "score.final", "expr": "col.recall.best_score ?? 0.0" } },
+            "recall": { "order": 10, "op": "ServiceSource@1", "config": { "service": "organic", "limit_param": "quotas.organic", "score_col": "recall.score" } },
+            "score": { "order": 20, "op": "ExpressionScorer@1", "config": { "output_col": "score.final", "expr": "col.recall.score ?? 0.0" } },
             "top": { "order": 30, "op": "TopK@1", "config": { "score_col": "score.final", "k": 2 } },
             "ads": { "order": 40, "op": "SlotInjector@1", "config": { "source": "ads", "slots": [1, 9], "score_col": "score.final" } }
             """, """ "score": "col.score.final" """);
@@ -57,8 +57,8 @@ public sealed class CustomPlacementTests
         Assert.Equal(new long[] { 3, 1, 2, 21 }, served.Items.Select(i => i.Id.Int64Value));
 
         var failing = Compile("""
-            "recall": { "order": 10, "op": "MultiSourceRecall@1", "config": { "quotas_param": "quotas" } },
-            "score": { "order": 20, "op": "ExpressionScorer@1", "config": { "output_col": "score.final", "expr": "col.recall.best_score ?? 0.0" } },
+            "recall": { "order": 10, "op": "ServiceSource@1", "config": { "service": "organic", "limit_param": "quotas.organic", "score_col": "recall.score" } },
+            "score": { "order": 20, "op": "ExpressionScorer@1", "config": { "output_col": "score.final", "expr": "col.recall.score ?? 0.0" } },
             "top": { "order": 30, "op": "TopK@1", "config": { "score_col": "score.final", "k": 2 } },
             "ads": { "order": 40, "op": "SlotInjector@1", "config": { "source": "broken", "slots": [1], "score_col": "score.final" } }
             """, """ "score": "col.score.final" """, extraSources: """, "broken": { "client": "failing@1" }""");
@@ -74,12 +74,12 @@ public sealed class CustomPlacementTests
     public async Task ACandidateAnInjectorBringsBack_IsShownOnce_AndExplainedWhereItIs(string compact)
     {
         var plan = Compile($$"""
-            "recall": { "order": 10, "op": "MultiSourceRecall@1", "config": { "quotas_param": "quotas" } },
-            "score": { "order": 20, "op": "ExpressionScorer@1", "config": { "output_col": "score.final", "expr": "col.recall.best_score ?? 0.0" } },
+            "recall": { "order": 10, "op": "ServiceSource@1", "config": { "service": "organic", "limit_param": "quotas.organic", "score_col": "recall.score" } },
+            "score": { "order": 20, "op": "ExpressionScorer@1", "config": { "output_col": "score.final", "expr": "col.recall.score ?? 0.0" } },
             "top": { "order": 30, "op": "TopK@1", "compact": "{{compact}}", "config": { "score_col": "score.final", "k": 2 } },
             "ads": { "order": 40, "op": "SlotInjector@1", "compact": "{{compact}}", "config": { "source": "ads", "slots": [3], "score_col": "score.final" } },
             "more_ads": { "order": 50, "op": "SlotInjector@1", "config": { "source": "ads", "slots": [1], "score_col": "score.final" } }
-            """, """ "score": "col.score.final", "source": "col.recall.primary_source ?? 'injected'" """);
+            """, """ "score": "col.score.final", "source": "has(col.recall.score) ? 'organic' : 'injected'" """);
 
         var result = await Execute(plan, explain: [EntityKey.FromInt64(3)]);
 
@@ -96,8 +96,12 @@ public sealed class CustomPlacementTests
     public async Task AnInterleaver_MixesTheSourcesByAPattern_KeepingEachSourcesOrder()
     {
         var plan = Compile("""
-            "recall": { "order": 10, "op": "MultiSourceRecall@1", "config": { "quotas_param": "quotas" } },
-            "score": { "order": 20, "op": "ExpressionScorer@1", "config": { "output_col": "score.final", "expr": "col.recall.best_score ?? 0.0" } },
+            "recall": { "order": 10, "op": "ParallelSources@1", "config": { "source_col": "recall.primary_source" } },
+            "organic": { "role": "branch", "of": "recall", "order": 1, "op": "ServiceSource@1",
+                         "config": { "service": "organic", "limit_param": "quotas.organic", "score_col": "recall.score" } },
+            "fresh": { "role": "branch", "of": "recall", "order": 2, "op": "ServiceSource@1",
+                       "config": { "service": "fresh", "limit_param": "quotas.fresh", "score_col": "recall.score" } },
+            "score": { "order": 20, "op": "ExpressionScorer@1", "config": { "output_col": "score.final", "expr": "col.recall.score ?? 0.0" } },
             "top": { "order": 30, "op": "TopK@1", "config": { "score_col": "score.final", "k": 8 } },
             "mix": { "order": 40, "op": "Interleave@1", "config": { "source_col": "recall.primary_source", "pattern": ["organic", "organic", "fresh"] } }
             """, """ "source": "col.recall.primary_source ?? 'none'" """, quotas: """ { "organic": 5, "fresh": 3 } """);
@@ -119,9 +123,7 @@ public sealed class CustomPlacementTests
             $$"""
             { "pipeline_id": "p", "entity_key_type": "int64",
               "columns": {
-                "recall.sources_mask": { "type": "int64?" }, "recall.best_rank": { "type": "int64?" },
-                "recall.best_score": { "type": "float64?" }, "recall.primary_source": { "type": "string?" },
-                "score.final": { "type": "float64", "default": 0.0 } },
+                "recall.primary_source": { "type": "string?" }, "score.final": { "type": "float64", "default": 0.0 } },
               "param_schema": { "quotas": { "type": "map<string,int64>" }, "k": { "type": "int64" } },
               "params": { "quotas": {{quotas}}, "k": 10 },
               "nodes": { {{nodes}} },

@@ -119,7 +119,7 @@ public sealed class NodeRunsAgainTests
               "param_schema": { "quotas": { "type": "map<string,int64>" }, "k": { "type": "int64" } },
               "params": { "quotas": { "seed": 3 }, "k": 10 },
               "nodes": {
-                "seed": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "quotas" } },
+                "seed": { "order": 100, "op": "ServiceSource@1", "config": { "service": "seed", "limit_param": "quotas.seed" } },
                 "first": { "order": 150, "op": "Marks@1", "config": { "col": "mark", "as": "first" } },
                 "a": { "order": 200, "op": "Marks@1", "on_failure": "fallback", "fallback": "backup", "config": { "col": "mark", "as": "primary" } },
                 "b": { "order": 300, "op": "Marks@1", "on_failure": "fallback", "fallback": "backup", "config": { "col": "mark", "as": "primary" } },

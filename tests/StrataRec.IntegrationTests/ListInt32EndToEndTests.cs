@@ -206,7 +206,7 @@ public class ListInt32EndToEndTests
                 "out.tags_n": { "type": "list<int32>?" }
               },
               "nodes": {
-                "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "recall_quotas" } },
+                "recall": { "order": 100, "op": "ServiceSource@1", "config": { "service": "pool", "limit_param": "recall_quotas.pool" } },
                 "id32":   { "order": 200, "op": "ExpressionScorer@1", "config": { "output_col": "out.id32", "expr": "col.entity_id * 1500000000" } },
                 "id32n":  { "order": 210, "op": "ExpressionScorer@1", "config": { "output_col": "out.id32n", "expr": "col.entity_id * 1500000000" } },
                 "tags":   { "order": 220, "op": "ExpressionScorer@1", "config": { "output_col": "out.tags", "expr": "{{tagsExpr}}" } },

@@ -375,7 +375,7 @@ public sealed class DeclarationTests
     }
 
     /// <summary>
-    /// b's new recall reads a request column only a declares, and its quota map has entries only from a. Compiling b
+    /// b's new node reads a request column only a declares, and its map parameter has entries only from a. Compiling b
     /// alone finds both; the release reports the first as not declared, and the second is another mistake of the same
     /// node, reported too.
     /// </summary>
@@ -388,13 +388,14 @@ public sealed class DeclarationTests
         var request = With(host.Request,
         [
             Treatment("a", """{ "params": { "probe_m": { "popular": 1 } }, "request_columns": { "flag": { "type": "bool?" } } }"""),
-            Treatment("b", """{ "nodes": { "more": { "order": 101, "op": "MultiSourceRecall@1", "when": "true || (req.flag ?? false)", "config": { "quotas_param": "probe_m" } } } }"""),
+            Treatment("b", """{ "nodes": { "more": { "order": 101, "op": "MapEntries@1", "when": "true || (req.flag ?? false)", "config": { "map": "probe_m" } } } }"""),
         ], validateArmsIndependently: true);
+        var environment = new PlanEnvironment { BaseDirectory = host.Root, Operators = OperatorRegistry.CreateDefault().Add(new MapEntriesFactory()) };
 
-        var errors = PlanCompiler.Compile(request, host.Environment).Diagnostics.Where(d => d.IsError).Select(d => (d.Code, d.Artifact, d.Pointer)).ToList();
+        var errors = PlanCompiler.Compile(request, environment).Diagnostics.Where(d => d.IsError).Select(d => (d.Code, d.Artifact, d.Pointer)).ToList();
 
         Assert.Contains(("NAME_NOT_DECLARED", "experiment:b", "/arms/t/nodes/more"), errors);
-        Assert.Contains(("PARAM_UNKNOWN", "experiment:b", "/arms/t/nodes/more/config/quotas_param"), errors);
+        Assert.Contains(("MAP_EMPTY", "experiment:b", "/arms/t/nodes/more/config/map"), errors);
         Assert.DoesNotContain(errors, e => e.Code == "EXPR_UNKNOWN_NAME");
     }
 
@@ -682,6 +683,39 @@ public sealed class DeclarationTests
                 expression.Evaluate(context.EvalContext, context.LiveRows, context.Output(output));
                 return ValueTask.CompletedTask;
             }
+        }
+    }
+
+    public sealed class MapEntriesConfig
+    {
+        public required string Map { get; init; }
+    }
+
+    /// <summary>Refuses a map parameter without entries, the ones experiments add included.</summary>
+    private sealed class MapEntriesFactory : IOperatorFactory
+    {
+        public OperatorDescriptor Descriptor { get; } = new("MapEntries", 1, Effects.None, typeof(MapEntriesConfig), "Needs a map parameter with entries.");
+
+        public Operator? Compile(OperatorCompileContext context)
+        {
+            var config = context.BindConfig<MapEntriesConfig>();
+            if (config is null)
+            {
+                return null;
+            }
+
+            if (context.MapParam(config.Map, "/map").Count == 0)
+            {
+                context.Error("/map", "MAP_EMPTY", $"Parameter '{config.Map}' has no entries.", "give it one");
+                return null;
+            }
+
+            return new Nothing();
+        }
+
+        private sealed class Nothing : Operator
+        {
+            public override ValueTask ExecuteAsync(OperatorContext context) => ValueTask.CompletedTask;
         }
     }
 }

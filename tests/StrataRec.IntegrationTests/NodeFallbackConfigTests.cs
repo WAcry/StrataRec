@@ -73,7 +73,7 @@ public sealed class NodeFallbackConfigTests
           "param_schema": { "q": { "type": "map<string,int64>" }, "k": { "type": "int64" } },
           "params": { "q": { "r": 10 }, "k": 10 },
           "nodes": {
-            "recall":  { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "q" } },
+            "recall":  { "order": 100, "op": "ServiceSource@1", "config": { "service": "r", "limit_param": "q.r" } },
             "primary": { "order": 200, "op": "Budget@1", {{primarySettings}}, "config": { "output_col": "score.s" } },
             "backup":  { "role": "fallback", "op": "ExpressionScorer@1", "timeout_ms": 3000, "config": { "output_col": "score.s", "expr": "1.0" } } },
           "output": { "limit_param": "k", "columns": { "s": "col.score.s" } } }

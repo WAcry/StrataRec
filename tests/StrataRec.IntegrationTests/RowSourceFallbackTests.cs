@@ -1,3 +1,5 @@
+using StrataRec.Core.Columns;
+using StrataRec.Core.Types;
 using StrataRec.Core.Values;
 using StrataRec.Hosting;
 using StrataRec.Hosting.Replay;
@@ -10,8 +12,8 @@ using StrataRec.Pipeline.Replay;
 namespace StrataRec.IntegrationTests;
 
 /// <remarks>
-/// The primary is <c>MultiSourceRecall@1</c> itself, wrapped so that it fails in a given way once its standard merge has
-/// appended its candidates: every failure path of a node attempt ends in the same rollback.
+/// The primary is <c>ServiceSource@1</c> itself, wrapped so that it fails in a given way once it has appended its
+/// candidates: every failure path of a node attempt ends in the same rollback.
 /// </remarks>
 public sealed class RowSourceFallbackTests
 {
@@ -102,28 +104,26 @@ public sealed class RowSourceFallbackTests
                   "extra_primary": { "client": "memory_list@1", "items": [42, 43] },
                   "extra_backup": { "client": "memory_list@1", "items": [43, 45, 48, 49] },
                 """);
-            ReplayTests.Edit(root, pipeline, "\"quality_weight\": { \"type\": \"float64\", \"min\": 0, \"max\": 1 }",
-                "\"quality_weight\": { \"type\": \"float64\", \"min\": 0, \"max\": 1 }, " +
-                "\"extra_primary_quotas\": { \"type\": \"map<string,int64>\" }, \"extra_backup_quotas\": { \"type\": \"map<string,int64>\" }");
-            ReplayTests.Edit(root, pipeline, "\"coarse_k\": 30,",
-                "\"coarse_k\": 100, \"extra_primary_quotas\": { \"extra_primary\": 2 }, \"extra_backup_quotas\": { \"extra_backup\": 4 },");
+            ReplayTests.Edit(root, pipeline, "\"two_tower\": 40, \"popular\": 20 }", "\"two_tower\": 40, \"popular\": 20, \"extra_primary\": 2, \"extra_backup\": 4 }");
+            ReplayTests.Edit(root, pipeline, "\"coarse_k\": 30,", "\"coarse_k\": 100,");
             ReplayTests.Edit(root, pipeline, "\"final_top_k\": 10,", "\"final_top_k\": 100,");
             ReplayTests.Edit(root, pipeline, "\"safety_filter\": {", primaryFails
                 ? """
                   "extra": { "order": 150, "op": "FailingRecall@1", "on_failure": "fallback", "fallback": "extra_backup", "fetch_barrier": false,
-                             "config": { "quotas_param": "extra_primary_quotas" } },
-                  "extra_backup": { "role": "fallback", "op": "MultiSourceRecall@1", "config": { "quotas_param": "extra_backup_quotas" } },
+                             "config": { "service": "extra_primary", "limit_param": "recall_quotas.extra_primary" } },
+                  "extra_backup": { "role": "fallback", "op": "NamedSource@1", "config": { "service": "extra_backup", "limit_param": "recall_quotas.extra_backup" } },
                   "safety_filter": {
                   """
                 : """
-                  "extra": { "order": 150, "op": "MultiSourceRecall@1", "fetch_barrier": false, "config": { "quotas_param": "extra_backup_quotas" } },
+                  "extra": { "order": 150, "op": "NamedSource@1", "fetch_barrier": false,
+                             "config": { "service": "extra_backup", "limit_param": "recall_quotas.extra_backup" } },
                   "safety_filter": {
                   """);
         });
         var engine = new RecEngine(new PlanEnvironment
         {
             BaseDirectory = host.Root,
-            Operators = OperatorRegistry.CreateDefault().Add(new FailingRecallFactory("fails")),
+            Operators = OperatorRegistry.CreateDefault().Add(new NamedSourceFactory("NamedSource")).Add(new NamedSourceFactory("FailingRecall", "fails")),
         });
         var load = engine.Load(host.Request);
         Assert.True(load.Applied, string.Join("\n", load.Diagnostics));
@@ -147,7 +147,7 @@ public sealed class RowSourceFallbackTests
         "fails" => "gave up after appending",
         "throws" => "InvalidOperationException: broke after appending",
         "returns late" => "timed out after 50 ms",
-        _ => "left non-nullable column 'recall.best_rank' without a value on 1 of 2 live rows",
+        _ => "left non-nullable column 'recall.primary_source' without a value on 1 of 2 live rows",
     };
 
     /// <param name="how">How the primary fails once it has appended its candidates; null for a primary whose source fails, so it appends nothing.</param>
@@ -160,24 +160,23 @@ public sealed class RowSourceFallbackTests
             """;
         var seedNodes = seed
             ? """
-              "seed": { "order": 50, "op": "MultiSourceRecall@1", "config": { "quotas_param": "seed_quotas" } },
+              "seed": { "order": 50, "op": "NamedSource@1", "config": { "service": "seed", "limit_param": "quotas.seed" } },
               "drop": { "order": 60, "op": "ExpressionFilter@1", "config": { "predicate": "col.entity_id != 6" } },
               """
             : string.Empty;
         var timeout = how == "returns late" ? ", \"timeout_ms\": 50" : string.Empty;
         var pipeline = $$"""
             { "pipeline_id": "p", "entity_key_type": "int64",
-              "param_schema": { "seed_quotas": { "type": "map<string,int64>" }, "primary_quotas": { "type": "map<string,int64>" },
-                                "backup_quotas": { "type": "map<string,int64>" }, "k": { "type": "int64" } },
-              "params": { "seed_quotas": { "seed": 2 }, "primary_quotas": { "primary": 1 }, "backup_quotas": { "backup": {{backupQuota}} }, "k": 10 },
+              "param_schema": { "quotas": { "type": "map<string,int64>" }, "k": { "type": "int64" } },
+              "params": { "quotas": { "seed": 2, "primary": 1, "backup": {{backupQuota}} }, "k": 10 },
               "nodes": {
                 {{seedNodes}}
-                "recall": { "order": 100, "op": "{{(how is null ? "MultiSourceRecall@1" : "FailingRecall@1")}}", "on_failure": "fallback", "fallback": "recall_backup"{{timeout}},
-                            "config": { "quotas_param": "primary_quotas" } },
-                "recall_backup": { "role": "fallback", "op": "MultiSourceRecall@1", "config": { "quotas_param": "backup_quotas" } } },
+                "recall": { "order": 100, "op": "{{(how is null ? "NamedSource@1" : "FailingRecall@1")}}", "on_failure": "fallback", "fallback": "recall_backup"{{timeout}},
+                            "config": { "service": "primary", "limit_param": "quotas.primary" } },
+                "recall_backup": { "role": "fallback", "op": "NamedSource@1", "config": { "service": "backup", "limit_param": "quotas.backup" } } },
               "output": { "limit_param": "k", "columns": { "primary": "col.recall.primary_source" } } }
             """;
-        var operators = OperatorRegistry.CreateDefault().Add(new FailingRecallFactory(how ?? "fails"));
+        var operators = OperatorRegistry.CreateDefault().Add(new NamedSourceFactory("NamedSource")).Add(new NamedSourceFactory("FailingRecall", how ?? "fails"));
         return MiniWorkspace.Compile(sources, pipeline, operators: operators);
     }
 
@@ -198,24 +197,40 @@ public sealed class RowSourceFallbackTests
     private static List<(string, NodeOutcomeKind, string?, string?, int, int)> Outcomes(PipelineResult result) =>
         result.Outcomes.Select(o => (o.NodeId, o.Kind, o.Detail, o.ProducedBy, o.RowsIn, o.RowsOut)).ToList();
 
-    private sealed class FailingRecallFactory(string how) : IOperatorFactory
+    /// <summary>
+    /// <c>ServiceSource@1</c> that also writes its service's name on the rows it appends, in non-nullable
+    /// <c>recall.primary_source</c>, and then fails as <paramref name="how"/> says (null: it does not).
+    /// </summary>
+    internal sealed class NamedSourceFactory(string op, string? how = null) : IOperatorFactory
     {
         public OperatorDescriptor Descriptor { get; } =
-            new("FailingRecall", 1, Effects.RowSource, typeof(MultiSourceRecallConfig), "MultiSourceRecall@1 that fails after appending.");
+            new(op, 1, Effects.RowSource, typeof(ServiceSourceConfig), "ServiceSource@1 that names the service of its rows, and may fail after appending.");
 
         public Operator? Compile(OperatorCompileContext context) =>
-            new MultiSourceRecallFactory().Compile(context) is { } recall
-                ? new FailingRecall(recall, how, context.Outputs.Single(o => o.Name == "recall.best_rank"))
+            new ServiceSourceFactory().Compile(context) is { } source
+            && context.TryWriteColumn("recall.primary_source", "/service", ColumnType.String, out var named)
+                ? new NamedSource(source, context.BindConfig<ServiceSourceConfig>()!.Service, how, named)
                 : null;
 
-        private sealed class FailingRecall(Operator recall, string how, OutputColumn rank) : Operator
+        private sealed class NamedSource(Operator source, string service, string? how, OutputColumn named) : Operator
         {
-            public override int GetRowLimit(ReadOnlySpan<ScalarValue> parameters) => recall.GetRowLimit(parameters);
+            public override int GetRowLimit(ReadOnlySpan<ScalarValue> parameters) => source.GetRowLimit(parameters);
 
             public override async ValueTask ExecuteAsync(OperatorContext context)
             {
                 var before = context.Table.PhysicalRowCount;
-                await recall.ExecuteAsync(context);
+                await source.ExecuteAsync(context);
+                var names = (StringColumn)context.Output(named);
+                for (var row = before; row < context.Table.PhysicalRowCount; row++)
+                {
+                    names.Set(row, service);
+                }
+
+                if (how is null)
+                {
+                    return;
+                }
+
                 Assert.True(context.Table.PhysicalRowCount > before, "the primary appended nothing");
                 Assert.Equal(before, context.Table.FindRow(context.Table.GetKey(before)));
                 switch (how)
@@ -229,7 +244,7 @@ public sealed class RowSourceFallbackTests
                         Assert.True(context.CancellationToken.WaitHandle.WaitOne(Patience));
                         break;
                     default:
-                        context.Output(rank).SetMissing(before);
+                        names.SetMissing(before);
                         break;
                 }
             }

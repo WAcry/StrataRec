@@ -369,8 +369,8 @@ public sealed class ExperimentRegressionTests
                 { "pipeline_id": "{{id}}", {{fallback}}
                   "param_schema": { "recall_quotas": { "type": "map<string,int64>" }, "k": { "type": "int64" } },
                   "params": { "recall_quotas": { "{{source}}": 10 }, "k": 5 },
-                  "nodes": { "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "recall_quotas" } } },
-                  "output": { "limit_param": "k", "columns": { "source": "col.recall.primary_source" } } }
+                  "nodes": { "recall": { "order": 100, "op": "ServiceSource@1", "config": { "service": "{{source}}", "limit_param": "recall_quotas.{{source}}", "rank_col": "recall.rank" } } },
+                  "output": { "limit_param": "k", "columns": { "rank": "col.recall.rank" } } }
                 """);
         }
 

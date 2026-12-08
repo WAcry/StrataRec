@@ -139,7 +139,6 @@ public sealed class OperatorRegistry
 
     /// <summary>A registry with the core standard operator library.</summary>
     public static OperatorRegistry CreateDefault() => new OperatorRegistry()
-        .Add(new Standard.MultiSourceRecallFactory())
         .Add(new Standard.ServiceSourceFactory())
         .Add(new Standard.ListSourceFactory())
         .Add(new Standard.PipelineSourceFactory())

@@ -75,7 +75,7 @@ public sealed class MemoryListServiceTests
         var (absent, ids) = await RetrieveAsync(source);
         Assert.Empty(ids);
         Assert.StartsWith("memory_list@1 picks its list by the input 'segment', and the call of 's' has none", absent.Error, StringComparison.Ordinal);
-        Assert.Contains("\"queries\": { \"s\": { \"segment\": \"ctx.request.segment\" } }", absent.Error, StringComparison.Ordinal);
+        Assert.Contains("\"query\": { \"segment\": \"ctx.request.segment\" }", absent.Error, StringComparison.Ordinal);
 
         var (list, _) = await RetrieveAsync(source, Segment(StrataRec.Core.Types.ColumnType.List(StrataRec.Core.Types.StorageKind.Int64), ScalarValue.FromInt64List([1, 2])));
         Assert.Equal("The input 'segment' must be a single value; it has shape [2].", list.Error);

@@ -102,19 +102,19 @@ internal static class InitTemplates
             "score.final":   { "type": "float32", "default": 0.0 }
           },
           "param_schema": {
-            "recall_quotas":    { "type": "map<string,int64>", "min": 0, "max": 1000 },
+            "recall_k":         { "type": "int64", "min": 0, "max": 1000 },
             "freshness_weight": { "type": "float64", "min": 0, "max": 1 },
             "top_k":            { "type": "int64", "min": 1, "max": 100 }
           },
           "params": {
-            "recall_quotas": { "popular": 100 },
+            "recall_k": 100,
             "freshness_weight": 0.05,
             "top_k": 10
           },
           "nodes": {
             "recall": {
-              "order": 100, "op": "MultiSourceRecall@1",
-              "config": { "quotas_param": "recall_quotas" }
+              "order": 100, "op": "ServiceSource@1",
+              "config": { "service": "popular", "limit_param": "recall_k" }
             },
             "ctr_ranker": {
               "order": 200, "op": "ModelScorer@1",

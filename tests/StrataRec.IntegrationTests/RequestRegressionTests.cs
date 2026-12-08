@@ -189,7 +189,7 @@ public sealed class RequestRegressionTests
           "param_schema": { "recall_quotas": { "type": "map<string,int64>", "min": 0, "max": 1000 }, "k": { "type": "int64", "min": 1, "max": 100 } },
           "params": { "recall_quotas": { "popular": 20 }, "k": 3 },
           "nodes": {
-            "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "recall_quotas" } },
+            "recall": { "order": 100, "op": "ServiceSource@1", "config": { "service": "popular", "limit_param": "recall_quotas.popular" } },
             "copy":   { "order": 200, "op": "ExpressionScorer@1", "config": { "output_col": "clicks", "expr": "col.item.clicks_7d" } }
           },
           "output": { "limit_param": "k", "columns": { {{string.Join(", ", Enumerable.Range(1, times).Select(i => $"\"c{i}\": \"{column}\""))}} } }

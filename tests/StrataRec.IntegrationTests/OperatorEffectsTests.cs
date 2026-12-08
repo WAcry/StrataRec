@@ -15,7 +15,7 @@ public sealed class OperatorEffectsTests
               "param_schema": { "q": { "type": "map<string,int64>" }, "k": { "type": "int64" } },
               "params": { "q": { "r": 10 }, "k": 10 },
               "nodes": {
-                "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "q" } },
+                "recall": { "order": 100, "op": "ServiceSource@1", "config": { "service": "r", "limit_param": "q.r" } },
                 "sorter": { "order": 200, "op": "Sorter@1", "config": {} } },
               "output": { "limit_param": "k", "columns": {} } }
             """,

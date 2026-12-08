@@ -166,7 +166,7 @@ public class DeclaredWidthEndToEndTests
             var file = Path.Combine(root, "pipelines", id + ".jsonc");
             File.WriteAllText(file, File.ReadAllText(file)
                 .Replace("\"param_schema\":", $"\"request_schema\": {{ \"w\": {{ \"type\": \"{type}\" }} }}, \"param_schema\":", StringComparison.Ordinal)
-                .Replace("\"source\": \"col.recall.primary_source\"", "\"source\": \"col.recall.primary_source\", \"w\": \"ctx.request.w\"", StringComparison.Ordinal));
+                .Replace("\"rank\": \"col.recall.rank\"", "\"rank\": \"col.recall.rank\", \"w\": \"ctx.request.w\"", StringComparison.Ordinal));
         }
 
         var engine = new RecEngine(new PlanEnvironment { BaseDirectory = root });
@@ -241,7 +241,7 @@ public class DeclaredWidthEndToEndTests
               "params": { "recall_quotas": { "pool": 10 }, "k": 5 },
               "columns": { "out.n32": { "type": "int32", "default": 0 }, "out.n32n": { "type": "int32?" } },
               "nodes": {
-                "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "recall_quotas" } },
+                "recall": { "order": 100, "op": "ServiceSource@1", "config": { "service": "pool", "limit_param": "recall_quotas.pool" } },
                 "n32":  { "order": 200, "op": "ExpressionScorer@1", "config": { "output_col": "out.n32", "expr": "-col.entity_id" } },
                 "n32n": { "order": 210, "op": "ExpressionScorer@1", "config": { "output_col": "out.n32n", "expr": "-col.entity_id" } }
               },

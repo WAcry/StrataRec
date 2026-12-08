@@ -199,7 +199,7 @@ public sealed class ListSourceTests
         }
     }
 
-    private const string Recall = """{ "op": "MultiSourceRecall@1", "order": 100, "config": { "quotas_param": "quotas" } }""";
+    private const string Recall = """{ "op": "ServiceSource@1", "order": 100, "config": { "service": "s", "limit_param": "quotas.s" } }""";
 
     private static ValueTask<PipelineResult> Run(ExecutionPlan plan, RequestInputs inputs) => new PipelineExecutor().ExecuteAsync(plan, new PipelineRequest
     {

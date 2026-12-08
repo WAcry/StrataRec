@@ -25,10 +25,10 @@ public sealed class PipelineColumnsEndToEndTests
           "param_schema": { "recall_quotas": { "type": "map<string,int64>", "min": 0, "max": 1000 }, "top_k": { "type": "int64", "min": 1, "max": 100 } },
           "params": { "recall_quotas": { "popular": 20 }, "top_k": 4 },
           "nodes": {
-            "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "recall_quotas" } }
+            "recall": { "order": 100, "op": "ServiceSource@1", "config": { "service": "popular", "limit_param": "recall_quotas.popular", "score_col": "recall.score" } }
           },
           "output": { "limit_param": "top_k",
-                      "columns": { "weight": "col.recall.best_score ?? 0.0", "tag": "col.item.category", "country": "ctx.request.country" } }
+                      "columns": { "weight": "col.recall.score ?? 0.0", "tag": "col.item.category", "country": "ctx.request.country" } }
         }
         """;
 
@@ -43,7 +43,7 @@ public sealed class PipelineColumnsEndToEndTests
           "param_schema": { "recall_quotas": { "type": "map<string,int64>", "min": 0, "max": 1000 }, "top_k": { "type": "int64", "min": 1, "max": 100 } },
           "params": { "recall_quotas": { "popular": 3 }, "top_k": 50 },
           "nodes": {
-            "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "recall_quotas" } },
+            "recall": { "order": 100, "op": "ServiceSource@1", "config": { "service": "popular", "limit_param": "recall_quotas.popular", "score_col": "recall.score" } },
             "content": { "order": 200, "op": "PipelineColumns@1", "on_failure": "ON_FAILURE", "config": { CONFIG } }
           },
           "log_taps": { "shown": { "group": "all", "attach": { "output": true }, "columns": { "games": "col.games" } } },
@@ -353,7 +353,7 @@ public sealed class PipelineColumnsEndToEndTests
     [InlineData("\"pipeline\": \"tagged\"", "\"pipeline\": \"tagged\", \"inputs\": { \"slots\": \"1\" }", "PIPELINE_CALL_INPUT", "/nodes/content/config/pipelines/8/inputs/slots")]
     [InlineData("\"pipeline\": \"tagged\"", "\"pipeline\": \"tagging\"", "PIPELINE_CALL_UNKNOWN", "/nodes/content/config/pipelines/8/pipeline")]
     [InlineData("\"pipeline\": \"promoted\", \"inputs\": { \"slots\": \"col.entity_id\" }, ", "\"inputs\": { \"slots\": \"col.entity_id\" }, ", "PIPELINE_COLUMNS_CONFIG", "/nodes/content/config/inputs")]
-    [InlineData("\"max_calls\": 10,", "\"max_calls\": 10, \"by\": \"col.recall.best_score\",", "PIPELINE_COLUMNS_CONFIG", "/nodes/content/config/by")]
+    [InlineData("\"max_calls\": 10,", "\"max_calls\": 10, \"by\": \"col.recall.score\",", "PIPELINE_COLUMNS_CONFIG", "/nodes/content/config/by")]
     public void AnEntryThatDoesNotFit_IsRefusedWhereItIsWritten(string from, string to, string code, string pointer)
     {
         Assert.Contains(from, TwoPipelines, StringComparison.Ordinal);
@@ -365,9 +365,9 @@ public sealed class PipelineColumnsEndToEndTests
     [Fact]
     public void AnOutputThatMayBeMissing_ReadWhereEveryRowNeedsAValue_IsRefused_SayingHowToGiveItOne()
     {
-        // The recall's best score is missing on a row no source scored; a list holds no missing element.
+        // The recall's score is missing on a row its service gave no finite score; a list holds no missing element.
         var host = Host(TwoPipelines, more: root => File.WriteAllText(Path.Combine(root, "pipelines", "tagged.jsonc"),
-            Tagged.Replace("\"col.recall.best_score ?? 0.0\"", "\"col.recall.best_score\"", StringComparison.Ordinal)));
+            Tagged.Replace("\"col.recall.score ?? 0.0\"", "\"col.recall.score\"", StringComparison.Ordinal)));
 
         var error = TheError(host);
 

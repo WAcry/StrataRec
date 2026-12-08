@@ -601,7 +601,7 @@ public sealed class RequestColumnTests
               "param_schema": { "quotas": { "type": "map<string,int64>" }, "k": { "type": "int64" } },
               "params": { "quotas": { "s": 100 }, "k": 100 },
               "nodes": {
-                "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "quotas" } },
+                "recall": { "order": 100, "op": "ServiceSource@1", "config": { "service": "s", "limit_param": "quotas.s" } },
                 {{nodes}} },
               "funnel_groups": { "all": { "key": [{{(funnelKey is null ? "\"ctx.request.id\"" : $"\"{funnelKey}\"")}}], "rate": 1.0 } },
               "log_taps": { {{taps}} },

@@ -63,9 +63,9 @@ public sealed class CompactionTests
               "param_schema": { "quotas": { "type": "map<string,int64>" }, "later_quotas": { "type": "map<string,int64>" }, "k": { "type": "int64" } },
               "params": { "quotas": { "main": 10 }, "later_quotas": { "later": 10 }, "k": 10 },
               "nodes": {
-                "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "quotas" } },
+                "recall": { "order": 100, "op": "ServiceSource@1", "config": { "service": "main", "limit_param": "quotas.main" } },
                 "keep":   { "order": 200, "op": "ExpressionFilter@1", "compact": "{{compact}}", "config": { "predicate": "col.entity_id == {{Id(2).Replace('"', '\'')}}" } },
-                "again":  { "order": 300, "op": "MultiSourceRecall@1", "config": { "quotas_param": "later_quotas" } } },
+                "again":  { "order": 300, "op": "ServiceSource@1", "config": { "service": "later", "limit_param": "later_quotas.later" } } },
               "output": { "limit_param": "k", "columns": {} } }
             """);
 

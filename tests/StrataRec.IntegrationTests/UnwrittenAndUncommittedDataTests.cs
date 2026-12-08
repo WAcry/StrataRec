@@ -5,7 +5,6 @@ using StrataRec.Core.Memory;
 using StrataRec.Core.Values;
 using StrataRec.Pipeline.Execution;
 using StrataRec.Pipeline.Operators;
-using StrataRec.Pipeline.Operators.Standard;
 using StrataRec.Pipeline.Planning;
 using StrataRec.Pipeline.Replay;
 
@@ -22,27 +21,23 @@ public sealed class UnwrittenAndUncommittedDataTests
         "t": { "client": "memory_list@1", "items": [ { "id": 6, "score": 0.9 }, { "id": 9, "score": 0.3 } ] }
         """;
 
-    private const string NullableRecallColumns = """
-        "recall.sources_mask": { "type": "int64?" }, "recall.best_rank": { "type": "int64?" },
-        "recall.best_score": { "type": "float64?" }, "recall.primary_source": { "type": "string?" }
-        """;
+    private const string NullableRecallColumns = """ "recall.primary_source": { "type": "string?" } """;
 
     [Fact]
     public void ARowSourceBeforeRecall_ThatDoesNotWriteTheRecallColumns_IsRejected_AtIt()
     {
-        // recall.sources_mask, best_rank and primary_source are non-nullable: the seed's rows would have no value in them.
+        // The recall's source_col is non-nullable: the seed's rows would have no value in it.
         var compilation = TryCompile(columns: "", nodes: """
             "seed": { "order": 50, "op": "Rows@1", "config": { "ids": [1, 2] } },
-            "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "quotas_r" } }
-            """, output: """ "best": "col.recall.best_score" """);
+            "recall": { "order": 100, "op": "ParallelSources@1", "config": { "source_col": "recall.primary_source" } },
+            "r": { "role": "branch", "of": "recall", "op": "ServiceSource@1", "config": { "service": "r", "limit_param": "quotas.r", "score_col": "recall.score" } }
+            """, output: """ "best": "col.recall.score" """);
 
         Assert.False(compilation.Succeeded);
-        var errors = compilation.Diagnostics.Where(d => d.IsError).ToList();
-        Assert.Equal(3, errors.Count);
-        Assert.All(errors, d => Assert.Equal(("ROW_SOURCE_BEFORE_COLUMN", "/nodes/seed"), (d.Code, d.Pointer)));
-        var rank = errors.Single(d => d.Message.Contains("'recall.best_rank'", StringComparison.Ordinal));
-        Assert.Contains("which the later row source 'recall' writes", rank.Message, StringComparison.Ordinal);
-        Assert.Contains("\"recall.best_rank\": { \"type\": \"int64?\" }", rank.Hint, StringComparison.Ordinal);
+        var error = Assert.Single(compilation.Diagnostics, d => d.IsError);
+        Assert.Equal(("ROW_SOURCE_BEFORE_COLUMN", "/nodes/seed"), (error.Code, error.Pointer));
+        Assert.Contains("'recall.primary_source', which the later row source 'recall' writes", error.Message, StringComparison.Ordinal);
+        Assert.Contains("\"recall.primary_source\": { \"type\": \"string?\" }", error.Hint, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -50,7 +45,7 @@ public sealed class UnwrittenAndUncommittedDataTests
     {
         var plan = Compile(NullableRecallColumns, """
             "seed": { "order": 50, "op": "Rows@1", "config": { "ids": [1, 2] } },
-            "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "quotas_r" } }
+            "recall": { "order": 100, "op": "NamedSource@1", "config": { "service": "r", "limit_param": "quotas.r", "rank_col": "recall.rank", "score_col": "recall.score" } }
             """, RecallOutput);
 
         var recorded = await Execute(plan, record: true);
@@ -69,8 +64,8 @@ public sealed class UnwrittenAndUncommittedDataTests
         // Both write the one shared version of recall.*; the second appends only 9 (6 is already in the table), and the
         // seed's rows keep the seed's values after the second commits.
         var plan = Compile(columns: "", """
-            "seed": { "order": 50, "op": "MultiSourceRecall@1", "config": { "quotas_param": "quotas_s" } },
-            "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "quotas_t" } }
+            "seed": { "order": 50, "op": "NamedSource@1", "config": { "service": "s", "limit_param": "quotas.s", "rank_col": "recall.rank", "score_col": "recall.score" } },
+            "recall": { "order": 100, "op": "NamedSource@1", "config": { "service": "t", "limit_param": "quotas.t", "rank_col": "recall.rank", "score_col": "recall.score" } }
             """, RecallOutput);
 
         var result = await Execute(plan);
@@ -86,8 +81,9 @@ public sealed class UnwrittenAndUncommittedDataTests
         // drops those slots; the fallback creates them again for its own rows. The seed's rows have no values either way.
         var plan = Compile(NullableRecallColumns, """
             "seed": { "order": 50, "op": "Rows@1", "config": { "ids": [1, 2] } },
-            "recall": { "order": 100, "op": "FailingRecall@1", "on_failure": "fallback", "fallback": "recall_backup", "config": { "quotas_param": "quotas_r" } },
-            "recall_backup": { "role": "fallback", "op": "MultiSourceRecall@1", "config": { "quotas_param": "quotas_t" } }
+            "recall": { "order": 100, "op": "FailingRecall@1", "on_failure": "fallback", "fallback": "recall_backup",
+                        "config": { "service": "r", "limit_param": "quotas.r", "rank_col": "recall.rank", "score_col": "recall.score" } },
+            "recall_backup": { "role": "fallback", "op": "NamedSource@1", "config": { "service": "t", "limit_param": "quotas.t", "rank_col": "recall.rank", "score_col": "recall.score" } }
             """, RecallOutput);
 
         var recorded = await Execute(plan, record: true);
@@ -224,7 +220,7 @@ public sealed class UnwrittenAndUncommittedDataTests
     [InlineData("row source fallback first to write", "ROW_SOURCE_BEFORE_COLUMN /nodes/seed", "later row source 'backup'")]
     [InlineData("rows of the fallback, later row source", "ROW_SOURCE_BEFORE_COLUMN /nodes/backup|ROW_SOURCE_BEFORE_COLUMN /nodes/seed", "later row source 'more'")]
     [InlineData("column fallback of a row source", "COLUMN_MULTIPLE_PRODUCERS /nodes/backup", "both 'seed' and 'backup'")]
-    [InlineData("row source fallback of a row source", "ROW_SOURCE_BEFORE_COLUMN /nodes/seed|ROW_SOURCE_BEFORE_COLUMN /nodes/seed|ROW_SOURCE_BEFORE_COLUMN /nodes/seed", "later row source 'recall'")]
+    [InlineData("row source fallback of a row source", "ROW_SOURCE_BEFORE_COLUMN /nodes/seed", "later row source 'recall'")]
     public void AFallbackIsChecked_AgainstWhatCameBeforeItsNode_AndWhatFollowsSeesWhatEitherMayLeave(string scenario, string expected, string mention)
     {
         var (columns, nodes) = scenario switch
@@ -262,8 +258,8 @@ public sealed class UnwrittenAndUncommittedDataTests
                 """),
             _ => ("", """
                 "seed": { "order": 50, "op": "Rows@1", "config": { "ids": [1, 2] } },
-                "recall": { "order": 100, "op": "FailingRecall@1", "on_failure": "fallback", "fallback": "backup", "config": { "quotas_param": "quotas_r" } },
-                "backup": { "role": "fallback", "op": "MultiSourceRecall@1", "config": { "quotas_param": "quotas_t" } }
+                "recall": { "order": 100, "op": "FailingRecall@1", "on_failure": "fallback", "fallback": "backup", "config": { "service": "r", "limit_param": "quotas.r" } },
+                "backup": { "role": "fallback", "op": "NamedSource@1", "config": { "service": "t", "limit_param": "quotas.t" } }
                 """),
         };
 
@@ -358,8 +354,8 @@ public sealed class UnwrittenAndUncommittedDataTests
     }
 
     private const string RecallOutput = """
-        "known": "has(col.recall.sources_mask)", "best": "col.recall.best_score ?? -1.0",
-        "primary": "col.recall.primary_source ?? 'none'", "rank": "col.recall.best_rank ?? -1"
+        "known": "has(col.recall.primary_source)", "best": "col.recall.score ?? -1.0",
+        "primary": "col.recall.primary_source ?? 'none'", "rank": "col.recall.rank ?? -1"
         """;
 
     private static string LateFailure(string how) => how switch
@@ -408,13 +404,13 @@ public sealed class UnwrittenAndUncommittedDataTests
         $$"""
         { "pipeline_id": "p", "entity_key_type": "int64",
           "columns": { {{columns}} },
-          "param_schema": { "quotas_r": { "type": "map<string,int64>" }, "quotas_s": { "type": "map<string,int64>" },
-                            "quotas_t": { "type": "map<string,int64>" }, "k": { "type": "int64" } },
-          "params": { "quotas_r": { "r": 2 }, "quotas_s": { "s": 2 }, "quotas_t": { "t": 2 }, "k": 10 },
+          "param_schema": { "quotas": { "type": "map<string,int64>" }, "k": { "type": "int64" } },
+          "params": { "quotas": { "r": 2, "s": 2, "t": 2 }, "k": 10 },
           "nodes": { {{nodes}} },
           "output": { "limit_param": "k", "columns": { {{output}} } } }
         """,
-        operators: OperatorRegistry.CreateDefault().Add(new RowsFactory()).Add(new LateFactory()).Add(new FailingRecallFactory()));
+        operators: OperatorRegistry.CreateDefault().Add(new RowsFactory()).Add(new LateFactory())
+            .Add(new RowSourceFallbackTests.NamedSourceFactory("NamedSource")).Add(new RowSourceFallbackTests.NamedSourceFactory("FailingRecall", "fails")));
 
     private static async Task<PipelineResult> Execute(ExecutionPlan plan, bool record = false, RunReplay? replay = null) =>
         await new PipelineExecutor(new DirtyPool()).ExecuteAsync(plan, new PipelineRequest
@@ -527,28 +523,6 @@ public sealed class UnwrittenAndUncommittedDataTests
                 }
 
                 return ValueTask.CompletedTask;
-            }
-        }
-    }
-
-    private sealed class FailingRecallFactory : IOperatorFactory
-    {
-        public OperatorDescriptor Descriptor { get; } =
-            new("FailingRecall", 1, Effects.RowSource, typeof(MultiSourceRecallConfig), "MultiSourceRecall@1 that fails after writing.");
-
-        public Operator? Compile(OperatorCompileContext context) =>
-            new MultiSourceRecallFactory().Compile(context) is { } recall ? new FailingRecall(recall) : null;
-
-        private sealed class FailingRecall(Operator recall) : Operator
-        {
-            public override int GetRowLimit(ReadOnlySpan<ScalarValue> parameters) => recall.GetRowLimit(parameters);
-
-            public override async ValueTask ExecuteAsync(OperatorContext context)
-            {
-                var before = context.Table.PhysicalRowCount;
-                await recall.ExecuteAsync(context);
-                Assert.True(context.Table.PhysicalRowCount > before, "the primary appended nothing");
-                context.Fail("gave up after appending");
             }
         }
     }

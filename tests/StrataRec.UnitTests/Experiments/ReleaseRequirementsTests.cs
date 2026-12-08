@@ -1,7 +1,10 @@
 using StrataRec.Artifacts.Model;
 using StrataRec.Core.Bindings;
+using StrataRec.Core.Diagnostics;
+using StrataRec.Core.Types;
 using StrataRec.Experiments.Compilation;
 using StrataRec.Hosting.Workspace;
+using StrataRec.Pipeline.Operators;
 using StrataRec.Pipeline.Planning;
 using StrataRec.Pipeline.Sources;
 using StrataRec.Core.Services;
@@ -11,8 +14,8 @@ namespace StrataRec.UnitTests.Experiments;
 public sealed class ReleaseRequirementsTests
 {
     /// <summary>
-    /// A combination can need what no experiment needs alone. exp_switch points recall at quota map q2;
-    /// exp_add (another layer) adds a source of client type future@1 to q2. Alone, neither binds it; together they do. It
+    /// A combination can need what no experiment needs alone. recall calls a service for each key of its quota map, and
+    /// exp_switch points it at q2; exp_add (another layer) adds a source of client type future@1 to q2. Alone, neither binds it; together they do. It
     /// goes to both, so removing either removes it, and the union of a release's requires covers what its full compile
     /// needs.
     /// </summary>
@@ -29,7 +32,7 @@ public sealed class ReleaseRequirementsTests
             { "pipeline_id": "p", "entity_key_type": "int64",
               "param_schema": { "q1": { "type": "map<string,int64>" }, "q2": { "type": "map<string,int64>" }, "k": { "type": "int64" } },
               "params": { "q1": { "r": 1 }, "q2": { "r": 1 }, "k": 10 },
-              "nodes": { "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "q1" } } },
+              "nodes": { "recall": { "order": 100, "op": "QuotaSources@1", "config": { "quotas_param": "q1" } } },
               "output": { "limit_param": "k", "columns": { } } }
             """);
         Write(root, "experiments/exp_switch.jsonc", Experiment("exp_switch", """{ "nodes": { "recall": { "config": { "quotas_param": "q2" } } } }"""));
@@ -42,6 +45,7 @@ public sealed class ReleaseRequirementsTests
         {
             BaseDirectory = root,
             Bindings = PlanEnvironment.DefaultBindings().Add(new AliasFactory()),
+            Operators = OperatorRegistry.CreateDefault().Add(new QuotaSourcesFactory()),
         };
         var diagnostics = new DiagnosticBag();
         var request = ConfigWorkspace.Load(root, diagnostics).CreateCompileRequest("p", "local", diagnostics)!;
@@ -52,7 +56,7 @@ public sealed class ReleaseRequirementsTests
 
         Assert.True(full.Succeeded, string.Join("\n", full.Diagnostics));
         Assert.Contains("future@1", full.Requires);
-        Assert.Equal(["MultiSourceRecall@1", "memory_list@1"], requirements!.Baseline);
+        Assert.Equal(["QuotaSources@1", "memory_list@1"], requirements!.Baseline);
         Assert.Equal(["future@1"], requirements.Experiments["exp_switch"]);
         Assert.Equal(["future@1"], requirements.Experiments["exp_add"]);
     }
@@ -141,8 +145,8 @@ public sealed class ReleaseRequirementsTests
               "param_schema": { "q1": { "type": "map<string,int64>" }, "q2": { "type": "map<string,int64>" }, "q3": { "type": "map<string,int64>" },
                                 "qf": { "type": "map<string,int64>" }, "k": { "type": "int64" } },
               "params": { "q1": { "r": 1 }, "q2": { "r": 1 }, "q3": { "r": 1 }, "qf": { "r": 1, "future": 1 }, "k": 10 },
-              "nodes": { "one": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "q1" } },
-                         "two": { "order": 200, "op": "MultiSourceRecall@1", "config": { "quotas_param": "q2" } } },
+              "nodes": { "one": { "order": 100, "op": "QuotaSources@1", "config": { "quotas_param": "q1" } },
+                         "two": { "order": 200, "op": "QuotaSources@1", "config": { "quotas_param": "q2" } } },
               "output": { "limit_param": "k", "columns": { } } }
             """);
         var release = new List<string>();
@@ -159,6 +163,7 @@ public sealed class ReleaseRequirementsTests
         {
             BaseDirectory = root,
             Bindings = PlanEnvironment.DefaultBindings().Add(new AliasFactory()),
+            Operators = OperatorRegistry.CreateDefault().Add(new QuotaSourcesFactory()),
         };
         var diagnostics = new DiagnosticBag();
         var request = ConfigWorkspace.Load(root, diagnostics).CreateCompileRequest("p", "local", diagnostics)!;
@@ -185,5 +190,34 @@ public sealed class ReleaseRequirementsTests
         public Type SettingsType => typeof(MemoryListSettings);
 
         public IServiceClient Create(BindingContext context) => new MemoryListServiceFactory().Create(context);
+    }
+
+    public sealed class QuotaSourcesConfig
+    {
+        public required string QuotasParam { get; init; }
+    }
+
+    /// <summary>Binds a service for each key of a map parameter, the keys experiments add included: which services the
+    /// node needs depends on the parameters.</summary>
+    private sealed class QuotaSourcesFactory : IOperatorFactory
+    {
+        public OperatorDescriptor Descriptor { get; } = new("QuotaSources", 1, Effects.None, typeof(QuotaSourcesConfig), "Binds a service per key of a map parameter.");
+
+        public Operator? Compile(OperatorCompileContext context)
+        {
+            var config = context.BindConfig<QuotaSourcesConfig>()!;
+            var ok = true;
+            foreach (var leaf in context.MapParam(config.QuotasParam, "/quotas_param", StorageKind.Int64))
+            {
+                ok &= context.Service(leaf.Name[(config.QuotasParam.Length + 1)..], "/quotas_param", IoRoles.Recall) is not null;
+            }
+
+            return ok ? new Nothing() : null;
+        }
+
+        private sealed class Nothing : Operator
+        {
+            public override ValueTask ExecuteAsync(OperatorContext context) => ValueTask.CompletedTask;
+        }
     }
 }

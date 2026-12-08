@@ -51,7 +51,7 @@ public sealed class CandidateExplainerTests
         Assert.Equal((0.5, 1.0, 1.5), (Value(two.Steps[3], "item.quality").AsFloat64(), Value(two.Steps[3], "item.boost").AsFloat64(),
             Value(two.Steps[3], "score.final").AsFloat64()));
         Assert.Equal(1.5, Value(two.Steps[4], "score.final").AsFloat64());
-        Assert.Equal(1L, Value(two.Steps[0], "recall.sources_mask").AsInt64());
+        Assert.Equal(2L, Value(two.Steps[0], "recall.rank").AsInt64());
 
         var one = explanation.Candidates[1];
         Assert.Equal((ExplainVerdict.Returned, (int?)2), (one.Verdict, one.Rank));
@@ -170,7 +170,7 @@ public sealed class CandidateExplainerTests
         Assert.Equal((ExplainStepKind.RolledBack, ExplainChange.Absent, false, "gave up after appending"),
             (two.Steps[0].Kind, two.Steps[0].Change, two.Steps[0].Present, two.Steps[0].Detail));
         Assert.Equal((ExplainStepKind.Ran, ExplainChange.Entered, (int?)1), (two.Steps[1].Kind, two.Steps[1].Change, two.Steps[1].Rank));
-        Assert.Equal("backup", Value(two.Steps[1], "recall.primary_source").AsString());
+        Assert.Equal(1L, Value(two.Steps[1], "recall.rank").AsInt64()); // the backup's position, not the primary's 2
         Assert.Equal(ExplainVerdict.Returned, two.Verdict);
 
         // The failed primary appended 1 too; the fallback does not return it.
@@ -331,11 +331,12 @@ public sealed class CandidateExplainerTests
             """);
         var recall = recallFails
             ? """
-              "recall": { "order": 100, "op": "AppendThenFail@1", "on_failure": "fallback", "fallback": "recall_backup", "config": { "quotas_param": "quotas" } },
-              "recall_backup": { "role": "fallback", "op": "MultiSourceRecall@1", "config": { "quotas_param": "backup_quotas" } },
+              "recall": { "order": 100, "op": "AppendThenFail@1", "on_failure": "fallback", "fallback": "recall_backup",
+                          "config": { "service": "main", "limit_param": "quotas.main", "rank_col": "recall.rank" } },
+              "recall_backup": { "role": "fallback", "op": "ServiceSource@1", "config": { "service": "backup", "limit_param": "quotas.backup", "rank_col": "recall.rank" } },
               """
             : """
-              "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "quotas" } },
+              "recall": { "order": 100, "op": "ServiceSource@1", "config": { "service": "main", "limit_param": "quotas.main", "rank_col": "recall.rank" } },
               """;
         var reorderNode = reorder is null
             ? string.Empty
@@ -347,9 +348,8 @@ public sealed class CandidateExplainerTests
               "request_schema": { "surface": { "type": "string" } },
               "columns": { "score.final": { "type": "{{scoreType}}", "default": 0.0 }, "flag": { "type": "float64", "default": 0.0 },
                            "w": { "type": "float64", "default": 0.0, "flow": true } },
-              "param_schema": { "quotas": { "type": "map<string,int64>" }, "backup_quotas": { "type": "map<string,int64>" },
-                                "k": { "type": "int64" }, "top": { "type": "int64" } },
-              "params": { "quotas": { "main": 10 }, "backup_quotas": { "backup": 10 }, "k": 2, "top": 3 },
+              "param_schema": { "quotas": { "type": "map<string,int64>" }, "k": { "type": "int64" }, "top": { "type": "int64" } },
+              "params": { "quotas": { "main": 10, "backup": 10 }, "k": 2, "top": 3 },
               "nodes": {
                 {{recall}}
                 "safety": { "order": 200, "op": "ExpressionFilter@1", "compact": "always", "config": { "predicate": "col.item.safe" } },
@@ -452,10 +452,10 @@ public sealed class CandidateExplainerTests
     private sealed class AppendThenFailFactory : IOperatorFactory
     {
         public OperatorDescriptor Descriptor { get; } =
-            new("AppendThenFail", 1, Effects.RowSource, typeof(MultiSourceRecallConfig), "MultiSourceRecall@1 that fails after appending.");
+            new("AppendThenFail", 1, Effects.RowSource, typeof(ServiceSourceConfig), "ServiceSource@1 that fails after appending.");
 
         public Operator? Compile(OperatorCompileContext context) =>
-            new MultiSourceRecallFactory().Compile(context) is { } recall ? new AppendThenFail(recall) : null;
+            new ServiceSourceFactory().Compile(context) is { } recall ? new AppendThenFail(recall) : null;
 
         private sealed class AppendThenFail(Operator recall) : Operator
         {

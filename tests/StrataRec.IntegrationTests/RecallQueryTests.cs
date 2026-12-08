@@ -17,8 +17,8 @@ using StrataRec.Core.Services;
 namespace StrataRec.IntegrationTests;
 
 /// <summary>
-/// A recall source's query: the sample's two_tower searches with the user's embedding from the catalog (<c>"queries": {
-/// "two_tower": { "user_embedding": "ctx.user.embedding" } }</c>).
+/// A recall source's query: the sample's two_tower branch searches with the user's embedding from the catalog (<c>"query": {
+/// "user_embedding": "ctx.user.embedding" }</c>).
 /// </summary>
 /// <remarks>
 /// user_store's fetch is held by a gate the test opens, so whether a source was sent before the user's features were
@@ -60,11 +60,7 @@ public sealed class RecallQueryTests
         // A third source whose query reads the request's region boost, a chain of two other context sources.
         var host = HomeFeedTestHost.LoadModified(root =>
         {
-            ReplayTests.Edit(root, "pipelines/home_feed.jsonc", "\"two_tower\": 40, \"popular\": 20", "\"two_tower\": 40, \"popular\": 20, \"regional\": 5");
-            ReplayTests.Edit(root, "pipelines/home_feed.jsonc", "\"source_order\": [\"two_tower\", \"popular\"]", "\"source_order\": [\"two_tower\", \"popular\", \"regional\"]");
-            ReplayTests.Edit(root, "pipelines/home_feed.jsonc", "\"queries\": { \"two_tower\": {", "\"queries\": { \"regional\": { \"boost\": \"ctx.region.boost\", \"surface\": \"ctx.request.surface\" }, \"two_tower\": {");
-            ReplayTests.Edit(root, "bindings/local.jsonc", "\"popular\":   { \"client\": \"memory_list@1\", \"data_file\": \"fixtures/recall_popular.json\" }",
-                "\"popular\":   { \"client\": \"memory_list@1\", \"data_file\": \"fixtures/recall_popular.json\" }, \"regional\": { \"client\": \"memory_list@1\", \"items\": [7, 8, 9] }");
+            AddRegional(root, """{ "boost": "ctx.region.boost", "surface": "ctx.request.surface" }""", """{ "client": "memory_list@1", "items": [7, 8, 9] }""");
         });
         using var users = new GatedConnectors("user_store");
         var sources = new ProbeSources();
@@ -82,7 +78,7 @@ public sealed class RecallQueryTests
         var result = await running.WaitAsync(Patience, TestContext.Current.CancellationToken);
 
         Assert.True(result.Succeeded, result.Error);
-        Assert.Equal(NodeOutcomeKind.Succeeded, result.Trace!.Single(n => n.NodeId == "recall").Kind);
+        Assert.Equal([NodeOutcomeKind.Succeeded, NodeOutcomeKind.Succeeded], result.Trace!.Where(n => n.NodeId is "recall" or "regional").Select(n => n.Kind));
         Assert.Equal([1.0, 0.0, 0.0], sources.Query("two_tower")["user_embedding"].Floats);
     }
 
@@ -97,9 +93,7 @@ public sealed class RecallQueryTests
 
         Assert.True(result.Succeeded, result.Error);
         Assert.False(sources.Called("two_tower").IsCompleted);
-        var recall = result.Trace!.Single(n => n.NodeId == "recall");
-        Assert.Equal(NodeOutcomeKind.Degraded, recall.Kind);
-        Assert.StartsWith("recall sources failed: two_tower: its query reads a context feature that failed (", recall.Detail, StringComparison.Ordinal);
+        AssertNotCalled(result);
         Assert.All(result.Items, item => Assert.Equal("popular", item.Columns["primary_source"].AsString()));
         Assert.Equal(new[] { "popular" }, result.Recording!.Runs[0].ServiceCalls.FindAll(c => c.Role == "recall").Select(c => c.Service));
 
@@ -110,9 +104,9 @@ public sealed class RecallQueryTests
         });
         var failed = await Engine(none, new ProbeSources()).ExecuteAsync(Request("req-all-failed"), TestContext.Current.CancellationToken);
         var node = failed.Trace!.Single(n => n.NodeId == "recall");
-        Assert.Contains("every recall source failed (", node.Detail, StringComparison.Ordinal);
-        Assert.Contains("two_tower: its query reads a context feature that failed", node.Detail, StringComparison.Ordinal);
-        Assert.Contains("popular: memory_list@1 source is configured to fail.", node.Detail, StringComparison.Ordinal);
+        Assert.Equal(NodeOutcomeKind.Failed, node.Kind);
+        Assert.StartsWith("every branch that ran failed: 'two_tower': " + NotCalled, node.Detail, StringComparison.Ordinal);
+        Assert.Contains("; 'popular': memory_list@1 source is configured to fail.", node.Detail, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -126,9 +120,12 @@ public sealed class RecallQueryTests
 
         Assert.True(result.Succeeded, result.Error);
         Assert.Equal([1.0, 0.0, 0.0], sources.Query("two_tower")["user_embedding"].Floats);
+        var twoTower = result.Trace!.Single(n => n.NodeId == "two_tower");
+        Assert.Equal(NodeOutcomeKind.Degraded, twoTower.Kind);
+        Assert.StartsWith("its query reads a degraded context feature (", twoTower.Detail, StringComparison.Ordinal);
         var recall = result.Trace!.Single(n => n.NodeId == "recall");
         Assert.Equal(NodeOutcomeKind.Degraded, recall.Kind);
-        Assert.StartsWith("the query of recall source 'two_tower' reads a degraded context feature", recall.Detail, StringComparison.Ordinal);
+        Assert.StartsWith("branch 'two_tower': its query reads a degraded context feature (", recall.Detail, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -137,29 +134,29 @@ public sealed class RecallQueryTests
         var slow = HomeFeedTestHost.LoadModified(root =>
         {
             ReplayTests.Edit(root, "bindings/local.jsonc", "\"user_store\":   { \"connector\": \"memory@1\",", "\"user_store\":   { \"connector\": \"memory@1\", \"latency_ms\": 2000,");
-            ReplayTests.Edit(root, "pipelines/home_feed.jsonc", "\"order\": 100, \"op\": \"MultiSourceRecall@1\",", "\"order\": 100, \"op\": \"MultiSourceRecall@1\", \"timeout_ms\": 300,");
+            TwoTowerTimeout(root, 300);
         });
         var sources = new ProbeSources();
 
         var timedOut = await Engine(slow, sources).ExecuteAsync(Request("req-wait-timed-out"), TestContext.Current.CancellationToken);
 
-        var recall = timedOut.Trace!.Single(n => n.NodeId == "recall");
-        Assert.Equal("timed out after 300 ms", recall.Detail);
+        Assert.True(timedOut.Succeeded, timedOut.Error);
+        var twoTower = timedOut.Trace!.Single(n => n.NodeId == "two_tower");
+        Assert.Equal((NodeOutcomeKind.Failed, "timed out after 300 ms (skipped)"), (twoTower.Kind, twoTower.Detail));
+        Assert.Equal("branch 'two_tower': timed out after 300 ms (skipped)", timedOut.Trace!.Single(n => n.NodeId == "recall").Detail);
         Assert.False(sources.Called("two_tower").IsCompleted);
         Assert.Equal(new[] { "popular" }, timedOut.Recording!.Runs[0].ServiceCalls.FindAll(c => c.Role == "recall").Select(c => c.Service));
 
         var bounded = HomeFeedTestHost.LoadModified(root =>
         {
             SampleBindings.Rebind(root, "user_store", """{ "connector": "memory@1", "data_file": "fixtures/users.json", "latency_ms": 2000, "timeout_ms": 50 }""");
-            ReplayTests.Edit(root, "pipelines/home_feed.jsonc", "\"order\": 100, \"op\": \"MultiSourceRecall@1\",", "\"order\": 100, \"op\": \"MultiSourceRecall@1\", \"timeout_ms\": 1000,");
+            TwoTowerTimeout(root, 1000);
         });
 
         var degraded = await Engine(bounded, new ProbeSources()).ExecuteAsync(Request("req-wait-bounded"), TestContext.Current.CancellationToken);
 
         Assert.True(degraded.Succeeded, degraded.Error);
-        var node = degraded.Trace!.Single(n => n.NodeId == "recall");
-        Assert.Equal(NodeOutcomeKind.Degraded, node.Kind);
-        Assert.StartsWith("recall sources failed: two_tower: its query reads a context feature that failed (", node.Detail, StringComparison.Ordinal);
+        AssertNotCalled(degraded);
     }
 
     [Fact]
@@ -204,7 +201,7 @@ public sealed class RecallQueryTests
 
         Assert.True(outcome.Result.Succeeded, outcome.Result.Error);
         var gap = Assert.Single(outcome.Report.Gaps, g => g.Reason == "inputs_changed");
-        Assert.Equal(("recall", "two_tower", null, 1, "recall"), (gap.Kind, gap.Source, gap.Field, gap.Count, gap.Examples.Single()));
+        Assert.Equal(("recall", "two_tower", null, 1, "two_tower"), (gap.Kind, gap.Source, gap.Field, gap.Count, gap.Examples.Single()));
         Assert.Equal("recall two_tower: 1 item(s) or call(s) have other inputs than recorded; not answered", gap.Description);
         Assert.All(outcome.Result.Items, item => Assert.Equal("popular", item.Columns["primary_source"].AsString()));
     }
@@ -249,7 +246,7 @@ public sealed class RecallQueryTests
             ReplayTests.Edit(root, "bindings/local.jsonc", "\"user_store\":   { \"connector\": \"memory@1\",", "\"user_store\":   { \"connector\": \"memory@1\", \"fail\": true,");
             ReplayTests.Edit(root, "pipelines/home_feed.jsonc", "\"user_embedding\": \"ctx.user.embedding\"",
                 "\"user_embedding\": \"ctx.user.embedding\", \"region\": \"ctx.country.region\"");
-            ReplayTests.Edit(root, "pipelines/home_feed.jsonc", "\"order\": 100, \"op\": \"MultiSourceRecall@1\",", "\"order\": 100, \"op\": \"MultiSourceRecall@1\", \"timeout_ms\": 500,");
+            TwoTowerTimeout(root, 500);
         });
         using var geo = new GatedConnectors("geo_store");
         var sources = new ProbeSources();
@@ -260,42 +257,19 @@ public sealed class RecallQueryTests
 
         var result = await running.WaitAsync(Patience, TestContext.Current.CancellationToken);
 
-        var recall = result.Trace!.Single(n => n.NodeId == "recall");
-        Assert.Equal(NodeOutcomeKind.Degraded, recall.Kind);
-        Assert.StartsWith("recall sources failed: two_tower: its query reads a context feature that failed (", recall.Detail, StringComparison.Ordinal);
+        AssertNotCalled(result);
         Assert.False(sources.Called("two_tower").IsCompleted);
     }
 
     [Fact]
-    public async Task SourcesWhoseFeaturesAreStoredTogether_AreSentInSourceOrder()
+    public async Task TheWaitForFeatures_EndsAtTheDeadline_EvenWhileAClientsCancellationCallbackRuns()
     {
-        // popular reads the user's tenure, two_tower the user's embedding: both stored by user_store at once. two_tower comes
-        // first in source_order, so it is sent first, every time.
+        // The node calls popular, whose client blocks in a callback on the node's token, registered after the node started
+        // waiting for the user's embedding; the token is cancelled at the deadline on a thread that runs the newest callback
+        // first. The wait ends at the deadline on its own, as a call does, not when the client's callback returns.
         var host = HomeFeedTestHost.LoadModified(root => ReplayTests.Edit(root, "pipelines/home_feed.jsonc",
-            "\"queries\": { \"two_tower\": {", "\"queries\": { \"popular\": { \"tenure\": \"ctx.user.tenure_days\" }, \"two_tower\": {"));
-        for (var i = 0; i < 16; i++)
-        {
-            using var users = new GatedConnectors("user_store");
-            var sources = new ProbeSources();
-            await using var engine = Engine(host, sources, users);
-            var running = engine.ExecuteAsync(Request($"req-order-{i}"), TestContext.Current.CancellationToken).AsTask();
-            await users.Started.Task.WaitAsync(Patience, TestContext.Current.CancellationToken);
-            users.Open();
-
-            var result = await running.WaitAsync(Patience, TestContext.Current.CancellationToken);
-
-            Assert.Equal(["two_tower", "popular"], result.Recording!.Runs[0].ServiceCalls.FindAll(c => c.Role == "recall").OrderBy(c => c.Seq).Select(c => c.Service));
-        }
-    }
-
-    [Fact]
-    public async Task TheWaitForAQuerysFeatures_EndsAtTheDeadline_EvenWhileAClientsCancellationCallbackRuns()
-    {
-        // popular's client blocks in a callback on its token, registered after the node started waiting for two_tower's
-        // embedding; the node's token is cancelled at the deadline on a thread that runs the newest callback first. The
-        // wait ends at the deadline on its own, as a call does, not when the client's callback returns.
-        var host = HomeFeedTestHost.LoadModified(root => ReplayTests.Edit(root, "pipelines/home_feed.jsonc",
-            "\"order\": 100, \"op\": \"MultiSourceRecall@1\",", "\"order\": 100, \"op\": \"MultiSourceRecall@1\", \"timeout_ms\": 1000,"));
+            "\"recall\": {", "\"call_wait\": { \"order\": 50, \"op\": \"CallWhileWaiting@1\", \"timeout_ms\": 1000, \"config\": {} }, \"recall\": {"));
+        var probe = new CallWhileWaitingFactory();
         using var users = new GatedConnectors("user_store");
         using var resume = new ManualResetEventSlim();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -314,7 +288,7 @@ public sealed class RecallQueryTests
                 return new ValueTask(answer.Task);
             },
         };
-        await using var engine = Engine(host, sources, users);
+        await using var engine = Engine(host, sources, users, OperatorRegistry.CreateDefault().Add(probe));
         var running = engine.ExecuteAsync(Request("req-wait-callback"), TestContext.Current.CancellationToken).AsTask();
         CancellationTokenRegistration callback = default;
         try
@@ -330,8 +304,8 @@ public sealed class RecallQueryTests
 
             var result = await running.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
-            Assert.Equal("timed out after 1000 ms", result.Trace!.Single(n => n.NodeId == "recall").Detail);
-            Assert.False(sources.Called("two_tower").IsCompleted);
+            Assert.Equal("timed out after 1000 ms", result.Trace!.Single(n => n.NodeId == "call_wait").Detail);
+            Assert.False(probe.Settled);
         }
         finally
         {
@@ -342,62 +316,30 @@ public sealed class RecallQueryTests
         }
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AFeatureStoredWhileTheSourcesAreChecked_StartsTheNextRound_AndSourcesStoredTogetherGoInSourceOrder(bool together)
+    /// <summary>Calls popular, and while the call is out waits for the user's embedding: the call and the wait share the node's token.</summary>
+    private sealed class CallWhileWaitingFactory : IOperatorFactory
     {
-        var host = HomeFeedTestHost.LoadModified(root =>
-        {
-            ReplayTests.Edit(root, "pipelines/home_feed.jsonc", "\"two_tower\": 40, \"popular\": 20", "\"two_tower\": 40, \"popular\": 20, \"regional\": 5");
-            ReplayTests.Edit(root, "pipelines/home_feed.jsonc", "\"source_order\": [\"two_tower\", \"popular\"]", "\"source_order\": [\"two_tower\", \"popular\", \"regional\"]");
-            ReplayTests.Edit(root, "pipelines/home_feed.jsonc", "\"queries\": { \"two_tower\": { \"user_embedding\": \"ctx.user.embedding\" } }",
-                "\"queries\": { \"two_tower\": { \"user_embedding\": \"ctx.user.embedding\", \"country_region\": \"ctx.country.region\" }, " +
-                "\"popular\": { \"tenure\": \"ctx.user.tenure_days\" }, " +
-                (together ? "\"regional\": { \"region\": \"ctx.country.region\" } }" : "\"regional\": { \"boost\": \"ctx.region.boost\" } }"));
-            ReplayTests.Edit(root, "bindings/local.jsonc", "\"popular\":   { \"client\": \"memory_list@1\", \"data_file\": \"fixtures/recall_popular.json\" }",
-                "\"popular\":   { \"client\": \"memory_list@1\", \"data_file\": \"fixtures/recall_popular.json\" }, \"regional\": { \"client\": \"memory_list@1\", \"items\": [7, 8, 9] }");
-        });
-        using var connectors = new TwoGateConnectors();
-        var sources = new ProbeSources
-        {
-            BeforeRetrieve = (query, _) =>
-            {
-                if (query.Service == "popular")
-                {
-                    connectors.OpenGeo.TrySetResult();
-                    connectors.RegionStarted.Task.WaitAsync(Patience).GetAwaiter().GetResult(); // the country's region is stored
-                }
+        public OperatorDescriptor Descriptor { get; } = new("CallWhileWaiting", 1, Effects.None, typeof(NoSettings), "Waits for a feature while a call is out.");
 
-                return ValueTask.CompletedTask;
-            },
-        };
-        await using var engine = Engine(host, sources, connectors);
-        var running = engine.ExecuteAsync(WithCountry($"req-stored-mid-round-{together}"), TestContext.Current.CancellationToken).AsTask();
-        try
-        {
-            await sources.Called("two_tower").WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        public bool Settled { get; private set; }
 
-            Assert.False(connectors.OpenRegion.Task.IsCompleted);
-            if (together)
-            {
-                await sources.Called("regional").WaitAsync(Patience, TestContext.Current.CancellationToken);
-            }
-            else
-            {
-                Assert.False(sources.Called("regional").IsCompleted);
-            }
-        }
-        finally
+        public Operator? Compile(OperatorCompileContext context)
         {
-            connectors.OpenGeo.TrySetResult();
-            connectors.OpenRegion.TrySetResult();
+            var popular = context.Service("popular", "/service", IoRoles.Recall);
+            var user = context.CompileAwaitedExpression("ctx.user.embedding", "/user");
+            return popular is null || user is null ? null : new CallWhileWaiting(this, popular, context.AwaitedReadsOf([user]));
         }
 
-        var result = await running.WaitAsync(Patience, TestContext.Current.CancellationToken);
-        Assert.True(result.Succeeded, result.Error);
-        Assert.Equal("eu", sources.Query("two_tower")["country_region"].String);
-        Assert.Equal(["popular", "two_tower", "regional"], result.Recording!.Runs[0].ServiceCalls.FindAll(c => c.Role == "recall").OrderBy(c => c.Seq).Select(c => c.Service));
+        private sealed class CallWhileWaiting(CallWhileWaitingFactory owner, BoundService popular, AwaitedReads user) : Operator
+        {
+            public override async ValueTask ExecuteAsync(OperatorContext context)
+            {
+                var call = context.CallAsync(popular, new ServiceCall { Service = "popular", Limit = 10, RequestId = context.RequestId },
+                    new ServiceResponse(context.Memory, 10));
+                await context.WhenEachReadyAsync([user], (_, _) => owner.Settled = true);
+                await call;
+            }
+        }
     }
 
     [Theory]
@@ -415,7 +357,7 @@ public sealed class RecallQueryTests
             ReplayTests.Edit(root, "pipelines/home_feed.jsonc", "\"user_embedding\": \"ctx.user.embedding\"", derived
                 ? "\"user_embedding\": \"[1.0, 0.0, 0.0]\", \"signal\": \"ctx.user.query_gate\""
                 : "\"user_embedding\": \"[1.0, 0.0, 0.0]\", \"tenure\": \"ctx.user.tenure_days\", \"region\": \"ctx.region.boost\"");
-            ReplayTests.Edit(root, "pipelines/home_feed.jsonc", "\"order\": 100, \"op\": \"MultiSourceRecall@1\",", "\"order\": 100, \"op\": \"MultiSourceRecall@1\", \"timeout_ms\": 500,");
+            TwoTowerTimeout(root, 500);
         });
         using var geo = new GatedConnectors("geo_store");
         var sources = new ProbeSources();
@@ -426,9 +368,7 @@ public sealed class RecallQueryTests
 
         var result = await running.WaitAsync(Patience, TestContext.Current.CancellationToken);
 
-        var recall = result.Trace!.Single(n => n.NodeId == "recall");
-        Assert.Equal(NodeOutcomeKind.Degraded, recall.Kind);
-        Assert.StartsWith("recall sources failed: two_tower: its query reads a context feature that failed (", recall.Detail, StringComparison.Ordinal);
+        AssertNotCalled(result);
         Assert.False(sources.Called("two_tower").IsCompleted);
     }
 
@@ -507,13 +447,8 @@ public sealed class RecallQueryTests
         {
             ReplayTests.Edit(root, "pipelines/home_feed.jsonc", "\"country\":    { \"type\": \"string?\" }",
                 "\"country\":    { \"type\": \"string?\" }, \"affinity\": { \"type\": \"float32?\" }");
-            ReplayTests.Edit(root, "pipelines/home_feed.jsonc", "\"two_tower\": 40, \"popular\": 20", "\"two_tower\": 40, \"popular\": 20, \"regional\": 5");
-            ReplayTests.Edit(root, "pipelines/home_feed.jsonc", "\"source_order\": [\"two_tower\", \"popular\"]", "\"source_order\": [\"two_tower\", \"popular\", \"regional\"]");
-            ReplayTests.Edit(root, "pipelines/home_feed.jsonc", "\"queries\": { \"two_tower\": { \"user_embedding\": \"ctx.user.embedding\" } }",
-                "\"queries\": { \"two_tower\": { \"user_embedding\": \"ctx.user.embedding\" }, \"regional\": { \"affinity\": \"ctx.request.affinity\" } }");
-            ReplayTests.Edit(root, "bindings/local.jsonc", "\"popular\":   { \"client\": \"memory_list@1\", \"data_file\": \"fixtures/recall_popular.json\" }",
-                "\"popular\":   { \"client\": \"memory_list@1\", \"data_file\": \"fixtures/recall_popular.json\" }, " +
-                "\"regional\": { \"client\": \"memory_list@1\", \"by_input\": \"affinity\", \"lists\": { \"0.1\": [7], \"0.10000000149011612\": [9], \"*\": [8] } }");
+            AddRegional(root, """{ "affinity": "ctx.request.affinity" }""",
+                """{ "client": "memory_list@1", "by_input": "affinity", "lists": { "0.1": [7], "0.10000000149011612": [9], "*": [8] } }""");
         });
         var sources = new ProbeSources();
         await using var engine = Engine(host, sources);
@@ -526,6 +461,34 @@ public sealed class RecallQueryTests
         Assert.Equal(StrataRec.Core.Services.TensorElementType.Float32, sources.Query("regional")["affinity"].Type);
         var regional = Assert.Single(result.Recording!.Runs[0].ServiceCalls, c => c.Service == "regional");
         Assert.Equal("[7]", regional.Ids!.Value.GetRawText().Replace(" ", "", StringComparison.Ordinal));
+    }
+
+    private const string NotCalled = "not called: its query reads a context feature that failed (";
+
+    /// <summary>two_tower's query read a feature that failed: it was skipped without a call, and the recall went on without it.</summary>
+    private static void AssertNotCalled(RecResult result)
+    {
+        var twoTower = result.Trace!.Single(n => n.NodeId == "two_tower");
+        Assert.Equal(NodeOutcomeKind.Failed, twoTower.Kind);
+        Assert.StartsWith(NotCalled, twoTower.Detail, StringComparison.Ordinal);
+        var recall = result.Trace!.Single(n => n.NodeId == "recall");
+        Assert.Equal(NodeOutcomeKind.Degraded, recall.Kind);
+        Assert.StartsWith("branch 'two_tower': " + NotCalled, recall.Detail, StringComparison.Ordinal);
+    }
+
+    internal static void TwoTowerTimeout(string root, int ms) => ReplayTests.Edit(root, "pipelines/home_feed.jsonc",
+        "\"of\": \"recall\", \"order\": 1,", $"\"of\": \"recall\", \"order\": 1, \"timeout_ms\": {ms},");
+
+    /// <summary>A third branch of the recall, regional, after popular: a service <paramref name="binding"/> called with <paramref name="query"/>.</summary>
+    private static void AddRegional(string root, string query, string binding)
+    {
+        ReplayTests.Edit(root, "pipelines/home_feed.jsonc", "\"two_tower\": 40, \"popular\": 20", "\"two_tower\": 40, \"popular\": 20, \"regional\": 5");
+        ReplayTests.Edit(root, "pipelines/home_feed.jsonc", "\"config\": { \"service\": \"popular\", \"limit_param\": \"recall_quotas.popular\" }",
+            "\"config\": { \"service\": \"popular\", \"limit_param\": \"recall_quotas.popular\" } }, " +
+            "\"regional\": { \"role\": \"branch\", \"of\": \"recall\", \"order\": 3, \"on_failure\": \"skip\", \"op\": \"ServiceSource@1\", " +
+            $"\"config\": {{ \"service\": \"regional\", \"limit_param\": \"recall_quotas.regional\", \"query\": {query} }}");
+        ReplayTests.Edit(root, "bindings/local.jsonc", "\"popular\":   { \"client\": \"memory_list@1\", \"data_file\": \"fixtures/recall_popular.json\" }",
+            "\"popular\":   { \"client\": \"memory_list@1\", \"data_file\": \"fixtures/recall_popular.json\" }, \"regional\": " + binding);
     }
 
     internal static RecRequest WithCountry(string requestId)
@@ -565,12 +528,14 @@ public sealed class RecallQueryTests
         Debug = new DebugOptions { Record = true, Trace = true, ForceArms = ReplayTests.ControlArms },
     };
 
-    internal static RecEngine Engine(HomeFeedTestHost host, ProbeSources sources, IBindingFactory<IFeatureSourceConnector>? connectors = null)
+    internal static RecEngine Engine(
+        HomeFeedTestHost host, ProbeSources sources, IBindingFactory<IFeatureSourceConnector>? connectors = null, OperatorRegistry? operators = null)
     {
         var engine = new RecEngine(new PlanEnvironment
         {
             BaseDirectory = host.Root,
             Bindings = TestBindings.With(connectors, sources.Lists, sources.Vectors),
+            Operators = operators ?? OperatorRegistry.CreateDefault(),
         });
         var load = engine.Load(host.Request);
         Assert.True(load.Applied, string.Join("\n", load.Diagnostics));
@@ -769,7 +734,7 @@ public sealed class RecallQueryListenerTests
     public async Task APrefetchThatFaults_IsTheNodesException_NotItsDeadline(bool whileWaiting)
     {
         var host = HomeFeedTestHost.LoadModified(root => ReplayTests.Edit(root, "pipelines/home_feed.jsonc",
-            "\"order\": 100, \"op\": \"MultiSourceRecall@1\",", "\"order\": 100, \"op\": \"MultiSourceRecall@1\", \"timeout_ms\": 4000,"));
+            "\"of\": \"recall\", \"order\": 1, \"on_failure\": \"skip\",", "\"of\": \"recall\", \"order\": 1, \"timeout_ms\": 4000,"));
         using var listener = new MeterListener();
         listener.InstrumentPublished = (instrument, observer) =>
         {
@@ -801,7 +766,7 @@ public sealed class RecallQueryListenerTests
 
         var result = await running.WaitAsync(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken);
 
-        Assert.Equal("TimeoutException: a host's metric listener timed out", result.Trace!.Single(n => n.NodeId == "recall").Detail);
+        Assert.Equal("TimeoutException: a host's metric listener timed out", result.Trace!.Single(n => n.NodeId == "two_tower").Detail);
     }
 
     [Theory]

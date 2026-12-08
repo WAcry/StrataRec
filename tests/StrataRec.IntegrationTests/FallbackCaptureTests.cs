@@ -99,20 +99,20 @@ public sealed class FallbackCaptureTests
               "param_schema": { "quotas": { "type": "map<string,int64>" }, "more_quotas": { "type": "map<string,int64>" }, "k": { "type": "int64" } },
               "params": { "quotas": { "popular": 10 }, "more_quotas": { "broken": 10 }, "k": 5 },
               "nodes": {
-                "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "quotas" } },
-                "more":   { "order": 200, "op": "MultiSourceRecall@1", "config": { "quotas_param": "more_quotas" }, "on_failure": "fail_request" } },
+                "recall": { "order": 100, "op": "ServiceSource@1", "config": { "service": "popular", "limit_param": "quotas.popular", "rank_col": "recall.rank" } },
+                "more":   { "order": 200, "op": "ServiceSource@1", "config": { "service": "broken", "limit_param": "more_quotas.broken" }, "on_failure": "fail_request" } },
               "funnel_groups": { "all": { "key": ["ctx.request.id"], "rate": 1.0 } },
-              "log_taps": { "recalled": { "group": "all", "attach": { "after": "recall" }, "columns": { "source": "col.recall.primary_source" } } },
-              "output": { "limit_param": "k", "columns": { "source": "col.recall.primary_source" } } }
+              "log_taps": { "recalled": { "group": "all", "attach": { "after": "recall" }, "columns": { "rank": "col.recall.rank" } } },
+              "output": { "limit_param": "k", "columns": { "rank": "col.recall.rank" } } }
             """);
         File.WriteAllText(Path.Combine(root, "pipelines", "backup.jsonc"), """
             { "pipeline_id": "backup",
               "param_schema": { "quotas": { "type": "map<string,int64>" }, "k": { "type": "int64" } },
               "params": { "quotas": { "backup": 10 }, "k": 5 },
-              "nodes": { "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "quotas" } } },
+              "nodes": { "recall": { "order": 100, "op": "ServiceSource@1", "config": { "service": "backup", "limit_param": "quotas.backup", "rank_col": "recall.rank" } } },
               "funnel_groups": { "all": { "key": ["ctx.request.id"], "rate": 1.0 } },
-              "log_taps": { "served": { "group": "all", "attach": { "output": true }, "columns": { "source": "col.recall.primary_source" } } },
-              "output": { "limit_param": "k", "columns": { "source": "col.recall.primary_source" } } }
+              "log_taps": { "served": { "group": "all", "attach": { "output": true }, "columns": { "rank": "col.recall.rank" } } },
+              "output": { "limit_param": "k", "columns": { "rank": "col.recall.rank" } } }
             """);
         return root;
     }

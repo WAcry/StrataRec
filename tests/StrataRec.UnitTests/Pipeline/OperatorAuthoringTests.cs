@@ -414,7 +414,7 @@ public sealed class OperatorAuthoringTests
               "param_schema": { "quotas": { "type": "map<string,int64>" }, "k": { "type": "int64" } },
               "params": { "quotas": { "s": 100 }, "k": 100 },
               "nodes": {
-                "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "quotas" } },
+                "recall": { "order": 100, "op": "ServiceSource@1", "config": { "service": "s", "limit_param": "quotas.s" } },
                 {{before}}
                 "scale": { "order": 200, "op": "{{op}}", "on_failure": "{{onFailure}}", "config": {{config}} } },
               "output": { "limit_param": "k", "columns": { {{reads}} } } }

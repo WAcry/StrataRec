@@ -27,13 +27,20 @@
     "final_top_k": 8
   },
   "nodes": {
+    // Two sources called at once, each a node of its own (its own timeout, on_failure, fallback). A source that fails
+    // is skipped, and the recall fails when both do. An item both recall has trending's row, the first branch's.
     "recall": {
-      "order": 100, "op": "MultiSourceRecall@1",
-      "config": {
-        "quotas_param": "recall_quotas", "source_order": ["trending", "editorial"],
-        // A service sees only what its call sends: trending@1 picks its list by the request's region.
-        "queries": { "trending": { "region": "ctx.request.region" } }
-      }
+      "order": 100, "op": "ParallelSources@1",
+      "config": { "source_col": "recall.source" }
+    },
+    "trending": {
+      "role": "branch", "of": "recall", "order": 1, "on_failure": "skip", "op": "ServiceSource@1",
+      // A service sees only what its call sends: trending@1 picks its list by the request's region.
+      "config": { "service": "trending", "limit_param": "recall_quotas.trending", "query": { "region": "ctx.request.region" } }
+    },
+    "editorial": {
+      "role": "branch", "of": "recall", "order": 2, "on_failure": "skip", "op": "ServiceSource@1",
+      "config": { "service": "editorial", "limit_param": "recall_quotas.editorial" }
     },
     // An external filter: the stock service is sent the candidates and says which are in stock, and the filter tells the
     // caller how many it dropped. If it fails, the feed keeps every candidate rather than failing the request ("skip").
@@ -74,7 +81,7 @@
       "score": "col.score.final",
       "engage": "col.score.engage",
       "category": "col.item.category",
-      "source": "col.recall.primary_source"
+      "source": "col.recall.source"
     },
     "values": { "out_of_stock": "req.stock.dropped" }
   }

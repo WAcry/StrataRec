@@ -471,10 +471,14 @@ public sealed class TracingTests
 
         var arms = plan.ArmsFromIds(MetricsTests.Arms);
         var nodes = spans.Where(s => s.GetTagItem(StrataRecTags.Node) is not null).ToList();
-        Assert.Equal(result.Trace!.Select(t => t.NodeId), nodes.Select(s => s.OperationName));
+        // The recall's two branches end in either order, before it.
+        Assert.Equal(result.Trace!.Take(2).Select(t => t.NodeId).Order(), nodes.Take(2).Select(s => s.OperationName).Order());
+        Assert.Equal(result.Trace!.Skip(2).Select(t => t.NodeId), nodes.Skip(2).Select(s => s.OperationName));
+        var recall = nodes.Single(s => s.OperationName == "recall");
         foreach (var span in nodes)
         {
-            Assert.Equal(request.SpanId, span.ParentSpanId);
+            var branch = span.OperationName is "two_tower" or "popular";
+            Assert.Equal(branch ? recall.SpanId : request.SpanId, span.ParentSpanId);
             var slot = plan.Timeline.Single(s => s.NodeId == span.OperationName);
             Assert.Equal(slot.Select(arms)!.DefinitionHash, span.GetTagItem(StrataRecTags.Variant));
             Assert.Equal("succeeded", span.GetTagItem(StrataRecTags.Outcome));
@@ -488,10 +492,14 @@ public sealed class TracingTests
         Assert.Contains("exp_mmr_diversity", Triggered(nodes.Single(s => s.OperationName == "mmr_diversifier")));
         Assert.Empty(Triggered(nodes.Single(s => s.OperationName == "safety_filter")));
 
-        var recall = nodes.Single(s => s.OperationName == "recall");
-        var underRecall = spans.Where(s => s.ParentSpanId == recall.SpanId).Select(s => s.OperationName).ToList();
-        Assert.Equal(new[] { "recall popular", "recall two_tower" }, underRecall.Where(n => n.StartsWith("recall ", StringComparison.Ordinal)).Order());
-        Assert.Contains("fetch item_store", underRecall);
+        foreach (var source in new[] { "popular", "two_tower" })
+        {
+            var branch = nodes.Single(s => s.OperationName == source);
+            Assert.Equal(["recall " + source], spans.Where(s => s.ParentSpanId == branch.SpanId && s.OperationName.StartsWith("recall ", StringComparison.Ordinal))
+                .Select(s => s.OperationName));
+        }
+
+        Assert.Contains(spans, s => s.OperationName == "fetch item_store" && s.ParentSpanId == recall.SpanId);
         var ranker = nodes.Single(s => s.OperationName == "ctr_ranker");
         Assert.Contains(spans, s => s.OperationName == "model ctr_model" && s.ParentSpanId == ranker.SpanId && (string?)s.GetTagItem(StrataRecTags.Outcome) == "ok");
         Assert.Contains(spans, s => s.OperationName == "fetch item_store" && s.Kind == ActivityKind.Client && s.GetTagItem(StrataRecTags.Keys) is int);

@@ -200,7 +200,7 @@ public sealed class StrataRecStartupTests : IDisposable
         var taps = tap
             ? """
               "funnel_groups": { "all": { "key": ["ctx.request.id"], "rate": 1.0 } },
-              "log_taps": { "served": { "group": "all", "delivery": "durable", "attach": { "output": true }, "columns": { "source": "col.recall.primary_source" } } },
+              "log_taps": { "served": { "group": "all", "delivery": "durable", "attach": { "output": true }, "columns": { "rank": "col.recall.rank" } } },
               """
             : string.Empty;
         foreach (var dir in new[] { "catalog", "bindings", "pipelines", "fixtures" })
@@ -219,10 +219,10 @@ public sealed class StrataRecStartupTests : IDisposable
               "param_schema": { "quotas": { "type": "map<string,int64>" }, "k": { "type": "int64" } },
               "params": { "quotas": { "s": 10 }, "k": 10 },
               "nodes": {
-                "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "quotas" } },
+                "recall": { "order": 100, "op": "ServiceSource@1", "config": { "service": "s", "limit_param": "quotas.s", "rank_col": "recall.rank" } },
                 "top": { "order": 200, "op": "{{op}}", "config": { "score_col": "entity_id", {{topK}} } } },
               {{taps}}
-              "output":{ "limit_param": "k", "columns": { "source": "col.recall.primary_source" } } }
+              "output":{ "limit_param": "k", "columns": { "rank": "col.recall.rank" } } }
             """);
     }
 

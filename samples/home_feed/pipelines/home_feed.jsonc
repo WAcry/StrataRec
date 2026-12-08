@@ -33,14 +33,24 @@
     "quality_weight": 0.3
   },
   "nodes": {
+    // The sources are called at once, each a node of its own (its own timeout, on_failure, fallback); an experiment
+    // adds one as another branch with its quota. A source that fails is skipped, and the recall fails when both do.
     "recall": {
-      "order": 100, "op": "MultiSourceRecall@1",
+      "order": 100, "op": "ParallelSources@1",
+      "config": { "source_col": "recall.primary_source" }
+    },
+    "two_tower": {
+      "role": "branch", "of": "recall", "order": 1, "on_failure": "skip", "op": "ServiceSource@1",
       "config": {
-        "quotas_param": "recall_quotas", "source_order": ["two_tower", "popular"],
-        // The two-tower service searches with the user's embedding from the catalog: two_tower is sent once
-        // the user's features are stored, while popular, which needs none, starts at once.
-        "queries": { "two_tower": { "user_embedding": "ctx.user.embedding" } }
+        "service": "two_tower", "limit_param": "recall_quotas.two_tower",
+        // The two-tower service searches with the user's embedding from the catalog: it is called once the user's
+        // features are stored, while popular, which needs none, is called at once.
+        "query": { "user_embedding": "ctx.user.embedding" }
       }
+    },
+    "popular": {
+      "role": "branch", "of": "recall", "order": 2, "on_failure": "skip", "op": "ServiceSource@1",
+      "config": { "service": "popular", "limit_param": "recall_quotas.popular" }
     },
     // What the recall returned, before anything is filtered: the caller gets it with the result (output.values), and the
     // diversity cap runs only when there are enough candidates to diversify.
@@ -48,7 +58,7 @@
       "order": 120, "op": "RequestAggregate@1",
       "config": { "values": {
         "candidates.recalled": { "fn": "count" },
-        "candidates.popular":  { "fn": "count", "where": "(col.recall.primary_source ?? '') == 'popular'" }
+        "candidates.popular":  { "fn": "count", "where": "col.recall.primary_source == 'popular'" }
       } }
     },
     "safety_filter": {

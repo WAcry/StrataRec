@@ -63,7 +63,7 @@ public sealed class RowBudgetTests
               "params": { "quotas": { "main": 2000 }, "k": 10 },
               "columns": { "out.s": { "type": "float64", "default": 0.0 } },
               "nodes": {
-                "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "quotas" } },
+                "recall": { "order": 100, "op": "ServiceSource@1", "config": { "service": "main", "limit_param": "quotas.main", "score_col": "recall.score" } },
                 "score":  { "order": 200, "op": "ExpressionScorer@1", "config": { "output_col": "out.s", "expr": "col.entity_id * 0.5" } } },
               "output": { "limit_param": "k", "columns": { "s": "col.out.s" } } }
             """);

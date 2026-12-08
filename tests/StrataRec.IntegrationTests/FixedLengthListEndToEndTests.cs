@@ -134,7 +134,7 @@ public class FixedLengthListEndToEndTests
                 "out.vec_n": { "type": "list<float32,2>?" }
               },
               "nodes": {
-                "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "recall_quotas" } },
+                "recall": { "order": 100, "op": "ServiceSource@1", "config": { "service": "pool", "limit_param": "recall_quotas.pool" } },
                 "vec":    { "order": 200, "op": "ExpressionScorer@1", "config": { "output_col": "out.vec", "expr": "{{vecExpr}}" } },
                 "vec_n":  { "order": 210, "op": "ExpressionScorer@1", "config": { "output_col": "out.vec_n", "expr": "{{Mixed}}" } }
               },

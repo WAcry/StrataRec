@@ -28,7 +28,7 @@ public sealed class RequestColumnEndToEndTests
         Assert.True(same.Report.Diff.Identical, ReplayTests.Describe(same.Report));
 
         var modified = HomeFeedTestHost.LoadModified(root => ReplayTests.Edit(root, "pipelines/home_feed.jsonc",
-            "(col.recall.primary_source ?? '') == 'popular'", "(col.recall.primary_source ?? '') == 'two_tower'"));
+            "col.recall.primary_source == 'popular'", "col.recall.primary_source == 'two_tower'"));
         var (candidate, _) = MetricsTests.LoadEngine(modified);
         var outcome = await candidate.ReplayAsync(bundle, cancellationToken: TestContext.Current.CancellationToken);
 
@@ -48,10 +48,10 @@ public sealed class RequestColumnEndToEndTests
     {
         var root = ExperimentRegressionTests.FallbackWorkspace(brokenLatencyMs: 0);
         ReplayTests.Edit(root, "pipelines/backup.jsonc", "\"params\":", "\"request_columns\": { \"n\": { \"type\": \"int64\" } }, \"params\":");
-        ReplayTests.Edit(root, "pipelines/backup.jsonc", "\"config\": { \"quotas_param\": \"recall_quotas\" } } },",
-            "\"config\": { \"quotas_param\": \"recall_quotas\" } }, \"count\": { \"order\": 200, \"op\": \"RequestAggregate@1\", \"config\": { \"values\": { \"n\": { \"fn\": \"count\" } } } } },");
-        ReplayTests.Edit(root, "pipelines/backup.jsonc", "\"columns\": { \"source\": \"col.recall.primary_source\" } }",
-            "\"columns\": { \"source\": \"col.recall.primary_source\" }, \"values\": { \"count\": \"req.n\" } }");
+        ReplayTests.Edit(root, "pipelines/backup.jsonc", "\"rank_col\": \"recall.rank\" } } },",
+            "\"rank_col\": \"recall.rank\" } }, \"count\": { \"order\": 200, \"op\": \"RequestAggregate@1\", \"config\": { \"values\": { \"n\": { \"fn\": \"count\" } } } } },");
+        ReplayTests.Edit(root, "pipelines/backup.jsonc", "\"columns\": { \"rank\": \"col.recall.rank\" } }",
+            "\"columns\": { \"rank\": \"col.recall.rank\" }, \"values\": { \"count\": \"req.n\" } }");
         var engine = new RecEngine(new PlanEnvironment { BaseDirectory = root });
         ServiceCollectionExtensions.LoadWorkspace(engine, root, "local", ["primary"]).ThrowIfErrors("load");
 

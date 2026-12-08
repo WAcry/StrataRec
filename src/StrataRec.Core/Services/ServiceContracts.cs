@@ -312,7 +312,7 @@ public readonly record struct ServiceCallOptions(long? Seed = null, int? MaxOutp
 /// d]</c> vector is that vector sent with every item, and in a batch of one the two are the same. A call without items
 /// is answered as a whole.</para>
 /// <para>A service sees only what the call sends: its inputs, not the request's. A value of the request it needs is an
-/// input the operator sends (a recall node's <c>queries</c>, e.g. <c>ctx.request.region</c>).</para>
+/// input the operator sends (<c>ServiceSource@1</c>'s <c>query</c>, e.g. <c>ctx.request.region</c>).</para>
 /// <para>The instance and everything it holds are the caller's, valid only during the call.</para>
 /// </remarks>
 public sealed class ServiceCall

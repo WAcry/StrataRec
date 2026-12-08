@@ -576,7 +576,7 @@ public sealed class ModelRankerTests
                 "m_version": { "type": "string", "enum": ["v1", "v2"] } },
               "params": { "quotas": { "s": 100 }, "k": 100, "weight": 0.75, "m_version": "v1" },
               "nodes": {
-                "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "quotas" } },
+                "recall": { "order": 100, "op": "ServiceSource@1", "config": { "service": "s", "limit_param": "quotas.s" } },
                 "rank": { "order": 200, "op": "{{op}}", "timeout_ms": 30000, "on_failure": "{{onFailure}}", "config": {{config}} } },
               "output": { "limit_param": "k", "columns": { {{outputColumns}} } } }
             """);

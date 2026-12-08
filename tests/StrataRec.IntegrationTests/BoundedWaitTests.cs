@@ -136,8 +136,10 @@ public sealed class BoundedWaitTests
 
         Assert.True(result.Succeeded, result.Error);
         Assert.False(sources.Answered.Task.IsCompleted);
+        var popularNode = result.Trace!.Single(n => n.NodeId == "popular");
+        Assert.Equal((NodeOutcomeKind.Failed, "timed out after 50 ms (skipped)"), (popularNode.Kind, popularNode.Detail));
         var recall = result.Trace!.Single(n => n.NodeId == "recall");
-        Assert.Equal((NodeOutcomeKind.Degraded, "recall sources failed: popular: timed out after 50 ms"), (recall.Kind, recall.Detail));
+        Assert.Equal((NodeOutcomeKind.Degraded, "branch 'popular': timed out after 50 ms (skipped)"), (recall.Kind, recall.Detail));
 
         // popular had added every candidate before it hung; its abandoned buffer was not read.
         Assert.Equal(twoTower, recall.RowsOut);

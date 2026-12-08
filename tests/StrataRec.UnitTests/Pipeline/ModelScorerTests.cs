@@ -161,9 +161,9 @@ public sealed class ModelScorerTests
 
     // A derived feature reads only the catalog's names; a node's output and a parameter need a column a node writes.
     [Theory]
-    [InlineData("col.recall.best_score", "MODEL_INPUT_TYPE")]
-    [InlineData("col.recall.best_rank", "MODEL_TENSOR_MISMATCH")]
-    [InlineData("col.recall.best_score ?? 0.0", "MODEL_INPUT_NOT_REFERENCE")]
+    [InlineData("col.recall.score", "MODEL_INPUT_TYPE")]
+    [InlineData("col.recall.source", "MODEL_TENSOR_MISMATCH")]
+    [InlineData("col.recall.score ?? 0.0", "MODEL_INPUT_NOT_REFERENCE")]
     [InlineData("param.weight", "MODEL_TENSOR_MISMATCH")]
     [InlineData("col.item.maybe", "MODEL_INPUT_TYPE")]
     [InlineData("col.item.code", "MODEL_TENSOR_MISMATCH")]
@@ -398,7 +398,8 @@ public sealed class ModelScorerTests
               "param_schema": { "quotas": { "type": "map<string,int64>" }, "k": { "type": "int64" }, "weight": { "type": "float64" } },
               "params": { "quotas": { "s": 10 }, "k": 10, "weight": 0.75 },
               "nodes": {
-                "recall": { "order": 100, "op": "MultiSourceRecall@1", "config": { "quotas_param": "quotas" } },
+                "recall": { "order": 100, "op": "ParallelSources@1", "config": { "source_col": "recall.source" } },
+                "s": { "role": "branch", "of": "recall", "op": "ServiceSource@1", "config": { "service": "s", "limit_param": "quotas.s", "score_col": "recall.score" } },
                 "scorer": { "order": 200, "op": "ModelScorer@1", "timeout_ms": 30000,
                             "config": { "model": "m", "inputs": {{inputs}}, "outputs": {{outputs}}, "batch_size": {{batchSize}} } } },
               "output": { "limit_param": "k", "columns": {{resultColumns}} } }
