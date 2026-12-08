@@ -221,6 +221,13 @@
               "null"
             ]
           },
+          "where": {
+            "description": "The rows the node works on: a non-nullable boolean ColumnExpr, such as col.is_ad && col.bid > param.min_bid. The operator sees only the live rows it holds for, and their candidate features are fetched for them alone. Every other row keeps its place and, in each column the node writes, the value it had (missing where it had none). When the node runs, its operator runs even if no row is in it. Only on a node that writes columns or request columns or drops rows; a fallback works on the rows of the node it stands in for.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "timeout_ms": {
             "description": "Milliseconds one attempt of the node may take, at least 1; it never gets more than is left of the request's deadline. Past it the attempt fails as a timeout, and on_failure decides what follows. Default: what is left.",
             "type": [

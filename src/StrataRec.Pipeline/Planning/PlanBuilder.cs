@@ -423,6 +423,12 @@ public sealed partial class PlanBuilder
             }
         }
 
+        if (spec.Where is not null && WhereRefused(spec, factory.Descriptor, isFallback) is var (why, fix) && why is not null)
+        {
+            _diagnostics.Error("WHERE_NOT_ALLOWED", artifact, pointer + "/where", why, fix);
+            ok = false;
+        }
+
         var compact = spec.Compact switch
         {
             null or "auto" => CompactMode.Auto,
@@ -485,6 +491,7 @@ public sealed partial class PlanBuilder
             context.CheckCalls();
         }
 
+        var where = op is not null && !context.HasErrors && ok && spec.Where is not null ? context.CompileWhere(spec.Where) : null;
         if (op is null || context.HasErrors || !ok)
         {
             return null;
@@ -519,6 +526,9 @@ public sealed partial class PlanBuilder
             BranchOf = isBranch ? spec.Of : null,
             BranchOrder = isBranch ? spec.Order ?? 0 : 0,
             When = when,
+            Where = where,
+            WhereFeatures = where is null ? [] : ToSortedArray(FeaturesOf(where)),
+            WhereParams = where is null ? [] : ToSortedArray(ParamsOf(where)),
             TimeoutMs = spec.TimeoutMs,
             MinRemainingMs = spec.MinRemainingMs,
             OnFailure = policy,
@@ -530,7 +540,7 @@ public sealed partial class PlanBuilder
             CurrentReads = ToSortedArray(context.CurrentReads),
             ReadFeatures = ToSortedArray(Union(context.ReadFeatures, context.AwaitedFeatures)),
             FilledFeatures = ToSortedArray(context.ReadFeatures),
-            RequiredOutputs = ToSortedArray(context.RequiredOutputs),
+            RequiredOutputs = ToSortedArray(where is null ? context.RequiredOutputs : WithNonNullableOutputs(context.RequiredOutputs, context.Outputs)),
             ReadParams = ToSortedArray(context.ReadParams),
             VersionReads = ToSortedArray(context.VersionReads),
             Outputs = ToArray(context.Outputs),
@@ -1137,8 +1147,10 @@ public sealed partial class PlanBuilder
                     var column = schema.Columns[logical];
                     var (why, hint) = MissingProducer(column.Name, logical, n => Writes(n, logical),
                         $"ExpressionScorer@1 with \"output_col\": \"{column.Name}\"", "column", node, possible, held, ordered, i);
-                    _diagnostics.Error("COLUMN_NO_PRODUCER", artifact, node.Pointer,
-                        $"Node '{node.NodeId}' reads non-nullable column '{schema.Columns[logical].Name}', but {why}.", hint);
+                    _diagnostics.Error("COLUMN_NO_PRODUCER", artifact, node.Pointer, node.Where is not null && Writes(node, logical)
+                        ? $"Node '{node.NodeId}' writes non-nullable column '{column.Name}' only on the rows its 'where' holds for, and every other row keeps "
+                          + $"the value it had, but {why}."
+                        : $"Node '{node.NodeId}' reads non-nullable column '{column.Name}', but {why}.", hint);
                 }
             }
 
@@ -1171,8 +1183,9 @@ public sealed partial class PlanBuilder
 
             // What a branch wrote is there after its parent only when the parent ran and did not fail; the columns of
             // the rows a parent takes from its branches are there whenever it committed, whichever branch brought rows.
-            var unskippable = node.BranchOf is null ? Unskippable(node, fallback)
-                : parent is not null && Certain(parent) && (IsRowSource(node) || Unskippable(node, fallback));
+            // A node with 'where' writes some rows only: it never makes a column certain.
+            var unskippable = node.Where is null && (node.BranchOf is null ? Unskippable(node, fallback)
+                : parent is not null && Certain(parent) && (IsRowSource(node) || Unskippable(node, fallback)));
 
             // A failed node is rolled back, so it is not the fallback's predecessor: both are checked against the state
             // before this position, and the state after it is what either may leave.
@@ -1278,7 +1291,7 @@ public sealed partial class PlanBuilder
             }
             else if (filled && !IsRowSource(node))
             {
-                MarkFetched(branchFilled ??= new HashSet<int>(), node.ReadFeatures);
+                MarkWholeRowFetched(branchFilled ??= new HashSet<int>(), node);
             }
 
             // A fill writes the rows live when it runs, and a tap never fills. A tap of entered or dropped rows logs
@@ -1287,7 +1300,7 @@ public sealed partial class PlanBuilder
             if (AttachedTo(taps, node.NodeId, enteredOrDropped: true))
             {
                 entered = [.. fetched, .. ofBranches ?? []];
-                MarkFetched(entered, node.ReadFeatures);
+                MarkWholeRowFetched(entered, node);
             }
 
             HashSet<int>? here = fetched;
@@ -1312,7 +1325,7 @@ public sealed partial class PlanBuilder
 
             if (here is not null)
             {
-                MarkFetched(here, node.ReadFeatures);
+                MarkWholeRowFetched(here, node);
             }
 
             later.Remove(node.NodeId);
@@ -1774,6 +1787,78 @@ public sealed partial class PlanBuilder
     private static bool Unskippable(CompiledNode node, CompiledNode? fallback) =>
         !MaySkip(node) && (node.OnFailure == FailurePolicy.FailRequest || (fallback is not null && fallback.OnFailure == FailurePolicy.FailRequest));
 
+    /// <summary>
+    /// The columns a node with <c>where</c> needs produced before it: what it reads, and each non-nullable column it writes,
+    /// whose value the rows it leaves out keep.
+    /// </summary>
+    private static HashSet<int> WithNonNullableOutputs(IReadOnlyCollection<int> required, IReadOnlyList<OutputColumn> outputs)
+    {
+        var all = new HashSet<int>(required);
+        foreach (var output in outputs)
+        {
+            if (!output.Type.Nullable)
+            {
+                all.Add(output.LogicalId);
+            }
+        }
+
+        return all;
+    }
+
+    /// <summary>Why a node may not have a <c>where</c>, and the fix; null when it may.</summary>
+    private static (string? Why, string? Fix) WhereRefused(NodeSpec spec, OperatorDescriptor descriptor, bool isFallback)
+    {
+        if (isFallback)
+        {
+            return ("'where' does not apply to a fallback: it works on the rows of the node it stands in for.",
+                "remove 'where'; the node that falls back to this one says which rows");
+        }
+
+        if (descriptor.Branches is not null)
+        {
+            return ($"'{spec.Op}' runs branches, which choose their rows themselves.", "put 'where' on the branches that work on some of the rows");
+        }
+
+        if ((descriptor.Effects & Effects.RowSource) != 0)
+        {
+            return ($"'where' chooses among the rows a node finds; '{spec.Op}' appends rows.",
+                "drop the rows it should not add in a node after it (ExpressionFilter@1), or say in its config what it fetches");
+        }
+
+        return (descriptor.Effects & Effects.RowOrder) != 0
+            ? ($"'{spec.Op}' orders the rows: an order of some rows among the others is not one an operator can decide alone.",
+                "order every row, by a score the nodes before it compute for the rows that need one")
+            : (null, null);
+    }
+
+    private static HashSet<int> ParamsOf(CompiledExpression expression)
+    {
+        var parameters = new HashSet<int>();
+        foreach (var symbol in expression.Reads)
+        {
+            if (symbol.Kind == SymbolKind.Param)
+            {
+                parameters.Add(symbol.Id);
+            }
+        }
+
+        return parameters;
+    }
+
+    private HashSet<int> FeaturesOf(CompiledExpression expression)
+    {
+        var features = new HashSet<int>();
+        foreach (var symbol in expression.Reads)
+        {
+            if (FeatureIndexOf(symbol) is >= 0 and var f)
+            {
+                features.Add(f);
+            }
+        }
+
+        return features;
+    }
+
     private static bool MaySkip(CompiledNode node) => node.When is not null || node.MinRemainingMs is not null;
 
     private void ForgetCandidateFeatures(HashSet<int> fetched)
@@ -2154,13 +2239,13 @@ public sealed partial class PlanBuilder
             if (node.BranchOf is { } of)
             {
                 at = ordered.Find(n => n.BranchOf is null && n.NodeId == of);
-                if (at is not null && (MaySkip(node) || !RunsBranches(at)) && Reads(node.ReadFeatures))
+                if (at is not null && (MaySkip(node) || !RunsBranches(at)) && ReadsWholeRow(node))
                 {
                     (unsure, at) = (unsure ?? node, null);
                 }
             }
 
-            if (at is not null && Reads(node.ReadFeatures))
+            if (at is not null && ReadsWholeRow(node))
             {
                 // A tap attached to a node is captured only once it ran: one that may be skipped counts there too, and
                 // one whose position appends rows only for entered or dropped rows.
@@ -2245,6 +2330,13 @@ public sealed partial class PlanBuilder
             ? $"attach the tap after a node that reads '{name}'"
             : $"attach the tap after a node that reads '{name}': fallback '{fallbackReader}' reads it, but a fallback's candidate features are written only when it runs";
 
+        bool ReadsWholeRow(CompiledNode node)
+        {
+            reads.Clear();
+            MarkWholeRowFetched(reads, node);
+            return reads.Contains(feature);
+        }
+
         bool Reads(ImmutableArray<int> features)
         {
             reads.Clear();
@@ -2271,6 +2363,19 @@ public sealed partial class PlanBuilder
                 MarkFetched(fetched, [f]);
             }
         }
+    }
+
+    /// <summary>What a node fills for every live row: all it reads; with 'where', what the predicate and its context features read.</summary>
+    private void MarkWholeRowFetched(HashSet<int> fetched, CompiledNode node)
+    {
+        if (node.Where is null)
+        {
+            MarkFetched(fetched, node.ReadFeatures);
+            return;
+        }
+
+        MarkFetched(fetched, node.WhereFeatures);
+        MarkContextFetched(fetched, node.ReadFeatures);
     }
 
     /// <summary>
@@ -2403,6 +2508,7 @@ public sealed partial class PlanBuilder
         foreach (var node in _nodes)
         {
             node.ContextFeatures = ContextOf(features, node.ReadFeatures);
+            node.WholeRowFeatures = WholeRow(features, node);
             if (node.When is { } when)
             {
                 read.Clear();
@@ -2456,6 +2562,20 @@ public sealed partial class PlanBuilder
                 features.Add(f);
             }
         }
+    }
+
+    private static ImmutableArray<int> WholeRow(FeaturePlan features, CompiledNode node)
+    {
+        var whole = new SortedSet<int>(node.WhereFeatures);
+        foreach (var f in node.FilledFeatures)
+        {
+            if (features.Features[f].IsContext)
+            {
+                whole.Add(f);
+            }
+        }
+
+        return [.. whole];
     }
 
     /// <summary>The context features among <paramref name="reads"/> and what those are computed from or keyed by, ascending.</summary>

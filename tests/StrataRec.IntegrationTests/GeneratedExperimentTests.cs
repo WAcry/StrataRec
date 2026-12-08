@@ -319,12 +319,22 @@ public sealed class GeneratedExperimentTests
                 var node = random.Next(3) == 0 ? "author_rank" : random.Next(2) == 0 ? "author_cap" : "diversity_cap";
                 return Patch("nodes", node, random.Next(3) == 0 ? new JsonObject() : null);
             }
-            case 11 or 12:
+            case 11 or 12 when random.Next(2) == 0:
                 return Patch("nodes", "boost_" + suffix, new JsonObject
                 {
                     ["order"] = ReaderOrder(random), ["op"] = "ExpressionScorer@1",
                     ["config"] = new JsonObject { ["output_col"] = "score.final", ["expr"] = $"({Reader(random)}) ? col.score.final * 1.5 : col.score.final" },
                 });
+            case 11:
+                // The same boost on the rows it applies to, which keep their other columns' values (where).
+                return Patch("nodes", "boost_" + suffix, new JsonObject
+                {
+                    ["order"] = ReaderOrder(random), ["op"] = "ExpressionScorer@1", ["where"] = Reader(random),
+                    ["config"] = new JsonObject { ["output_col"] = "score.final", ["expr"] = "col.score.final * 1.5" },
+                });
+            case 12:
+                return Patch("nodes", random.Next(2) == 0 ? "author_cap" : "diversity_cap",
+                    new JsonObject { ["where"] = Reader(random, random.Next(2) == 0 ? "col.stat.a" : null) });
             case 14 when random.Next(2) == 0:
                 // The sample's author rank ranking by itself: it reads its value column before writing its output, so in
                 // a compile of this arm alone the name is unknown, though the baseline's variant declares it.

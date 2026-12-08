@@ -30,6 +30,7 @@ internal sealed class CandidateExplainer
     private readonly int[] _pendingRanks;
     private readonly string?[] _reasons;
     private readonly List<ExplainValue>?[] _terms;
+    private readonly bool[] _outside; // live, and not among the rows the attempt's 'where' holds for
     private bool _observed;
 
     private ulong[]? _marks; // target rows, set during one pass over the ranking
@@ -61,6 +62,7 @@ internal sealed class CandidateExplainer
         _droppedBy = new string?[n];
         _reasons = new string?[n];
         _terms = new List<ExplainValue>?[n];
+        _outside = new bool[n];
     }
 
     private static EntityKey[] Distinct(IReadOnlyList<EntityKey> ids)
@@ -138,6 +140,7 @@ internal sealed class CandidateExplainer
         var table = state.Table;
         var rows = table.Rows;
         var appends = (node.Effects & Effects.RowSource) != 0;
+        var scope = state.Scope;
         for (var t = 0; t < _keys.Length; t++)
         {
             var row = _rows[t];
@@ -150,6 +153,7 @@ internal sealed class CandidateExplainer
 
             _pendingRows[t] = row;
             _pendingRanks[t] = row >= 0 && rows.IsAlive(row) ? _ranks[t] : 0;
+            _outside[t] = scope is not null && row >= 0 && _ranks[t] > 0 && !scope.Contains(row);
         }
 
         if (node.HasRowEffects)
@@ -188,6 +192,13 @@ internal sealed class CandidateExplainer
         }
 
         _observed = false;
+        var scope = state.Scope;
+        if (scope is not null)
+        {
+            // The table has every row again: the ranks it reports are over all of them.
+            Rank(state.Table);
+        }
+
         for (var t = 0; t < _keys.Length; t++)
         {
             var before = _ranks[t];
@@ -198,6 +209,24 @@ internal sealed class CandidateExplainer
             if (change == ExplainChange.Dropped)
             {
                 _droppedBy[t] = node.NodeId;
+            }
+
+            if (_outside[t])
+            {
+                _steps[t].Add(new ExplainStep
+                {
+                    Node = node.NodeId,
+                    BranchOf = _branchOf,
+                    Kind = ExplainStepKind.Skipped,
+                    Detail = $"outside where: {scope!.Source} is false",
+                    Change = change,
+                    Present = _present[t],
+                    RankBefore = before > 0 ? before : null,
+                    Rank = after > 0 ? after : null,
+                });
+                _rows[t] = row;
+                _ranks[t] = after;
+                continue;
             }
 
             _steps[t].Add(new ExplainStep

@@ -124,6 +124,32 @@ public sealed class RowSelection
         Count = n;
     }
 
+    /// <summary>
+    /// Gives a selection that <see cref="Retain"/> restricted to the rows of <paramref name="entered"/> flagged in
+    /// <paramref name="inside"/> (by rank) the other rows back, each at its place: the ranking becomes
+    /// <paramref name="entered"/> less the flagged rows no longer live.
+    /// </summary>
+    internal void Widen(ReadOnlySpan<int> entered, ReadOnlySpan<bool> inside)
+    {
+        var n = 0;
+        for (var i = 0; i < entered.Length; i++)
+        {
+            var row = entered[i];
+            if (!inside[i])
+            {
+                Bits.Set(_alive, row);
+                _scratch[n++] = row;
+            }
+            else if (Bits.Get(_alive, row))
+            {
+                _scratch[n++] = row;
+            }
+        }
+
+        (_order, _scratch, _orderLease, _scratchLease) = (_scratch, _order, _scratchLease, _orderLease);
+        Count = n;
+    }
+
     /// <summary>Keeps only the first <paramref name="count"/> rows of the ranking.</summary>
     public void Truncate(int count)
     {

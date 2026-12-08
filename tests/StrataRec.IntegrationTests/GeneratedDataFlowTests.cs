@@ -531,8 +531,16 @@ public sealed class GeneratedDataFlowTests
                 break;
         }
 
+        if (id[0] is 'w' or 'n' or 'r' or 'q' or 'f' && random.Next(4) == 0)
+        {
+            node["where"] = Where(random);
+        }
+
         return node;
     }
+
+    /// <summary>The rows a node works on: all of them, or some by a feature the node then fetches for every row.</summary>
+    private static string Where(Random random) => random.Next(3) == 0 ? "true" : ReadsFeature;
 
     /// <summary>A fallback with the node's outputs, mostly: a column writer's may be a row source, and that of a node writing nothing appends.</summary>
     private static string FallbackOf(Random random, string id, JsonObject node) => id[0] switch
@@ -570,6 +578,8 @@ public sealed class GeneratedDataFlowTests
                 return new JsonObject { ["config"] = new JsonObject { ["output_col"] = current["config"]!["output_col"] is null ? "g.x" : null } };
             case 5 when id[0] == 'r':
                 return new JsonObject { ["config"] = new JsonObject { ["predicate"] = (string?)current["config"]!["predicate"] == "true" ? "col.g.x >= 0.0" : "true" } };
+            case 6 when id[0] is 'w' or 'n' or 'r' or 'q' or 'f':
+                return new JsonObject { ["where"] = current["where"] is null ? Where(random) : null };
             default:
                 return new JsonObject { ["order"] = FlowOrder(random, id) };
         }

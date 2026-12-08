@@ -123,6 +123,9 @@ public sealed class BranchResult
 
     internal FeatureFillResult Fill { get; set; }
 
+    /// <summary>The rows the branch works on, when it has <c>where</c>: decided before any branch of its parent started.</summary>
+    internal WhereScope? Scope { get; set; }
+
     internal double BudgetMs { get; set; }
 
     internal double? RemainingMs { get; set; }

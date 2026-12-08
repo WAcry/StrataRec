@@ -407,6 +407,45 @@ public sealed class OperatorCompileContext
         return true;
     }
 
+    /// <summary>
+    /// Compiles the node's <c>where</c> and records its reads as the node's. Called after the operator compiled: a column
+    /// the operator declares first is one the predicate cannot read. Returns null after reporting errors.
+    /// </summary>
+    internal CompiledExpression? CompileWhere(string source)
+    {
+        var at = Pointer + "/where";
+        if (string.IsNullOrWhiteSpace(source))
+        {
+            HasErrors = true;
+            _diagnostics.Error("EXPR_EMPTY", Artifact, at, "Expression is empty.", "remove 'where' to work on every row");
+            return null;
+        }
+
+        if (!ExpressionCompiler.TryCompile(source, _scope, CompileOptions.Predicate, out var expression, out var diagnostics))
+        {
+            HasErrors = true;
+            ExpressionErrors.Report(_diagnostics, diagnostics, Artifact, at, source);
+            return null;
+        }
+
+        foreach (var symbol in expression.Names)
+        {
+            if (ReadsOwnOutputAt(symbol, at))
+            {
+                return null;
+            }
+
+            Require(symbol);
+        }
+
+        foreach (var symbol in expression.Reads)
+        {
+            RecordSymbol(symbol);
+        }
+
+        return expression;
+    }
+
     /// <summary>Compiles a ColumnExpr and records its reads. Returns null after reporting errors.</summary>
     public CompiledExpression? CompileExpression(string? source, string configKey, CompileOptions options)
     {
@@ -925,7 +964,9 @@ public sealed class OperatorCompileContext
     /// be missing on every row, whatever the write computes. Refused here, where one compile sees it; a column another
     /// arm combination declares is judged per combination, by <see cref="CompiledNode.Requires"/>.
     /// </summary>
-    private bool ReadsOwnOutput(in Symbol symbol, string configKey)
+    private bool ReadsOwnOutput(in Symbol symbol, string configKey) => ReadsOwnOutputAt(symbol, Pointer + "/config" + configKey);
+
+    private bool ReadsOwnOutputAt(in Symbol symbol, string at)
     {
         if (symbol.Kind != SymbolKind.Column || !_firstDeclared.Contains(symbol.Id))
         {
@@ -933,7 +974,8 @@ public sealed class OperatorCompileContext
         }
 
         var name = _schema.Columns[symbol.Id].Name;
-        Error(configKey, "COLUMN_OWN_OUTPUT",
+        HasErrors = true;
+        _diagnostics.Error("COLUMN_OWN_OUTPUT", Artifact, at,
             $"Column '{name}' is written by this node and by nothing before it: a node reads what was committed before it ran, so there is nothing to read.",
             $"read '{name}' in a node after this one (the same operator, at a later order), or produce it in a node before");
         return true;

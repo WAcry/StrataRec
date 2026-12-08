@@ -96,7 +96,7 @@ public sealed partial class PlanBuilder
                 }
 
                 var fetched = new HashSet<int>();
-                MarkFetched(fetched, node.ReadFeatures);
+                MarkWholeRowFetched(fetched, node);
                 fetchedBy[node] = fetched;
                 foreach (var feature in fetched)
                 {
@@ -380,7 +380,7 @@ public sealed partial class PlanBuilder
                 return true; // the parent binds the columns of the rows it takes, whichever branch brought any
             }
 
-            if (MaySkip(variant))
+            if (MaySkip(variant) || (!request && variant.Where is not null))
             {
                 return false;
             }
@@ -394,7 +394,7 @@ public sealed partial class PlanBuilder
         static bool Rewrites(IVariantChoice choice, CompiledNode variant, Func<CompiledNode, bool> writes, long after, long before)
         {
             if (variant.Order is not { } order || order <= after || order >= before || !writes(variant) || MaySkip(variant) || IsRowSource(variant)
-                || !Published(choice, variant))
+                || variant.Where is not null || !Published(choice, variant))
             {
                 return false;
             }

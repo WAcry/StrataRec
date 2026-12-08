@@ -1587,6 +1587,7 @@ internal sealed partial class UnifiedCompilation
         foreach (var node in _builder.Nodes)
         {
             node.ParamExperiments = ExperimentsReading(node.ReadParams, leafExperiments);
+            node.WhereParamExperiments = ExperimentsReading(node.WhereParams, leafExperiments);
         }
 
         if (output is not null)

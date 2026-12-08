@@ -238,6 +238,12 @@ internal sealed class RequestState
     /// <summary>The fallback node run for the current position, for its span's variant and experiment attribution.</summary>
     public CompiledNode? PositionFallback { get; set; }
 
+    /// <summary>The rows the attempt on this state works on, when its node has <c>where</c>; null for every live row.</summary>
+    public WhereScope? Scope { get; set; }
+
+    /// <summary>Where a <c>where</c> is evaluated, one buffer for the request (the table's storage capacity never grows).</summary>
+    public ScalarColumn<bool>? WhereValues { get; set; }
+
     public RunRecorder? Recorder { get; init; }
 
     public RunReplay? Replay { get; init; }
@@ -667,6 +673,24 @@ internal sealed partial class PipelineExecutor
         var reserve = node.OnFailure == FailurePolicy.Fallback
             ? node.FallbackReserveMs ?? state.Plan.SelectFallback(node, state.Arms)?.TimeoutMs ?? 0
             : 0;
+        try
+        {
+            return await RunAttemptsAsync(state, position, node, started, rowsIn, entered, reserve, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (state.Scope is { } scope)
+            {
+                state.Scope = null;
+                scope.Return();
+            }
+        }
+    }
+
+    /// <summary>The node's attempt at its place, then what its <c>on_failure</c> says, its taps and what follows a node.</summary>
+    private static async ValueTask<string?> RunAttemptsAsync(
+        RequestState state, int position, CompiledNode node, long started, int rowsIn, int[]? entered, int reserve, CancellationToken cancellationToken)
+    {
         var attempt = await RunNodeAsync(state, node, reserve, cancellationToken).ConfigureAwait(false);
         if (attempt.Kind is AttemptKind.Succeeded or AttemptKind.Degraded)
         {
@@ -765,7 +789,8 @@ internal sealed partial class PipelineExecutor
 
     private static async ValueTask<Attempt> AttemptAsync(RequestState state, CompiledNode node, int reserveMs, CancellationToken cancellationToken)
     {
-        var (unmet, fill) = await EnsureInputsAsync(state, node, cancellationToken).ConfigureAwait(false);
+        var (unmet, fill, scope) = await EnsureInputsAsync(state, node, state.Scope, cancellationToken).ConfigureAwait(false);
+        state.Scope = scope;
         if (unmet is { } ended)
         {
             return ended;
@@ -805,26 +830,81 @@ internal sealed partial class PipelineExecutor
         return Settle(state, node, ran, admitted.BudgetMs, fill, null);
     }
 
-    /// <summary>What an attempt needs before it starts: the columns and request columns it cannot run without, and its features filled.</summary>
-    private static async ValueTask<(Attempt? Unmet, FeatureFillResult Fill)> EnsureInputsAsync(RequestState state, CompiledNode node, CancellationToken cancellationToken)
+    /// <summary>
+    /// What an attempt needs before it starts: the columns and request columns it cannot run without, the rows it works
+    /// on (decided by a node with <c>where</c>, or the <paramref name="scope"/> of the node a fallback stands in for), and
+    /// its features filled: for every live row, or with a scope, what the scope and the context need for every live
+    /// row and the rest for the rows in it.
+    /// </summary>
+    private static async ValueTask<(Attempt? Unmet, FeatureFillResult Fill, WhereScope? Scope)> EnsureInputsAsync(
+        RequestState state, CompiledNode node, WhereScope? scope, CancellationToken cancellationToken)
     {
+        if (scope?.Failure is { } undecided)
+        {
+            // A fallback at the place of a node whose rows could not be decided has no rows to work on.
+            return (new Attempt(AttemptKind.Failed, "where could not be evaluated: " + undecided), scope.Fill, scope);
+        }
+
         foreach (var logical in node.RequiredOutputs)
         {
             if (!state.Bindings.IsProduced(logical))
             {
-                return (new Attempt(AttemptKind.Skipped, $"input column '{state.Plan.Schema.Columns[logical].Name}' was not produced"), default);
+                return (new Attempt(AttemptKind.Skipped, $"input column '{state.Plan.Schema.Columns[logical].Name}' was not produced"), default, scope);
             }
         }
 
         if (MissingRequestColumn(state, node.RequestReads.AsSpan()) is { } unwritten)
         {
-            return (new Attempt(AttemptKind.Skipped, $"input request column '{unwritten}' was not written"), default);
+            return (new Attempt(AttemptKind.Skipped, $"input request column '{unwritten}' was not written"), default, scope);
         }
 
-        // What the node reads but waits for itself (a recall source's query) is not filled here.
-        var fill = await state.Features.EnsureAsync(node.FilledFeatures.AsSpan(), cancellationToken).ConfigureAwait(false);
-        return fill.Failed ? (new Attempt(AttemptKind.Failed, "feature fetch failed: " + fill.Error), fill) : (null, fill);
+        if (node.Where is not null)
+        {
+            scope = await DecideScopeAsync(state, node, cancellationToken).ConfigureAwait(false);
+            if (scope.Failure is { } failure)
+            {
+                return (new Attempt(AttemptKind.Failed, "where could not be evaluated: " + failure), scope.Fill, scope);
+            }
+        }
+
+        if (scope is null)
+        {
+            // What the node reads but waits for itself (a recall source's query) is not filled here.
+            var fill = await state.Features.EnsureAsync(node.FilledFeatures.AsSpan(), cancellationToken).ConfigureAwait(false);
+            return fill.Failed ? (new Attempt(AttemptKind.Failed, "feature fetch failed: " + fill.Error), fill, null) : (null, fill, null);
+        }
+
+        var whole = await state.Features.EnsureAsync(node.WholeRowFeatures.AsSpan(), cancellationToken).ConfigureAwait(false);
+        var part = whole.Failed ? whole : await state.Features.EnsureAsync(node.FilledFeatures.AsSpan(), scope.Rows, cancellationToken).ConfigureAwait(false);
+        var worst = Worst(Worst(scope.Fill, whole), part);
+        return worst.Failed ? (new Attempt(AttemptKind.Failed, "feature fetch failed: " + worst.Error), worst, scope) : (null, worst, scope);
     }
+
+    /// <summary>
+    /// The rows a node's <c>where</c> holds for among the live rows. Which rows the node works on, and so what it fetches,
+    /// depends on the arm from here: the parameters the predicate reads count as read.
+    /// </summary>
+    private static async ValueTask<WhereScope> DecideScopeAsync(RequestState state, CompiledNode node, CancellationToken cancellationToken)
+    {
+        var fill = await state.Features.EnsureAsync(node.WhereFeatures.AsSpan(), cancellationToken).ConfigureAwait(false);
+        if (fill.Failed)
+        {
+            return WhereScope.Undecided(node.Where!.Source, "feature fetch failed: " + fill.Error, fill);
+        }
+
+        MarkTriggers(state, node.WhereParamExperiments);
+        var table = state.Table;
+        var holds = state.WhereValues ??= new ScalarColumn<bool>(ColumnType.Bool, Math.Max(1, table.StorageCapacity), state.Memory);
+        var rows = table.Rows.Order;
+        if (rows.Length > 0)
+        {
+            node.Where!.Evaluate(state.Eval, rows, holds);
+        }
+
+        return WhereScope.Of(node.Where!.Source, state.Memory, rows, holds, table.StorageCapacity, fill);
+    }
+
+    private static FeatureFillResult Worst(in FeatureFillResult a, in FeatureFillResult b) => b.State > a.State ? b : a;
 
     private readonly record struct Admission(Attempt? Ended, double BudgetMs);
 
@@ -907,6 +987,9 @@ internal sealed partial class PipelineExecutor
 
         try
         {
+            // After the checkpoint: a rollback gives the rows the attempt did not see back too.
+            state.Scope?.Restrict(state.Table);
+
             // The attempt's absolute deadline. The context hands the operator a token cancelled at it and bounds every
             // external wait by it, whether or not the client honours the token.
             var deadline = state.Replay is null
@@ -1023,25 +1106,44 @@ internal sealed partial class PipelineExecutor
     private static string? Commit(RequestState state, CompiledNode node, OperatorContext context)
     {
         var table = state.Table;
-        var live = table.Rows.Order;
+        var scope = state.Scope;
+        var replacedBy = node.Outputs.Length <= 64 ? stackalloc int[node.Outputs.Length] : new int[node.Outputs.Length];
         for (var o = 0; o < node.Outputs.Length; o++)
         {
             var output = node.Outputs[o];
             var column = state.Plan.Schema.Columns[output.LogicalId];
 
-            // A node that never asked for its buffer wrote nothing: the new version has every row missing.
+            // A node that never asked for its buffer wrote nothing: the new version has every row missing. With a scope,
+            // the rows live now are those of it the attempt kept: what it computed.
             var buffer = context.Output(output);
-            var replaced = 0;
             if (ColumnValues.IsFloat(buffer)
-                && (replaced = ColumnValues.SanitizeNonFinite(buffer, live, column.HasDefault ? column.Default : ScalarValue.Missing)) > 0)
+                && (replacedBy[o] = ColumnValues.SanitizeNonFinite(buffer, table.Rows.Order, column.HasDefault ? column.Default : ScalarValue.Missing)) > 0)
             {
-                state.NonFinite += replaced;
+                state.NonFinite += replacedBy[o];
                 if (state.Replay is null)
                 {
-                    StrataRecMetrics.ColumnNonFinite.Add(replaced, state.Plan.Telemetry.Nodes[node.Index].Outputs[o]);
+                    StrataRecMetrics.ColumnNonFinite.Add(replacedBy[o], state.Plan.Telemetry.Nodes[node.Index].Outputs[o]);
                 }
             }
+        }
 
+        if (scope is not null)
+        {
+            scope.Widen(table);
+        }
+
+        var live = table.Rows.Order;
+        for (var o = 0; o < node.Outputs.Length; o++)
+        {
+            var output = node.Outputs[o];
+            var column = state.Plan.Schema.Columns[output.LogicalId];
+            var buffer = context.Output(output);
+            if (scope is not null)
+            {
+                scope.Carry(state.Bindings.Resolve(output.LogicalId) is >= 0 and var bound ? table.TryGetSlot(bound) : null, buffer);
+            }
+
+            var replaced = replacedBy[o];
             if (!output.Type.Nullable && table.CountMissingLiveRows(buffer) is > 0 and var missing)
             {
                 // A declared non-nullable float column has a default (COLUMN_NEEDS_DEFAULT): this one is undeclared.
@@ -1207,10 +1309,19 @@ internal sealed partial class PipelineExecutor
                 continue;
             }
 
-            features.AddRange(next.ReadFeatures.AsSpan()); // a span: an immutable array as IEnumerable would be boxed
-            if (state.Plan.SelectFallback(next, state.Arms) is { } fallback)
+            // A span: an immutable array as IEnumerable would be boxed. What a node with 'where' (and its fallback) reads
+            // for its rows alone is fetched for them when it runs; the context features are in the request's prefetch.
+            if (next.Where is not null)
             {
-                features.AddRange(fallback.ReadFeatures.AsSpan());
+                features.AddRange(next.WhereFeatures.AsSpan());
+            }
+            else
+            {
+                features.AddRange(next.ReadFeatures.AsSpan());
+                if (state.Plan.SelectFallback(next, state.Arms) is { } fallback)
+                {
+                    features.AddRange(fallback.ReadFeatures.AsSpan());
+                }
             }
 
             if (next.IsRowSetNode && next.FetchBarrier)
@@ -1358,9 +1469,11 @@ internal sealed partial class PipelineExecutor
         }
     }
 
-    private static void MarkParamTriggers(RequestState state, CompiledNode node)
+    private static void MarkParamTriggers(RequestState state, CompiledNode node) => MarkTriggers(state, node.ParamExperiments);
+
+    private static void MarkTriggers(RequestState state, ImmutableArray<int> experiments)
     {
-        foreach (var experiment in node.ParamExperiments)
+        foreach (var experiment in experiments)
         {
             if (state.Plan.InExperiment(state.Arms, experiment))
             {

@@ -104,6 +104,15 @@ public sealed class NodeSpec
     public string? When { get; init; }
 
     /// <summary>
+    /// The rows the node works on: a non-nullable boolean ColumnExpr, such as <c>col.is_ad &amp;&amp; col.bid &gt; param.min_bid</c>.
+    /// The operator sees only the live rows it holds for, and their candidate features are fetched for them alone. Every
+    /// other row keeps its place and, in each column the node writes, the value it had (missing where it had none). When
+    /// the node runs, its operator runs even if no row is in it. Only on a node that writes columns or request columns or
+    /// drops rows; a fallback works on the rows of the node it stands in for.
+    /// </summary>
+    public string? Where { get; init; }
+
+    /// <summary>
     /// Milliseconds one attempt of the node may take, at least 1; it never gets more than is left of the request's
     /// deadline. Past it the attempt fails as a timeout, and <c>on_failure</c> decides what follows. Default: what is left.
     /// </summary>

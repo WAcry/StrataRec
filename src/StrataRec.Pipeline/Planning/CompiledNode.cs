@@ -87,6 +87,22 @@ public sealed class CompiledNode
 
     public CompiledExpression? When { get; init; }
 
+    /// <summary>The rows the node works on (<c>where</c>); null for all of them.</summary>
+    public CompiledExpression? Where { get; init; }
+
+    /// <summary>The features <see cref="Where"/> reads, ascending: filled for every live row before it is evaluated.</summary>
+    public ImmutableArray<int> WhereFeatures { get; init; } = [];
+
+    /// <summary>The parameters <see cref="Where"/> reads, ascending.</summary>
+    public ImmutableArray<int> WhereParams { get; init; } = [];
+
+    /// <summary>
+    /// What an attempt that works on some rows only (its <see cref="Where"/>, or that of the node it stands in for) fills
+    /// for every live row: <see cref="WhereFeatures"/> and the context features of <see cref="FilledFeatures"/>. The rest
+    /// of <see cref="FilledFeatures"/> is filled for the rows it works on.
+    /// </summary>
+    internal ImmutableArray<int> WholeRowFeatures { get; set; } = [];
+
     public int? TimeoutMs { get; init; }
 
     public int? MinRemainingMs { get; init; }
@@ -178,6 +194,12 @@ public sealed class CompiledNode
     /// Experiments whose arms override a parameter this node reads (trigger sites).
     /// </summary>
     public ImmutableArray<int> ParamExperiments { get; internal set; } = [];
+
+    /// <summary>
+    /// The experiments of <see cref="ParamExperiments"/> whose parameters <see cref="Where"/> reads: triggered when it is
+    /// evaluated, since the rows the node works on, and what it fetches for them, depend on the arm from there.
+    /// </summary>
+    public ImmutableArray<int> WhereParamExperiments { get; internal set; } = [];
 
     public bool HasRowEffects => (Effects & (Effects.RowSource | Effects.RowFilter | Effects.RowOrder)) != 0;
 

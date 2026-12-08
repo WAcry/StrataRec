@@ -25,7 +25,7 @@
 | 流水线 / pipeline | 一份配置（`pipelines/*.jsonc`）描述的一次推荐流程：节点、列、参数、输出 | 禁：workflow。不叫 flow、DAG：它是按 `order` 排的一条线，不是图 |
 | 计划 / plan（`ExecutionPlan`） | 一条流水线连同它在这次发布里的所有实验，编译一次得到的不可变结果，所有请求共用。强调它包含所有臂组合时说“统一计划” | 区别于流水线（配置）；不叫 graph、program |
 | 加载 / load | 把一次发布（工作区或 manifest）编译成计划并换上。加载期做完所有解析和校验；请求期不解析配置、不按名字查找 | 不叫 deploy、init、warm-up |
-| 节点 / node | 流水线里的一步：一个算子、它的配置、`when`、`timeout_ms`、`on_failure` | 禁：stage。不叫 step、task（解释里的一步 `ExplainStep` 是另一回事） |
+| 节点 / node | 流水线里的一步：一个算子、它的配置、`when`、`where`、`timeout_ms`、`on_failure` | 禁：stage。不叫 step、task（解释里的一步 `ExplainStep` 是另一回事） |
 | 位置 / position（`TimelineSlot`） | 时间线上的一处：一个节点 id 和它的 `order`。涉及它的每个臂组合在这里有一个变体，或者没有节点 | 槽位（slot）单独说时指列的物理存储，不指这个 |
 | 分支 / branch（`"role": "branch"`、`"of"`） | 属于另一个节点（父节点 / parent）的节点：和同一个父节点的其他分支同时运行，在自己的视图上；父节点的算子决定哪些行留下，父节点提交时分支写的列才可见 | 不叫子节点、并行块；实验的臂不叫分支 |
 | 算子 / operator（`Name@N`） | 节点做的事的实现，由二进制提供，配置按 id 引用；`@N` 是配置契约的版本 | 禁：plugin。不叫 component、handler。配置键 `op` 是它的缩写，仅此一处 |

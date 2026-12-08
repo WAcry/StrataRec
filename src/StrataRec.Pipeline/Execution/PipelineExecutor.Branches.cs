@@ -70,8 +70,9 @@ internal sealed partial class PipelineExecutor
                 reserve = Math.Max(reserve, node.FallbackReserveMs ?? fallback.TimeoutMs ?? 0);
             }
 
-            var (unmet, fill) = await EnsureInputsAsync(state, node, cancellationToken).ConfigureAwait(false);
+            var (unmet, fill, scope) = await EnsureInputsAsync(state, node, null, cancellationToken).ConfigureAwait(false);
             run.Fill = fill;
+            run.Scope = scope;
             if (unmet is { } ended)
             {
                 run.Stop(ended);
@@ -252,7 +253,9 @@ internal sealed partial class PipelineExecutor
         var explainer = run.Explainer = state.Explainer?.ForBranch(run.Node.BranchOf!, appends, run.Explainer);
         if (!appends)
         {
-            return state.View(state.Table.Fork(), new OutputBindings(state.Bindings, state.Memory), explainer);
+            var view = state.View(state.Table.Fork(), new OutputBindings(state.Bindings, state.Memory), explainer);
+            view.Scope = run.Scope;
+            return view;
         }
 
         var rows = (int)Math.Min(RowLimit(node, state.Params), int.MaxValue);
@@ -326,7 +329,7 @@ internal sealed partial class PipelineExecutor
             await RecordSiteTriggersAsync(state, slot, fallback: true, cancellationToken).ConfigureAwait(false);
         }
 
-        var (unmet, fill) = await EnsureInputsAsync(state, fallback, cancellationToken).ConfigureAwait(false);
+        var (unmet, fill, _) = await EnsureInputsAsync(state, fallback, run.Scope, cancellationToken).ConfigureAwait(false);
         if (unmet is { } ended)
         {
             Unstarted(state, run, fallback, ended.Kind == AttemptKind.Skipped, ended.Detail);
@@ -467,6 +470,8 @@ internal sealed partial class PipelineExecutor
             // appends rows could bring; a ranking, and columns the request did not take) would otherwise stay rented
             // while the rest of the request runs.
             run.View?.Table.ReturnEarly(state.Table);
+            run.Scope?.Return();
+            run.Scope = null;
         }
     }
 
