@@ -124,6 +124,54 @@ public sealed class CandidateTable
         _slots[TableSchema.EntityIdSlot] = ColumnBuffer.Create(schema.SlotTypes[0], capacity, memory);
     }
 
+    private CandidateTable(CandidateTable source)
+    {
+        Schema = source.Schema;
+        Capacity = source.Capacity;
+        Memory = source.Memory;
+        _slots = (ColumnBuffer?[])source._slots.Clone();
+        _filled = (ulong[]?[])source._filled.Clone();
+        _filledLeases = Memory.Rent<int>(Schema.SlotCount);
+        _created = Memory.Rent<int>(Schema.SlotCount);
+        _totalAppended = source._totalAppended;
+        _compactions = source._compactions;
+        _releasedInt64 = source._releasedInt64;
+        _releasedStrings = source._releasedStrings;
+        _released = source._released;
+        PhysicalRowCount = source.PhysicalRowCount;
+        Rows = new RowSelection(source.Rows, PhysicalRowCount, Memory);
+    }
+
+    /// <summary>
+    /// A table of the same rows over the same column buffers, for a node that runs beside others on what the table
+    /// holds now: it has its own ranking, so dropping and reordering rows there changes nothing here, and its own
+    /// slots from here on, so a buffer it creates (<see cref="GetOrCreateSlot"/>, <see cref="CreateDetached"/> and
+    /// <see cref="ReplaceSlot"/>) is only its own until <see cref="Adopt"/> gives it to this table.
+    /// </summary>
+    /// <remarks>
+    /// The buffers this table has now are shared, to read: nothing may write them, nor append to, compact or roll back
+    /// this table, while a fork is in use. A fork appends no rows and is never compacted. Several forks may be used at
+    /// the same time, each from one thread.
+    /// </remarks>
+    public CandidateTable Fork() => new(this);
+
+    /// <summary>
+    /// Makes a buffer a fork of this table created for <paramref name="slot"/> the slot's, as
+    /// <see cref="GetOrCreateSlot"/> or <see cref="ReplaceSlot"/> would: a <see cref="Rollback"/> to a checkpoint taken
+    /// before drops a slot that had no buffer, and keeps the new buffer of one that had.
+    /// </summary>
+    public void Adopt(int slot, ColumnBuffer buffer)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        if (_slots[slot] is null)
+        {
+            _created[_createdCount++] = slot;
+        }
+
+        _slots[slot] = buffer;
+        _filled[slot] = null;
+    }
+
     public TableSchema Schema { get; }
 
     /// <summary>
@@ -331,6 +379,45 @@ public sealed class CandidateTable
         }
 
         PublishAppended(first, keys.Count);
+        return first;
+    }
+
+    /// <summary>
+    /// Appends the keys <paramref name="from"/> holds at <paramref name="rows"/>, at the end of the ranking, in that
+    /// order. Returns the first new physical row. A key is appended only while it is not live (see the int64 overload).
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">A row <paramref name="from"/> does not hold; nothing is appended.</exception>
+    public int AppendRows(CandidateTable from, ReadOnlySpan<int> rows)
+    {
+        ArgumentNullException.ThrowIfNull(from);
+        RequireKeyType(from.KeyType);
+        foreach (var row in rows)
+        {
+            if ((uint)row >= (uint)from.PhysicalRowCount)
+            {
+                throw new ArgumentOutOfRangeException(nameof(rows), row, $"The table holds rows 0 to {from.PhysicalRowCount - 1}.");
+            }
+        }
+
+        var first = ReserveRows(rows.Length);
+        if (KeyType == EntityKeyType.Int64)
+        {
+            var (ids, source) = (Int64Ids, from.Int64Ids);
+            for (var i = 0; i < rows.Length; i++)
+            {
+                ids[first + i] = source[rows[i]];
+            }
+        }
+        else
+        {
+            var (ids, source) = (StringIds, from.StringIds);
+            for (var i = 0; i < rows.Length; i++)
+            {
+                ids.Set(first + i, source.Get(rows[i]));
+            }
+        }
+
+        PublishAppended(first, rows.Length);
         return first;
     }
 

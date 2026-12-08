@@ -170,7 +170,8 @@ internal static class ExplainPlanCommand
         o.WriteLine("timeline:");
         foreach (var slot in plan.Timeline)
         {
-            o.WriteLine($"  {slot.Order,5}  {slot.NodeId,-24} {Operators(slot.Variants),-28} {Variants(plan, slot)}{Sites(plan, slot, fallback: false)}");
+            var branch = slot.BranchOf is { } parent ? $"  branch of {parent}" : string.Empty;
+            o.WriteLine($"  {slot.Order,5}  {slot.NodeId,-24} {Operators(slot.Variants),-28} {Variants(plan, slot)}{branch}{Sites(plan, slot, fallback: false)}");
         }
 
         if (plan.Fallbacks.Count > 0)
@@ -231,7 +232,7 @@ internal static class ExplainPlanCommand
             o.WriteLine($"  {order,5}  {node.Id,-24} {node.Node.Descriptor.Id,-28}{When(node.Node)}{Sites(plan, node.Slot, node.IsFallback, selected.Arms)}".TrimEnd());
             foreach (var (name, value) in definitions[node.Id]!.AsObject())
             {
-                if (name is not ("order" or "op" or "when"))
+                if (name is not ("op" or "when") && (name != "order" || node.Node.BranchOf is not null))
                 {
                     o.WriteLine($"         {name,-24} {Output.Compact(value)}");
                 }
@@ -480,6 +481,11 @@ internal static class ExplainPlanCommand
                 json.WriteStartObject();
                 json.WriteNumber("order", slot.Order);
                 json.WriteString("node", slot.NodeId);
+                if (slot.BranchOf is { } parent)
+                {
+                    json.WriteString("branch_of", parent);
+                }
+
                 json.WriteString("op", Operators(slot.Variants));
                 json.WriteNumber("combinations", slot.Variants.Length);
                 json.WriteStartArray("layers");

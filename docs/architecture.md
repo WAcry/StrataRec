@@ -6,7 +6,7 @@
 
 1. **配置 → 计划（加载期，每次发布一次）。** `ConfigWorkspace` 读工作区；`PlanCompiler` 把基线和每个臂的补丁编译成一份统一的 `ExecutionPlan`，节点、列和表达式由 `PlanBuilder` 编译。名字解析、类型检查、数据流检查和所有可能同时生效的臂组合的校验都在这一步。生产节点读发布出来的 manifest（`ManifestBuilder`），得到的是同一种编译请求。
 2. **请求 → 运行。** 宿主调用 `IRecEngine`。`RecEngine` 取当前计划，向 `IAssignmentProvider` 要这个请求的臂，交给 `PipelineExecutor`。
-3. **一次运行。** 节点按 `order` 一个接一个执行，没有并行的节点。每个节点：按请求的臂选出变体 → `when` → 取齐它读的特征（`FeatureFetcher`；预取在它之前已经发出）→ 一次尝试（检查点、算子、提交；失败就回滚）→ 按 `on_failure` 处理 → 探针。
+3. **一次运行。** 节点按 `order` 一个接一个执行。并发只有一种：一个节点的分支（`"role": "branch"`）在它的算子之前同时运行，各在自己的视图上，它们写的东西在父节点提交时才进入候选表。每个节点：按请求的臂选出变体 → `when` → 取齐它读的特征（`FeatureFetcher`；预取在它之前已经发出）→ 一次尝试（检查点、算子、提交；失败就回滚）→ 按 `on_failure` 处理 → 探针。
 4. **结果。** 按 `output` 取行和输出列，构造 `RecResult`；探针的批次交给 `LogPipeline`；要求录制时带上 `ReplayBundle`，回放用它在同一个执行器上重跑（`RunReplay`）。
 
 ## 项目和依赖方向

@@ -61,6 +61,30 @@ public sealed class OperatorContext : IServiceCallScope
         _requestOutputs = requestOutputs.IsDefault ? [] : requestOutputs;
     }
 
+    internal OperatorContext(RequestState state, Planning.CompiledNode node, AttemptBudget budget, List<BranchResult>? branches = null)
+        : this(state, node.NodeId, node.Effects, budget, node.RequestOutputs)
+    {
+        _takesBranches = node.Descriptor.Branches is not null;
+        Branches = branches is null ? [] : [.. branches];
+    }
+
+    private readonly bool _takesBranches;
+
+    /// <summary>
+    /// The branches of this node (<c>"role": "branch"</c>, <c>"of"</c>): they ran at the same time before this attempt
+    /// started, each on a view of its own, and this is how each ended, in their order: by their <c>order</c>, then
+    /// node id. A branch skipped by its <c>when</c> or <c>min_remaining_ms</c>, and one that failed with
+    /// <c>on_failure: skip</c>, is in the list too. Empty for a node without branches in this request, and for a
+    /// fallback.
+    /// </summary>
+    /// <remarks>
+    /// <para>A branch whose <c>on_failure</c> is <c>fail_request</c> (the default) and that failed has failed the node:
+    /// its operator does not run.</para>
+    /// <para>The columns and request columns of the branches that succeeded are published when this attempt commits,
+    /// and none when it fails; the rows are the operator's: see <see cref="BranchResult"/>.</para>
+    /// </remarks>
+    public ImmutableArray<BranchResult> Branches { get; } = [];
+
     public string NodeId { get; }
 
     /// <summary>
@@ -394,6 +418,7 @@ public sealed class OperatorContext : IServiceCallScope
             }
             catch (TimeoutException)
             {
+                Budget.CutOff();
                 throw BudgetRanOut();
             }
         }
@@ -482,7 +507,7 @@ public sealed class OperatorContext : IServiceCallScope
     /// </summary>
     public int AppendRows(ReadOnlySpan<long> keys)
     {
-        Require(Effects.RowSource, nameof(AppendRows));
+        RequireOwnRows();
         return _state.Table.AppendRows(keys);
     }
 
@@ -490,8 +515,60 @@ public sealed class OperatorContext : IServiceCallScope
     /// overload).</summary>
     public int AppendRows(IReadOnlyList<string> keys)
     {
-        Require(Effects.RowSource, nameof(AppendRows));
+        RequireOwnRows();
         return _state.Table.AppendRows(keys);
+    }
+
+    private void RequireOwnRows()
+    {
+        Require(Effects.RowSource, nameof(AppendRows));
+        if (_takesBranches)
+        {
+            throw new InvalidOperationException(
+                $"Node '{NodeId}' takes its rows from its branches: append the rows of a branch (AppendRows(branch, rows)), not keys of its own.");
+        }
+    }
+
+    /// <summary>
+    /// Appends rows a branch of this node brought, at the end of the ranking, each with every column the branch wrote
+    /// for it, and returns the first new physical row: the rows follow in the order of <paramref name="rows"/>.
+    /// Requires <see cref="Effects.RowSource"/>.
+    /// </summary>
+    /// <param name="branch">One of <see cref="Branches"/> that appends rows and succeeded.</param>
+    /// <param name="rows">Physical rows of <see cref="BranchResult.Table"/>. As for keys, a row is taken only while its
+    /// key is not live in the request: skip the keys <see cref="CandidateTableView.ContainsKey"/> of
+    /// <see cref="Table"/> knows, which include the rows taken before.</param>
+    /// <exception cref="InvalidOperationException">More rows than the table has room for: the node's row limit, and no
+    /// more than its branches may bring.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">A row the branch's table does not hold; nothing is appended.</exception>
+    public int AppendRows(BranchResult branch, ReadOnlySpan<int> rows)
+    {
+        ArgumentNullException.ThrowIfNull(branch);
+        Require(Effects.RowSource, nameof(AppendRows));
+        if (branch.Ran is not { } wrote || (wrote.Effects & Effects.RowSource) == 0 || !Branches.Contains(branch))
+        {
+            throw new InvalidOperationException($"Node '{NodeId}' can take rows only from a branch of this attempt that appends rows and succeeded, not from '{branch.NodeId}'.");
+        }
+
+        var from = branch.View!.Table;
+        var table = _state.Table;
+        var first = table.AppendRows(from, rows);
+        foreach (var output in wrote.Outputs)
+        {
+            // A column the branch never asked for has no buffer: its rows are missing there, as they are when appended.
+            if (from.TryGetSlot(output.Slot) is not { } source)
+            {
+                continue;
+            }
+
+            var target = table.GetOrCreateSlot(_state.OutputSlot(Effects.RowSource, output));
+            for (var i = 0; i < rows.Length; i++)
+            {
+                target.CopyFrom(source, rows[i], first + i);
+            }
+        }
+
+        return first;
     }
 
     /// <summary>

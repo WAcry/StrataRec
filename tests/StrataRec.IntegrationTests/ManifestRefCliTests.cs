@@ -394,8 +394,9 @@ public sealed class ManifestRefCliTests
         Assert.Equal(2, code);
         Assert.Contains("write \"$schema\": \"../schemas/request.schema.json\"", errors);
 
-        // The sample's own bindings name the snapshot relative to the workspace.
-        var relative = ManifestStores.Workspace();
+        // The sample's own bindings name the snapshots relative to the workspace. One stays relative: loading stops at
+        // the first table that fails, so of two that fail, either may be the one reported.
+        var relative = ManifestStores.Workspace(root => Absolute(root, "item_country_snapshot"));
         var (relativeId, _) = await ManifestStores.BuildAsync(relative, store);
         (code, _, errors) = await Run(Path.Combine(root, "requests", "user_1001.json"), manifest: relativeId, store: store);
         Assert.Equal(1, code);
@@ -416,12 +417,18 @@ public sealed class ManifestRefCliTests
         Assert.Contains("Pipeline 'primary' falls back to 'backup', which a run on one manifest does not load", errors);
     }
 
-    private static void AbsoluteSnapshot(string root)
+    private static void AbsoluteSnapshot(string root) => Absolute(root, "author_snapshot", "item_country_snapshot");
+
+    private static void Absolute(string root, params ReadOnlySpan<string> snapshots)
     {
         var path = Path.Combine(root, "bindings", "local.jsonc");
-        File.WriteAllText(path, File.ReadAllText(path)
-            .Replace("\"fixtures/author_snapshot\"", JsonSerializer.Serialize(Path.Combine(root, "fixtures", "author_snapshot")), StringComparison.Ordinal)
-            .Replace("\"fixtures/item_country_snapshot\"", JsonSerializer.Serialize(Path.Combine(root, "fixtures", "item_country_snapshot")), StringComparison.Ordinal));
+        var text = File.ReadAllText(path);
+        foreach (var snapshot in snapshots)
+        {
+            text = text.Replace($"\"fixtures/{snapshot}\"", JsonSerializer.Serialize(Path.Combine(root, "fixtures", snapshot)), StringComparison.Ordinal);
+        }
+
+        File.WriteAllText(path, text);
     }
 
     private static async Task<(int Code, string Output, string Errors)> Run(

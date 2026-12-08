@@ -23,7 +23,7 @@ internal sealed partial class UnifiedCompilation
     {
         _flowErrors = (start, _diagnostics.Count);
         var ordered = new List<CompiledNode>(nodes);
-        ordered.Sort(static (a, b) => a.Order != b.Order ? a.Order!.Value.CompareTo(b.Order!.Value) : string.CompareOrdinal(a.NodeId, b.NodeId));
+        ordered.Sort(CompiledNode.CompareTimeline);
         var later = new List<CompiledNode>(fallbacks.Count);
         foreach (var (_, fallback) in fallbacks)
         {

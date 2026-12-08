@@ -71,10 +71,19 @@ public sealed class CompiledNode
 
     public Effects Effects => Descriptor.Effects;
 
-    /// <summary>Timeline order; null for fallback-only nodes.</summary>
+    /// <summary>Timeline order, for a branch its parent's; null for fallback-only nodes.</summary>
     public int? Order { get; init; }
 
     public bool IsFallbackRole { get; init; }
+
+    /// <summary>The node this one is a branch of (<c>"of"</c>); null for a node that is not a branch.</summary>
+    public string? BranchOf { get; init; }
+
+    /// <summary>A branch's place among the branches of its parent (its own <c>"order"</c>, 0 without one); ties by node id.</summary>
+    public int BranchOrder { get; init; }
+
+    /// <summary>The node whose position this one runs at: its parent for a branch, itself otherwise.</summary>
+    public string Group => BranchOf ?? NodeId;
 
     public CompiledExpression? When { get; init; }
 
@@ -173,6 +182,36 @@ public sealed class CompiledNode
     public bool HasRowEffects => (Effects & (Effects.RowSource | Effects.RowFilter | Effects.RowOrder)) != 0;
 
     public bool IsRowSetNode => (Effects & (Effects.RowSource | Effects.RowFilter)) != 0;
+
+    /// <summary>
+    /// Timeline order of the nodes of one arm combination: by order, the branches of a node right before it (by their
+    /// own order, then id), nodes that share an order by id. Fallback-only nodes have no place in it.
+    /// </summary>
+    public static int CompareTimeline(CompiledNode a, CompiledNode b) =>
+        CompareTimeline((a.Order!.Value, a.BranchOf, a.BranchOrder, a.NodeId), (b.Order!.Value, b.BranchOf, b.BranchOrder, b.NodeId));
+
+    /// <summary><see cref="CompareTimeline(CompiledNode, CompiledNode)"/> on the keys of a place, for what has no compiled node of its own.</summary>
+    internal static int CompareTimeline(
+        (long Order, string? BranchOf, int BranchOrder, string NodeId) a, (long Order, string? BranchOf, int BranchOrder, string NodeId) b)
+    {
+        if (a.Order != b.Order)
+        {
+            return a.Order.CompareTo(b.Order);
+        }
+
+        var group = string.CompareOrdinal(a.BranchOf ?? a.NodeId, b.BranchOf ?? b.NodeId);
+        if (group != 0)
+        {
+            return group;
+        }
+
+        if ((a.BranchOf is null) != (b.BranchOf is null))
+        {
+            return a.BranchOf is null ? 1 : -1;
+        }
+
+        return a.BranchOrder != b.BranchOrder ? a.BranchOrder.CompareTo(b.BranchOrder) : string.CompareOrdinal(a.NodeId, b.NodeId);
+    }
 
     public override string ToString() => $"{NodeId} ({Descriptor.Id})";
 }

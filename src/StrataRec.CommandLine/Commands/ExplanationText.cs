@@ -44,7 +44,13 @@ internal static class ExplanationText
 
     private static string Step(ExplainStep step)
     {
-        var line = new StringBuilder(step.Node).Append(": ");
+        var line = new StringBuilder(step.Node);
+        if (step.BranchOf is not null)
+        {
+            line.Append(" (branch of ").Append(step.BranchOf).Append(')');
+        }
+
+        line.Append(": ");
         switch (step.Kind)
         {
             case ExplainStepKind.Skipped:

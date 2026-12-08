@@ -128,6 +128,42 @@ public sealed class ExplainEndToEndTests
     }
 
     [Fact]
+    public void TheStepOfABranch_NamesTheNodeItIsABranchOf_InTextAndJson()
+    {
+        ExplainStep Step(string node, string? branchOf) => new()
+        {
+            Node = node, BranchOf = branchOf, Kind = ExplainStepKind.Ran, Change = ExplainChange.Dropped, Present = true, RankBefore = 4,
+        };
+        var explanation = new RunExplanation
+        {
+            PipelineId = "p",
+            Candidates =
+            [
+                new CandidateExplanation
+                {
+                    Id = EntityKey.FromInt64(4), Verdict = ExplainVerdict.Dropped, DroppedBy = "filters", Steps = [Step("light", "filters"), Step("filters", null)],
+                },
+            ],
+        };
+
+        var text = new StringWriter();
+        ExplanationText.Write(text, explanation, "");
+        Assert.Equal(["4: dropped by filters", "  light (branch of filters): dropped (was rank 4)", "  filters: dropped (was rank 4)"],
+            text.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries));
+
+        var json = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(json))
+        {
+            RecResultJson.WriteExplanation(writer, explanation);
+        }
+
+        using var document = JsonDocument.Parse(json.ToArray());
+        var steps = document.RootElement.GetProperty("candidates")[0].GetProperty("steps");
+        Assert.Equal("filters", steps[0].GetProperty("branch_of").GetString());
+        Assert.False(steps[1].TryGetProperty("branch_of", out _));
+    }
+
+    [Fact]
     public async Task IdsTheEngineCannotExplain_AreAnInvalidRequest_CheckedBeforeAnythingRuns()
     {
         var host = HomeFeedTestHost.Load();

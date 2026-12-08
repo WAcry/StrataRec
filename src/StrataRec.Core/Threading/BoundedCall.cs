@@ -47,13 +47,18 @@ internal class CallBound : ObservedCancellationSource
 
     public TimeSpan Remaining => Deadline == long.MaxValue ? TimeSpan.MaxValue : Until(Deadline);
 
+    private volatile bool _cutOff;
+
     /// <summary>
-    /// The deadline counts as passed when the clock says so or when the bound's timer has cancelled the token (a timer
-    /// may fire slightly before the clock reaches the deadline).
+    /// The deadline counts as passed when the clock says so, when the bound's timer has cancelled the token, or when a
+    /// wait it bounds ended at the deadline (<see cref="CutOff"/>): a timer may fire slightly before the clock reaches it.
     /// </summary>
     public bool RanOut => !Caller.IsCancellationRequested && Passed;
 
-    internal bool Passed => Token.IsCancellationRequested || Stopwatch.GetTimestamp() >= Deadline;
+    internal bool Passed => _cutOff || Token.IsCancellationRequested || Stopwatch.GetTimestamp() >= Deadline;
+
+    /// <summary>A wait this bound limits timed out at its deadline: from now on the deadline has passed for whoever asks.</summary>
+    public void CutOff() => _cutOff = true;
 
     /// <summary>
     /// The deadline <paramref name="budget"/> after <paramref name="start"/> (a <see cref="Stopwatch"/> timestamp); a
@@ -538,7 +543,13 @@ internal static class BoundedCall
         }
 
         var own = deadline.IsSet && (ownSet || (deadline.HasPassed && !bound.Passed));
-        return own ? TimedOut<T>(deadline, abandoned) : RanOut<T>(bound, honoured, abandoned);
+        if (own)
+        {
+            return TimedOut<T>(deadline, abandoned);
+        }
+
+        bound.CutOff();
+        return RanOut<T>(bound, honoured, abandoned);
     }
 
     /// <summary>

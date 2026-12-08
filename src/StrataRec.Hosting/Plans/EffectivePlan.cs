@@ -85,6 +85,8 @@ public sealed class EffectivePlan
             }
         }
 
+        // The branches of a node in the order they are taken: each combination has its own.
+        nodes.Sort(static (a, b) => CompiledNode.CompareTimeline(a.Node, b.Node));
         var fallbackIds = new List<string>(plan.Fallbacks.Keys);
         fallbackIds.Sort(StringComparer.Ordinal);
         foreach (var id in fallbackIds)

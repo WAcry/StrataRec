@@ -15,6 +15,81 @@ public class CandidateTableTests
         return new CandidateTable(schema, capacity, memory);
     }
 
+    [Theory]
+    [InlineData(EntityKeyType.Int64)]
+    [InlineData(EntityKeyType.String)]
+    public void AppendRows_FromAnotherTable_TakesTheKeysOfTheGivenRows_InTheirOrder(EntityKeyType keyType)
+    {
+        var memory = new RequestMemory();
+        var schema = new TableSchema(keyType, new[] { keyType == EntityKeyType.Int64 ? ColumnType.Int64 : ColumnType.String });
+        var from = new CandidateTable(schema, 4, memory);
+        var table = new CandidateTable(schema, 4, memory);
+        if (keyType == EntityKeyType.Int64)
+        {
+            from.AppendRows(new long[] { 10, 20, 30, 40 });
+            table.AppendRows(new long[] { 1 });
+        }
+        else
+        {
+            from.AppendRows(new[] { "10", "20", "30", "40" });
+            table.AppendRows(new[] { "1" });
+        }
+
+        var first = table.AppendRows(from, new[] { 3, 1 });
+
+        Assert.Equal(1, first);
+        Assert.Equal(new[] { "1", "40", "20" }, table.Rows.Order.ToArray().Select(row => table.GetKey(row).ToString()));
+        Assert.Throws<InvalidOperationException>(() => table.AppendRows(from, new[] { 0, 1 }));
+        memory.Release();
+    }
+
+    [Theory]
+    [InlineData(EntityKeyType.Int64, -1)]
+    [InlineData(EntityKeyType.Int64, 2)]
+    [InlineData(EntityKeyType.String, -1)]
+    [InlineData(EntityKeyType.String, 2)]
+    public void AppendRows_FromAnotherTable_RefusesARowItDoesNotHold_AndTakesNoRoom(EntityKeyType keyType, int row)
+    {
+        var memory = new RequestMemory();
+        var schema = new TableSchema(keyType, new[] { keyType == EntityKeyType.Int64 ? ColumnType.Int64 : ColumnType.String });
+        var from = new CandidateTable(schema, 4, memory);
+        var table = new CandidateTable(schema, 2, memory);
+        if (keyType == EntityKeyType.Int64)
+        {
+            from.AppendRows(new long[] { 10, 20 });
+        }
+        else
+        {
+            from.AppendRows(new[] { "10", "20" });
+        }
+
+        // Row 2 is within what the table has room for, and holds no key.
+        Assert.Throws<ArgumentOutOfRangeException>(() => table.AppendRows(from, new[] { 0, row }));
+
+        Assert.Equal(0, table.AppendRows(from, new[] { 1, 0 }));
+        Assert.Equal(new[] { "20", "10" }, table.Rows.Order.ToArray().Select(r => table.GetKey(r).ToString()));
+        memory.Release();
+    }
+
+    [Fact]
+    public void Fork_RentsForTheRowsTheTableHolds_NotForTheRowsItOnceHadRoomFor()
+    {
+        var table = NewTable(65536, out var memory);
+        table.AppendRows(new long[] { 10, 20, 30 });
+        table.Rows.Replace(new[] { 2, 0 }, allowDrop: true);
+        table.ReleaseRowBudget(65533);
+        var rented = memory.RentedBytes;
+
+        var fork = table.Fork();
+
+        Assert.InRange(memory.RentedBytes - rented, 0, 4096);
+        Assert.Equal(new[] { 2, 0 }, fork.Rows.Order.ToArray());
+        fork.Rows.Replace(new[] { 0 }, allowDrop: true);
+        Assert.Equal(new[] { 2, 0 }, table.Rows.Order.ToArray());
+        Assert.False(fork.Rows.IsAlive(1));
+        memory.Release();
+    }
+
     [Fact]
     public void Append_FilterReorder_Compact_PreservesValuesAndFillState()
     {

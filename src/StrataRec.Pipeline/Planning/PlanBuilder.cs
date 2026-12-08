@@ -287,9 +287,11 @@ public sealed partial class PlanBuilder
     /// Compiles one node definition (a fully merged <c>/nodes/&lt;id&gt;</c> object) into a variant. Returns null after
     /// reporting errors.
     /// </summary>
-    public CompiledNode? CompileNode(string nodeId, JsonObject definition, string artifact)
+    /// <param name="parentOrder">For a branch (<c>"role": "branch"</c>): its parent's order in the arm combination the
+    /// definition is compiled for.</param>
+    public CompiledNode? CompileNode(string nodeId, JsonObject definition, string artifact, int? parentOrder = null)
     {
-        var node = CompileNodeCore(nodeId, definition, artifact);
+        var node = CompileNodeCore(nodeId, definition, artifact, parentOrder);
         if (node is null)
         {
             _failedNodes.Add(nodeId);
@@ -298,14 +300,14 @@ public sealed partial class PlanBuilder
         return node;
     }
 
-    private CompiledNode? CompileNodeCore(string nodeId, JsonObject definition, string artifact)
+    private CompiledNode? CompileNodeCore(string nodeId, JsonObject definition, string artifact, int? parentOrder)
     {
         var schema = Schema;
         var pointer = "/nodes/" + JsonPointer.Escape(nodeId);
         if (!ArtifactSerializer.TryBind<NodeSpec>(definition, $"node '{nodeId}'", out var spec, out var invalid))
         {
             _diagnostics.Error("NODE_INVALID", artifact, pointer + invalid.Pointer, invalid.Message,
-                invalid.Hint ?? "a node needs \"op\" and \"order\" (or \"role\": \"fallback\"); run 'stratarec schema pipeline' for the full schema");
+                invalid.Hint ?? "a node needs \"op\" and \"order\" (or \"role\": \"fallback\", or \"role\": \"branch\" with \"of\"); run 'stratarec schema pipeline' for the full schema");
             return null;
         }
 
@@ -320,9 +322,10 @@ public sealed partial class PlanBuilder
 
         var ok = true;
         var isFallback = spec.Role == "fallback";
-        if (spec.Role is not (null or "fallback"))
+        var isBranch = spec.Role == "branch";
+        if (spec.Role is not (null or "fallback" or "branch"))
         {
-            _diagnostics.Error("NODE_BAD_ROLE", artifact, pointer + "/role", $"Unknown role '{spec.Role}'.", "the only role is 'fallback'");
+            _diagnostics.Error("NODE_BAD_ROLE", artifact, pointer + "/role", $"Unknown role '{spec.Role}'.", "the roles are 'fallback' and 'branch'");
             ok = false;
         }
 
@@ -331,10 +334,36 @@ public sealed partial class PlanBuilder
             _diagnostics.Error("NODE_FALLBACK_ORDER", artifact, pointer + "/order", "Fallback nodes are not on the timeline and must not have an order.");
             ok = false;
         }
-        else if (!isFallback && spec.Order is null)
+        else if (!isFallback && !isBranch && spec.Order is null)
         {
             _diagnostics.Error("NODE_MISSING_ORDER", artifact, pointer, "Node needs an integer 'order'.", "orders are spaced by 100; insert between neighbours (e.g. 450)");
             ok = false;
+        }
+
+        if (isBranch && spec.Of is null)
+        {
+            _diagnostics.Error("NODE_BRANCH_OF", artifact, pointer, "A branch needs the node it is a branch of.",
+                "add \"of\": \"<node_id>\", naming a node whose operator runs branches");
+            ok = false;
+        }
+        else if (!isBranch && spec.Of is not null)
+        {
+            _diagnostics.Error("NODE_BRANCH_OF", artifact, pointer + "/of", $"'of' applies only to a branch; this node's role is '{spec.Role ?? "none"}'.",
+                "add \"role\": \"branch\" (a branch has no place of its own on the timeline), or remove 'of'");
+            ok = false;
+        }
+
+        if (isBranch)
+        {
+            foreach (var (name, set) in new[] { ("compact", spec.Compact is not null), ("fetch_barrier", spec.FetchBarrier is not null) })
+            {
+                if (set)
+                {
+                    _diagnostics.Error("NODE_BRANCH_KEY", artifact, pointer + "/" + name,
+                        $"'{name}' does not apply to a branch: its parent changes the request's rows.", $"remove '{name}', or put it on '{spec.Of}'");
+                    ok = false;
+                }
+            }
         }
 
         var policy = FailurePolicy.FailRequest;
@@ -485,15 +514,17 @@ public sealed partial class PlanBuilder
             DefinitionHash = CanonicalJson.Hash(definition),
             Descriptor = factory.Descriptor,
             Operator = op,
-            Order = spec.Order,
+            Order = isBranch ? parentOrder : spec.Order,
             IsFallbackRole = isFallback,
+            BranchOf = isBranch ? spec.Of : null,
+            BranchOrder = isBranch ? spec.Order ?? 0 : 0,
             When = when,
             TimeoutMs = spec.TimeoutMs,
             MinRemainingMs = spec.MinRemainingMs,
             OnFailure = policy,
             FallbackNodeId = fallbackId,
             FallbackReserveMs = spec.FallbackReserveMs,
-            FetchBarrier = (effects & (Effects.RowSource | Effects.RowFilter)) != 0 && (spec.FetchBarrier ?? true),
+            FetchBarrier = !isBranch && (effects & (Effects.RowSource | Effects.RowFilter)) != 0 && (spec.FetchBarrier ?? true),
             Compact = compact,
             ReadColumns = ToSortedArray(context.ReadColumns),
             CurrentReads = ToSortedArray(context.CurrentReads),
@@ -1043,46 +1074,75 @@ public sealed partial class PlanBuilder
         var schema = Schema;
         var guaranteed = new HashSet<int>();
         var possible = new Dictionary<int, string>();
+        var held = new Dictionary<int, string>(); // columns whose last writer is a branch of a node that may not commit → that node
         var versions = new Dictionary<int, string>(); // columns a node other than a row source wrote a version of → that node
-        var rowSources = new List<CompiledNode>();
+        var rewritten = new Dictionary<int, int>(); // columns → where a node that runs in every request last wrote them for every live row
+        var lacking = new HashSet<(string, int)>(); // (row source, column) already told that its rows lack the column
+        var rowSources = new List<(CompiledNode Source, CompiledNode? Parent, int At)>();
         var fetched = new HashSet<int>();
         var ordered = new List<CompiledNode>(timeline);
-        ordered.Sort(static (a, b) => a.Order != b.Order ? a.Order!.Value.CompareTo(b.Order!.Value) : string.CompareOrdinal(a.NodeId, b.NodeId));
+        ordered.Sort(CompiledNode.CompareTimeline);
         var later = new HashSet<string>(StringComparer.Ordinal);
+        var parents = new Dictionary<string, CompiledNode>(StringComparer.Ordinal);
         foreach (var node in ordered)
         {
             later.Add(node.NodeId);
+            if (node.BranchOf is null)
+            {
+                parents[node.NodeId] = node;
+            }
         }
 
-        var readAfter = ReadsAfterRowSources(ordered, fallbacks, output, taps);
+        // A parent publishes what its branches wrote when it commits: until the walk reaches it, they are checked
+        // against the state before all of them, as the parent is.
+        var pending = new List<(CompiledNode Branch, CompiledNode? Appender, bool Unskippable)>();
+        HashSet<int>? branchFilled = null;
+        var dependent = new HashSet<(string, string)>();
+        var readAfter = ReadsAfterRowSources(ordered, fallbacks, parents, output, taps);
         for (var i = 0; i < ordered.Count; i++)
         {
             var node = ordered[i];
+            var parent = node.BranchOf is { } of ? parents.GetValueOrDefault(of) : null;
 
-            var branches = Branches(node, fallbacks);
+            var position = WithFallback(node, fallbacks);
             for (var j = i + 1; j < ordered.Count && ordered[j].Order == node.Order; j++)
             {
-                if (Dependent(branches, Branches(ordered[j], fallbacks)))
+                var other = ordered[j];
+                if (string.Equals(node.Group, other.Group, StringComparison.Ordinal))
                 {
-                    _diagnostics.Error("ORDER_DEPENDENCY", artifact, ordered[j].Pointer + "/order",
-                        $"Nodes '{node.NodeId}' and '{ordered[j].NodeId}' share order {node.Order} but depend on each other.",
-                        "give them different orders");
+                    if (Dependent(position, WithFallback(other, fallbacks), together: true))
+                    {
+                        _diagnostics.Error("BRANCH_DEPENDENCY", artifact, other.Pointer,
+                            $"'{node.NodeId}' and '{other.NodeId}' run together in '{node.Group}' but depend on each other: a branch sees neither its parent's writes nor another branch's.",
+                            $"write different columns and read them in a node after '{node.Group}'; the version an earlier node wrote is read as col.<column>@<node>");
+                    }
                 }
+                else if (Dependent(position, WithFallback(other, fallbacks), together: false) && dependent.Add((node.Group, other.Group)))
+                {
+                    _diagnostics.Error("ORDER_DEPENDENCY", artifact, parents.GetValueOrDefault(other.Group, other).Pointer + "/order",
+                        $"Nodes '{node.NodeId}' and '{other.NodeId}' share order {node.Order} but depend on each other.",
+                        node.BranchOf is null && other.BranchOf is null ? "give them different orders" : $"give '{node.Group}' and '{other.Group}' different orders");
+                }
+            }
+
+            if (node.BranchOf is not null)
+            {
+                ValidateBranch(node, parent, position.Fallback, artifact);
             }
 
             foreach (var logical in node.RequiredOutputs)
             {
-                if (!guaranteed.Contains(logical))
+                if (!guaranteed.Contains(logical) && !WrittenTogether(ordered, i, n => Writes(n, logical)))
                 {
                     var column = schema.Columns[logical];
                     var (why, hint) = MissingProducer(column.Name, logical, n => Writes(n, logical),
-                        $"ExpressionScorer@1 with \"output_col\": \"{column.Name}\"", "column", node, possible, ordered, i);
+                        $"ExpressionScorer@1 with \"output_col\": \"{column.Name}\"", "column", node, possible, held, ordered, i);
                     _diagnostics.Error("COLUMN_NO_PRODUCER", artifact, node.Pointer,
                         $"Node '{node.NodeId}' reads non-nullable column '{schema.Columns[logical].Name}', but {why}.", hint);
                 }
             }
 
-            var fallback = branches.Fallback;
+            var fallback = position.Fallback;
             if (node.OnFailure == FailurePolicy.Fallback)
             {
                 if (fallback is null)
@@ -1109,15 +1169,23 @@ public sealed partial class PlanBuilder
                 }
             }
 
-            var unskippable = Unskippable(node, fallback);
+            // What a branch wrote is there after its parent only when the parent ran and did not fail; the columns of
+            // the rows a parent takes from its branches are there whenever it committed, whichever branch brought rows.
+            var unskippable = node.BranchOf is null ? Unskippable(node, fallback)
+                : parent is not null && Certain(parent) && (IsRowSource(node) || Unskippable(node, fallback));
 
             // A failed node is rolled back, so it is not the fallback's predecessor: both are checked against the state
             // before this position, and the state after it is what either may leave.
-            var appender = IsRowSource(node) ? node : fallback is not null && IsRowSource(fallback) ? fallback : null;
+            var appender = Appends(node) ? node : fallback is not null && Appends(fallback) ? fallback : null;
             var rewriter = !IsRowSource(node) ? node : fallback is not null && !IsRowSource(fallback) ? fallback : null;
             if (appender is not null)
             {
-                ValidateRowSource(appender, possible, versions, rowSources, readAfter[i], artifact);
+                ValidateRowSource(appender, parent, possible, versions, rewritten, lacking, rowSources, readAfter[i], artifact);
+            }
+            else if ((IsRowSource(node) ? node : fallback is not null && IsRowSource(fallback) ? fallback : null) is { } taker)
+            {
+                // One that takes its rows from branches (a fallback has none): the columns it writes for them, as any row source's.
+                ValidateRowSource(taker, null, possible, versions, rewritten, lacking, rowSources, null, artifact);
             }
 
             foreach (var output2 in node.Outputs)
@@ -1131,11 +1199,6 @@ public sealed partial class PlanBuilder
                 }
             }
 
-            if (appender is not null)
-            {
-                rowSources.Add(appender);
-            }
-
             if (rewriter is not null)
             {
                 foreach (var o in rewriter.Outputs)
@@ -1144,12 +1207,59 @@ public sealed partial class PlanBuilder
                 }
             }
 
-            foreach (var output2 in node.Outputs)
+            if (node.BranchOf is not null)
             {
-                possible[output2.LogicalId] = node.NodeId;
-                if (unskippable)
+                pending.Add((node, appender, unskippable));
+            }
+            else
+            {
+                if (pending.Count > 0)
                 {
-                    guaranteed.Add(output2.LogicalId);
+                    ValidateBranchRows(node, pending, lacking, artifact);
+                }
+
+                foreach (var (branch, brings, certain) in pending)
+                {
+                    if (!string.Equals(branch.BranchOf, node.NodeId, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    Produced(branch, certain, Certain(node) ? null : node.NodeId, everyRow: !IsRowSource(branch));
+                    if (brings is not null)
+                    {
+                        rowSources.Add((brings, node, i));
+                    }
+                }
+
+                pending.Clear();
+                if (appender is not null)
+                {
+                    rowSources.Add((appender, null, i));
+                }
+
+                // Where a fallback that appends rows runs in the node's place, the rows before it have no value of the node's.
+                Produced(node, unskippable, everyRow: !IsRowSource(node) && (fallback is null || !IsRowSource(fallback)));
+            }
+
+            void Produced(CompiledNode writer, bool certain, string? holder = null, bool everyRow = false)
+            {
+                foreach (var written in writer.Outputs)
+                {
+                    possible[written.LogicalId] = writer.NodeId;
+                    held.Remove(written.LogicalId);
+                    if (certain)
+                    {
+                        guaranteed.Add(written.LogicalId);
+                        if (everyRow)
+                        {
+                            rewritten[written.LogicalId] = i;
+                        }
+                    }
+                    else if (holder is not null)
+                    {
+                        held[written.LogicalId] = holder;
+                    }
                 }
             }
 
@@ -1158,26 +1268,46 @@ public sealed partial class PlanBuilder
                 MarkContextFetched(fetched, fallback.ReadFeatures);
             }
 
+            // What a branch read is filled before any branch of its parent starts: there where a tap after the parent
+            // is captured, and from the parent on when the parent runs in every request.
+            var filled = node.BranchOf is not null && !MaySkip(node) && parent is not null && RunsBranches(parent);
+            HashSet<int>? ofBranches = null;
+            if (node.BranchOf is null)
+            {
+                (ofBranches, branchFilled) = (branchFilled, null);
+            }
+            else if (filled && !IsRowSource(node))
+            {
+                MarkFetched(branchFilled ??= new HashSet<int>(), node.ReadFeatures);
+            }
+
             // A fill writes the rows live when it runs, and a tap never fills. A tap of entered or dropped rows logs
             // rows that were live when the node filled, and none that this position appends.
             HashSet<int>? entered = null;
             if (AttachedTo(taps, node.NodeId, enteredOrDropped: true))
             {
-                entered = [.. fetched];
+                entered = [.. fetched, .. ofBranches ?? []];
                 MarkFetched(entered, node.ReadFeatures);
             }
 
             HashSet<int>? here = fetched;
-            if (appender is not null)
+            if (node.BranchOf is not null && IsRowSource(node))
+            {
+                // Its parent appends the rows it brings, and is a row source: the parent forgets what they lack, after
+                // the rows that entered it.
+                MarkContextFetched(fetched, node.ReadFeatures);
+                here = null;
+            }
+            else if (appender is not null || IsRowSource(node))
             {
                 ForgetCandidateFeatures(fetched);
                 MarkContextFetched(fetched, node.ReadFeatures);
                 here = null;
             }
-            else if (MaySkip(node))
+            else if (MaySkip(node) || (node.BranchOf is not null && (!filled || MaySkip(parent!))))
             {
                 MarkContextFetched(fetched, node.ReadFeatures);
-                here = AttachedTo(taps, node.NodeId, enteredOrDropped: false) ? [.. fetched] : null;
+                here = AttachedTo(taps, node.NodeId, enteredOrDropped: false) ? [.. fetched, .. ofBranches ?? []] : null;
             }
 
             if (here is not null)
@@ -1190,7 +1320,7 @@ public sealed partial class PlanBuilder
             {
                 foreach (var tap in taps)
                 {
-                    if (tap.AttachAfter == node.NodeId)
+                    if (tap.AttachAfter == node.NodeId && node.BranchOf is null)
                     {
                         ValidateTap(tap, possible, tap.Scope == TapScope.Survived ? here ?? fetched : entered!, later, ordered, fallbacks, output, artifact);
                     }
@@ -1228,8 +1358,13 @@ public sealed partial class PlanBuilder
                 {
                     if (symbol is { Kind: SymbolKind.Column, FixedSlot: < 0 } && !symbol.Type.Nullable && !guaranteed.Contains(symbol.Id))
                     {
+                        var column = schema.Columns[symbol.Id].Name;
+                        var nullable = "declare the column nullable and handle missing values with '??'";
+                        var (why, hint) = possible.TryGetValue(symbol.Id, out var producer)
+                            ? MayNotProduce(producer, held.GetValueOrDefault(symbol.Id), nullable)
+                            : ("no node writes it", $"add a node that writes '{column}', or {nullable}");
                         _diagnostics.Error("COLUMN_NO_PRODUCER", artifact, "/output/columns/" + JsonPointer.Escape(name),
-                            $"Output reads non-nullable column '{schema.Columns[symbol.Id].Name}', which is not guaranteed to be produced.");
+                            $"Output reads non-nullable column '{column}', which is not guaranteed to be produced: {why}.", hint);
                     }
                 }
             }
@@ -1275,18 +1410,17 @@ public sealed partial class PlanBuilder
             ValidateTapDependencies(taps, ordered, fallbacks, output, artifact);
         }
 
-        ValidateRequestColumns(ordered, fallbacks, output, taps, artifact);
+        ValidateRequestColumns(ordered, fallbacks, parents, output, taps, artifact);
     }
 
     private static (string Why, string Hint) MissingProducer(
         string name, int id, Func<CompiledNode, bool> writes, string example, string what, CompiledNode reader, Dictionary<int, string> possible,
-        List<CompiledNode> ordered, int readerIndex)
+        Dictionary<int, string> held, List<CompiledNode> ordered, int readerIndex)
     {
         var nullable = $"declare the {what} nullable and handle missing values with '??'";
         if (possible.TryGetValue(id, out var producer))
         {
-            return ($"its producer '{producer}' may be skipped (when, min_remaining_ms or on_failure: skip)",
-                $"make '{producer}' unskippable or give it a fallback, or {nullable}");
+            return MayNotProduce(producer, held.GetValueOrDefault(id), nullable);
         }
 
         for (var j = readerIndex + 1; j < ordered.Count; j++)
@@ -1295,15 +1429,48 @@ public sealed partial class PlanBuilder
             {
                 var later = ordered[j];
                 return ($"its producer '{later.NodeId}' runs later (order {later.Order}, after {reader.Order})",
-                    $"give '{reader.NodeId}' an order above {later.Order}, or '{later.NodeId}' one below {reader.Order}");
+                    $"give '{reader.Group}' an order above {later.Order}, or '{later.Group}' one below {reader.Order}");
             }
         }
 
         return ("no node writes it", $"add a node before '{reader.NodeId}' that writes '{name}' (e.g. {example}), or {nullable}");
     }
 
+    /// <param name="parent">The node the producer is a branch of, when that node is what may leave its writes out.</param>
+    private static (string Why, string Hint) MayNotProduce(string producer, string? parent, string nullable) => parent is null
+        ? ($"its producer '{producer}' may be skipped (when, min_remaining_ms or on_failure: skip)", $"make '{producer}' unskippable or give it a fallback, or {nullable}")
+        : ($"its producer '{producer}' is a branch of '{parent}', and what a branch wrote stays only when its parent commits, which '{parent}' may not "
+           + "(when, min_remaining_ms, on_failure)",
+            $"let '{parent}' run in every request and fail it when it fails (no 'when', no 'min_remaining_ms', on_failure: fail_request), or {nullable}");
+
+    /// <summary>A node that runs together with the reader (its parent, its branch, another branch of its parent) writes it: BRANCH_DEPENDENCY names the pair.</summary>
+    private static bool WrittenTogether(List<CompiledNode> ordered, int reader, Func<CompiledNode, bool> writes)
+    {
+        var node = ordered[reader];
+        for (var j = reader - 1; j >= 0 && Same(ordered[j]); j--)
+        {
+            if (writes(ordered[j]))
+            {
+                return true;
+            }
+        }
+
+        for (var j = reader + 1; j < ordered.Count && Same(ordered[j]); j++)
+        {
+            if (writes(ordered[j]))
+            {
+                return true;
+            }
+        }
+
+        return false;
+
+        bool Same(CompiledNode other) => other.Order == node.Order && string.Equals(other.Group, node.Group, StringComparison.Ordinal);
+    }
+
     private void ValidateRequestColumns(
-        List<CompiledNode> ordered, IReadOnlyDictionary<string, CompiledNode> fallbacks, OutputPlan? output, IReadOnlyList<CompiledTap>? taps, string artifact)
+        List<CompiledNode> ordered, IReadOnlyDictionary<string, CompiledNode> fallbacks, Dictionary<string, CompiledNode> parents, OutputPlan? output,
+        IReadOnlyList<CompiledTap>? taps, string artifact)
     {
         var schema = Schema;
         if (schema.RequestColumns.Count == 0)
@@ -1313,10 +1480,12 @@ public sealed partial class PlanBuilder
 
         var guaranteed = new HashSet<int>();
         var possible = new Dictionary<int, string>();
+        var held = new Dictionary<int, string>(); // as in ValidateDataFlow
+        var pending = new List<(CompiledNode Branch, bool Unskippable)>(); // published when the parent commits, as in ValidateDataFlow
         for (var i = 0; i < ordered.Count; i++)
         {
             var node = ordered[i];
-            var (_, fallback) = Branches(node, fallbacks);
+            var (_, fallback) = WithFallback(node, fallbacks);
             RequireWritten(node, $"Node '{node.NodeId}'", i);
             if (fallback is not null && SameOutputs(node, fallback))
             {
@@ -1333,19 +1502,27 @@ public sealed partial class PlanBuilder
                 }
             }
 
-            var unskippable = Unskippable(node, fallback);
-            foreach (var o in node.RequestOutputs)
+            if (node.BranchOf is { } of)
             {
-                possible[o.ContextId] = node.NodeId;
-                if (unskippable)
+                pending.Add((node, Unskippable(node, fallback) && parents.TryGetValue(of, out var parent) && Certain(parent)));
+            }
+            else
+            {
+                foreach (var (branch, certain) in pending)
                 {
-                    guaranteed.Add(o.ContextId);
+                    if (string.Equals(branch.BranchOf, node.NodeId, StringComparison.Ordinal))
+                    {
+                        Written(branch, certain, Certain(node) ? null : node.NodeId);
+                    }
                 }
+
+                pending.Clear();
+                Written(node, Unskippable(node, fallback));
             }
 
             foreach (var tap in taps ?? Array.Empty<CompiledTap>())
             {
-                if (tap.AttachAfter == node.NodeId)
+                if (tap.AttachAfter == node.NodeId && node.BranchOf is null)
                 {
                     TapReads(tap, $"'{node.NodeId}'");
                 }
@@ -1377,12 +1554,28 @@ public sealed partial class PlanBuilder
                 if (symbol.Kind == SymbolKind.Context && schema.ContextFields[symbol.Id] is { Kind: ContextFieldKind.RequestColumn } field
                     && !field.Type.Nullable && !guaranteed.Contains(field.Id))
                 {
+                    var (why, hint) = possible.TryGetValue(field.Id, out var producer)
+                        ? MayNotProduce(producer, held.GetValueOrDefault(field.Id), "declare the request column nullable and read it with '??'")
+                        : ("no node writes it", $"add a node that writes '{field.Name}' (e.g. RequestAggregate@1), or declare the request column nullable");
                     _diagnostics.Error("COLUMN_NO_PRODUCER", artifact, section + JsonPointer.Escape(name),
-                        $"{what} '{name}' reads non-nullable request column '{field.Name}', which is not guaranteed to be written"
-                        + (possible.TryGetValue(field.Id, out var producer) ? $": its producer '{producer}' may be skipped." : ": no node writes it."),
-                        possible.ContainsKey(field.Id)
-                            ? $"make '{producer}' unskippable or give it a fallback, or declare the request column nullable and read it with '??'"
-                            : $"add a node that writes '{field.Name}' (e.g. RequestAggregate@1), or declare the request column nullable");
+                        $"{what} '{name}' reads non-nullable request column '{field.Name}', which is not guaranteed to be written: {why}.", hint);
+                }
+            }
+        }
+
+        void Written(CompiledNode writer, bool certain, string? holder = null)
+        {
+            foreach (var o in writer.RequestOutputs)
+            {
+                possible[o.ContextId] = writer.NodeId;
+                held.Remove(o.ContextId);
+                if (certain)
+                {
+                    guaranteed.Add(o.ContextId);
+                }
+                else if (holder is not null)
+                {
+                    held[o.ContextId] = holder;
                 }
             }
         }
@@ -1392,10 +1585,10 @@ public sealed partial class PlanBuilder
             foreach (var id in reader.RequestReads)
             {
                 var field = schema.ContextFields[id];
-                if (!field.Type.Nullable && !guaranteed.Contains(id))
+                if (!field.Type.Nullable && !guaranteed.Contains(id) && !WrittenTogether(ordered, position, n => WritesRequest(n, id)))
                 {
                     var (why, hint) = MissingProducer(field.Name, id, n => WritesRequest(n, id), $"RequestAggregate@1 with \"values\": {{ \"{field.Name}\": ... }}",
-                        "request column", ordered[position], possible, ordered, position);
+                        "request column", ordered[position], possible, held, ordered, position);
                     _diagnostics.Error("COLUMN_NO_PRODUCER", artifact, reader.Pointer,
                         $"{subject} reads non-nullable request column '{field.Name}', but {why}.", hint);
                 }
@@ -1432,6 +1625,13 @@ public sealed partial class PlanBuilder
                     if (node.NodeId == after)
                     {
                         found = true;
+                        if (node.BranchOf is { } parent)
+                        {
+                            _diagnostics.Error("TAP_UNKNOWN_NODE", artifact, "/log_taps/" + JsonPointer.Escape(tap.TapId) + "/attach/after",
+                                $"Tap '{tap.TapId}' attaches after branch '{after}', which runs on a view of its own inside '{parent}'; taps fire after nodes of the timeline.",
+                                $"attach after '{parent}': what its branches wrote is there");
+                        }
+
                         break;
                     }
                 }
@@ -1461,7 +1661,7 @@ public sealed partial class PlanBuilder
                 foreach (var node in timeline)
                 {
                     MarkFetched(read, node.ReadFeatures);
-                    if (Branches(node, fallbacks).Fallback is { } fallback)
+                    if (WithFallback(node, fallbacks).Fallback is { } fallback)
                     {
                         MarkFetched(read, fallback.ReadFeatures);
                     }
@@ -1619,7 +1819,8 @@ public sealed partial class PlanBuilder
     /// a later row source writing it (it writes into the current version and checks every live row at commit).
     /// </summary>
     private Dictionary<int, Dictionary<int, string>> ReadsAfterRowSources(
-        List<CompiledNode> ordered, IReadOnlyDictionary<string, CompiledNode> fallbacks, OutputPlan? output, IReadOnlyList<CompiledTap>? taps)
+        List<CompiledNode> ordered, IReadOnlyDictionary<string, CompiledNode> fallbacks, Dictionary<string, CompiledNode> parents, OutputPlan? output,
+        IReadOnlyList<CompiledTap>? taps)
     {
         var schema = Schema;
         var result = new Dictionary<int, Dictionary<int, string>>();
@@ -1639,16 +1840,24 @@ public sealed partial class PlanBuilder
         }
 
         TapReads(null);
+        Dictionary<int, string>? afterParent = null;
         for (var i = ordered.Count - 1; i >= 0; i--)
         {
-            var (node, fallback) = Branches(ordered[i], fallbacks);
+            var (node, fallback) = WithFallback(ordered[i], fallbacks);
             TapReads(node.NodeId);
-            var appends = IsRowSource(node) || (fallback is not null && IsRowSource(fallback));
+            if (node.BranchOf is null)
+            {
+                afterParent = i > 0 && ordered[i - 1].BranchOf == node.NodeId ? new Dictionary<int, string>(read) : null;
+            }
+
+            var appends = Appends(node) || (fallback is not null && Appends(fallback));
             if (appends)
             {
-                result[i] = new Dictionary<int, string>(read);
+                result[i] = node.BranchOf is null ? new Dictionary<int, string>(read) : afterParent ?? new Dictionary<int, string>();
             }
-            else if (Unskippable(node, fallback))
+            else if (!IsRowSource(node) && (node.BranchOf is { } of
+                         ? Unskippable(node, fallback) && parents.TryGetValue(of, out var parent) && Certain(parent)
+                         : Unskippable(node, fallback)))
             {
                 // Every live row has its value after this node, whatever a row source before it appended.
                 foreach (var o in node.Outputs)
@@ -1657,25 +1866,25 @@ public sealed partial class PlanBuilder
                 }
             }
 
-            foreach (var branch in new[] { node, fallback })
+            foreach (var runs in new[] { node, fallback })
             {
-                if (branch is null)
+                if (runs is null)
                 {
                     continue;
                 }
 
-                foreach (var logical in branch.RequiredOutputs)
+                foreach (var logical in runs.RequiredOutputs)
                 {
-                    read[logical] = $"'{branch.NodeId}'";
+                    read[logical] = $"'{runs.NodeId}'";
                 }
 
-                if (IsRowSource(branch))
+                if (IsRowSource(runs))
                 {
-                    foreach (var o in branch.Outputs)
+                    foreach (var o in runs.Outputs)
                     {
                         if (!schema.Columns[o.LogicalId].Type.Nullable)
                         {
-                            read[o.LogicalId] = $"row source '{branch.NodeId}' (it writes the column and checks every live row at commit)";
+                            read[o.LogicalId] = $"row source '{runs.NodeId}' (it writes the column and checks every live row at commit)";
                         }
                     }
                 }
@@ -1702,15 +1911,19 @@ public sealed partial class PlanBuilder
         }
     }
 
+    /// <param name="parent">For a branch, or the fallback of one: the node that appends the rows it brings, and writes its own columns for them.</param>
+    /// <param name="rewritten">Columns → the walk position where a node that runs in every request last wrote them for every live row.</param>
+    /// <param name="lacking">The (row source, column) pairs already reported: a row source is told once that its rows lack a column.</param>
     private void ValidateRowSource(
-        CompiledNode node, Dictionary<int, string> possible, Dictionary<int, string> versions, List<CompiledNode> earlier,
-        Dictionary<int, string> readAfter, string artifact)
+        CompiledNode node, CompiledNode? parent, Dictionary<int, string> possible, Dictionary<int, string> versions, Dictionary<int, int> rewritten,
+        HashSet<(string, int)> lacking, List<(CompiledNode Source, CompiledNode? Parent, int At)> earlier, Dictionary<int, string>? readAfter, string artifact)
     {
         var schema = Schema;
         foreach (var logical in possible.Keys)
         {
             var column = schema.Columns[logical];
-            if (!column.Type.Nullable && !Writes(node, logical) && readAfter.TryGetValue(logical, out var reader))
+            if (readAfter is not null && !column.Type.Nullable && !Brings(node, parent, logical) && readAfter.TryGetValue(logical, out var reader)
+                && lacking.Add((node.NodeId, logical)))
             {
                 _diagnostics.Error("ROW_SOURCE_AFTER_COLUMN", artifact, node.Pointer,
                     $"Row source '{node.NodeId}' appends rows after non-nullable column '{column.Name}' is produced but does not write it, " +
@@ -1724,24 +1937,164 @@ public sealed partial class PlanBuilder
         foreach (var output in node.Outputs)
         {
             var column = schema.Columns[output.LogicalId];
-            if (!column.Type.Nullable && !possible.ContainsKey(output.LogicalId))
+            if (column.Type.Nullable)
             {
-                foreach (var before in earlier)
+                continue;
+            }
+
+            // A node between the two gave the earlier rows a value only if it runs in every request and wrote every row.
+            var written = rewritten.TryGetValue(output.LogicalId, out var at) ? at : -1;
+            foreach (var (before, beforeParent, appended) in earlier)
+            {
+                if (Brings(before, beforeParent, output.LogicalId) || written > appended || !lacking.Add((before.NodeId, output.LogicalId)))
                 {
-                    if (!Writes(before, output.LogicalId))
-                    {
-                        _diagnostics.Error("ROW_SOURCE_BEFORE_COLUMN", artifact, before.Pointer,
-                            $"Row source '{before.NodeId}' appends rows but does not write non-nullable column '{column.Name}', which the " +
-                            $"later row source '{node.NodeId}' writes for its own rows; the rows of '{before.NodeId}' would have no value in it.",
-                            $"write '{column.Name}' in '{before.NodeId}' too, or declare it nullable " +
-                            $"(\"{column.Name}\": {{ \"type\": \"{column.Type.AsNullable()}\" }}) and handle missing values with '??'");
-                    }
+                    continue;
                 }
+
+                var between = possible.TryGetValue(output.LogicalId, out var writer) && !Writes(before, output.LogicalId) ? writer : null;
+                _diagnostics.Error("ROW_SOURCE_BEFORE_COLUMN", artifact, before.Pointer,
+                    $"Row source '{before.NodeId}' appends rows but does not write non-nullable column '{column.Name}', which the " +
+                    $"later row source '{node.NodeId}' writes for its own rows; the rows of '{before.NodeId}' would have no value in it" +
+                    (between is null ? "." : $" in a request where '{between}' wrote none (it was skipped, it failed, or its fallback ran)."),
+                    $"write '{column.Name}' in '{before.NodeId}' too, or declare it nullable " +
+                    $"(\"{column.Name}\": {{ \"type\": \"{column.Type.AsNullable()}\" }}) and handle missing values with '??'");
             }
         }
     }
 
     private static bool IsRowSource(CompiledNode node) => (node.Effects & Effects.RowSource) != 0;
+
+    /// <summary>Appends rows of its own: a row source whose operator runs no branches (one that does appends only the rows they bring).</summary>
+    private static bool Appends(CompiledNode node) => IsRowSource(node) && node.Descriptor.Branches is null;
+
+    /// <summary>The rows a row source appends have a value in the column: it writes it, or the parent that appends its rows does.</summary>
+    private static bool Brings(CompiledNode source, CompiledNode? parent, int logical) => Writes(source, logical) || (parent is not null && Writes(parent, logical));
+
+    /// <summary>The node runs in every request and its failure fails the request: what its branches wrote is published.</summary>
+    private static bool Certain(CompiledNode parent) => !MaySkip(parent) && parent.OnFailure == FailurePolicy.FailRequest;
+
+    /// <summary>
+    /// Reaching the node fills what its branches read: it fills nothing of its own before them, or the request fails
+    /// when that fill does.
+    /// </summary>
+    private static bool RunsBranches(CompiledNode parent) => parent.FilledFeatures.IsEmpty || parent.OnFailure == FailurePolicy.FailRequest;
+
+    /// <summary>What a branch needs of its parent: an operator that runs branches, and takes what this one may do.</summary>
+    private void ValidateBranch(CompiledNode branch, CompiledNode? parent, CompiledNode? fallback, string artifact)
+    {
+        if (parent is null)
+        {
+            return;
+        }
+
+        if (parent.Descriptor.Branches is not { } accepted)
+        {
+            var running = new List<string>();
+            foreach (var factory in _environment.Operators.Factories)
+            {
+                if (factory.Descriptor.Branches is not null)
+                {
+                    running.Add(factory.Descriptor.Id);
+                }
+            }
+
+            _diagnostics.Error("BRANCH_PARENT_OPERATOR", artifact, branch.Pointer + "/of",
+                $"Node '{branch.NodeId}' is a branch of '{parent.NodeId}', but {parent.Descriptor.Id} runs no branches.",
+                running.Count > 0 ? $"operators that run branches: {string.Join(", ", running)}" : "give the parent an operator that runs branches");
+            return;
+        }
+
+        foreach (var runs in new[] { branch, fallback })
+        {
+            if (runs is null)
+            {
+                continue;
+            }
+
+            var rows = (accepted & Effects.RowSource) != 0;
+            var who = $"{(ReferenceEquals(runs, branch) ? "Branch" : $"Fallback '{runs.NodeId}' of branch")} '{branch.NodeId}' of '{parent.NodeId}' is a {runs.Descriptor.Id} ({Describe(runs.Effects)})";
+            var fix = $"use an operator that fits, or make '{runs.NodeId}' a node of its own with an 'order'";
+            if ((runs.Effects & ~accepted) != 0 || (rows && !IsRowSource(runs)))
+            {
+                _diagnostics.Error("BRANCH_EFFECTS", artifact, runs.Pointer + "/op",
+                    $"{who}, but a branch of {parent.Descriptor.Id} {(rows ? "appends rows" : "may only: " + Describe(accepted))}.", fix);
+            }
+            else if ((runs.Effects & (Effects.RowFilter | Effects.RowOrder | Effects.RowSource)) != 0 && (runs.Effects & Effects.ColumnWriter) != 0 && !IsRowSource(runs))
+            {
+                // Its parent decides which rows stay: the columns it wrote for the rows it kept would miss the others.
+                _diagnostics.Error("BRANCH_EFFECTS", artifact, runs.Pointer + "/op",
+                    $"{who}: a branch that changes the rows of its view writes no columns.", fix);
+            }
+            else if (IsRowSource(runs) && runs.ReadColumns.Length > 0)
+            {
+                _diagnostics.Error("BRANCH_READS_ROWS", artifact, runs.Pointer,
+                    $"{(ReferenceEquals(runs, branch) ? "Branch" : $"Fallback '{runs.NodeId}' of branch")} '{branch.NodeId}' appends rows and reads column "
+                    + $"'{Schema.Columns[runs.ReadColumns[0]].Name}': a branch that appends rows starts from no rows, and its parent adds what it brings.",
+                    $"read request-level values (ctx.*, req.*, param.*) only, or make '{branch.NodeId}' a node of its own before '{parent.NodeId}'");
+            }
+        }
+
+        static string Describe(Effects effects)
+        {
+            var parts = new List<string>();
+            foreach (var (effect, what) in new[]
+                     {
+                         (Effects.RowSource, "appends rows"), (Effects.RowFilter, "drops rows"), (Effects.RowOrder, "reorders rows"),
+                         (Effects.ColumnWriter, "writes columns"), (Effects.RequestWriter, "writes request columns"),
+                     })
+            {
+                if ((effects & effect) != 0)
+                {
+                    parts.Add(what);
+                }
+            }
+
+            return parts.Count == 0 ? "changes nothing" : string.Join(", ", parts);
+        }
+    }
+
+    /// <summary>
+    /// The rows a parent takes from its branches join one table: a non-nullable column of a branch that appends rows
+    /// (whether or not it brings any here) needs a value in the rows every other brings.
+    /// </summary>
+    /// <param name="lacking">As for <see cref="ValidateRowSource"/>.</param>
+    private void ValidateBranchRows(
+        CompiledNode parent, List<(CompiledNode Branch, CompiledNode? Appender, bool Unskippable)> branches, HashSet<(string, int)> lacking, string artifact)
+    {
+        var schema = Schema;
+        var written = new SortedDictionary<int, string>();
+        foreach (var (branch, _, _) in branches)
+        {
+            if (!IsRowSource(branch) || branch.BranchOf != parent.NodeId)
+            {
+                continue;
+            }
+
+            foreach (var output in branch.Outputs)
+            {
+                if (!schema.Columns[output.LogicalId].Type.Nullable && !Writes(parent, output.LogicalId))
+                {
+                    written.TryAdd(output.LogicalId, branch.NodeId);
+                }
+            }
+        }
+
+        foreach (var (logical, writer) in written)
+        {
+            var column = schema.Columns[logical];
+            var fix = $"or declare it nullable (\"{column.Name}\": {{ \"type\": \"{column.Type.AsNullable()}\" }}) and handle missing values with '??'";
+            foreach (var (branch, appender, _) in branches)
+            {
+                if (appender is not null && branch.BranchOf == parent.NodeId && !Writes(appender, logical) && lacking.Add((appender.NodeId, logical)))
+                {
+                    _diagnostics.Error("BRANCH_COLUMN_MISSING", artifact, appender.Pointer,
+                        $"'{appender.NodeId}' brings rows to '{parent.NodeId}' but does not write non-nullable column '{column.Name}', which its branch '{writer}' writes; "
+                        + $"the rows of '{appender.NodeId}' would have no value in it.",
+                        $"write '{column.Name}' in '{appender.NodeId}' too, {fix}");
+                }
+            }
+        }
+    }
 
     private void ValidateTap(
         CompiledTap tap, Dictionary<int, string> possible, HashSet<int> fetched, HashSet<string> later, List<CompiledNode> ordered,
@@ -1790,31 +2143,43 @@ public sealed partial class PlanBuilder
         var readerMaySkip = false;
         string? appender = null;
         string? laterAppender = null;
+        CompiledNode? unsure = null;
         foreach (var node in ordered)
         {
             var before = !later.Contains(node.NodeId);
-            var appends = IsRowSource(node) || (node.OnFailure == FailurePolicy.Fallback && node.FallbackNodeId is { } id
-                && fallbacks.TryGetValue(id, out var fallback) && IsRowSource(fallback));
-            if (Reads(node.ReadFeatures))
+
+            // A tap attaches after a node of the timeline: what a branch filled is there after its parent, when the
+            // branch runs wherever the parent does.
+            var at = node;
+            if (node.BranchOf is { } of)
+            {
+                at = ordered.Find(n => n.BranchOf is null && n.NodeId == of);
+                if (at is not null && (MaySkip(node) || !RunsBranches(at)) && Reads(node.ReadFeatures))
+                {
+                    (unsure, at) = (unsure ?? node, null);
+                }
+            }
+
+            if (at is not null && Reads(node.ReadFeatures))
             {
                 // A tap attached to a node is captured only once it ran: one that may be skipped counts there too, and
                 // one whose position appends rows only for entered or dropped rows.
                 if (!before)
                 {
-                    if (!appends || scope != TapScope.Survived)
+                    if (!AddsRows(at) || scope != TapScope.Survived)
                     {
-                        return $"attach the tap after '{node.NodeId}', the first node after this point that reads '{name}'";
+                        return $"attach the tap after '{at.NodeId}', the first node after this point that reads '{name}'";
                     }
 
-                    laterAppender = node.NodeId;
+                    laterAppender = at.NodeId;
                 }
                 else
                 {
-                    (reader, readerMaySkip, appender) = (node.NodeId, MaySkip(node), null);
+                    (reader, readerMaySkip, appender) = (at.NodeId, MaySkip(at), null);
                 }
             }
 
-            if (before && reader is not null && appender is null && appends)
+            if (before && reader is not null && appender is null && AddsRows(node))
             {
                 appender = node.NodeId;
             }
@@ -1861,6 +2226,12 @@ public sealed partial class PlanBuilder
             return $"attach the tap after a node after '{last}' that reads '{name}': the rows '{last}' or its fallback appends have no value for it";
         }
 
+        if (unsure is not null)
+        {
+            return $"make '{unsure.NodeId}', which reads '{name}', a node of its own and attach the tap after it: "
+                + $"it does not run wherever '{unsure.BranchOf}' does, and a tap attaches after a node, not a branch";
+        }
+
         string? fallbackReader = null;
         foreach (var (id, fallback) in fallbacks)
         {
@@ -1880,6 +2251,9 @@ public sealed partial class PlanBuilder
             MarkFetched(reads, features);
             return reads.Contains(feature);
         }
+
+        bool AddsRows(CompiledNode node) => IsRowSource(node) || (node.OnFailure == FailurePolicy.Fallback && node.FallbackNodeId is { } id
+            && fallbacks.TryGetValue(id, out var fallback) && Appends(fallback));
     }
 
     private void MarkSymbols(HashSet<int> fetched, CompiledExpression? expression)
@@ -2409,28 +2783,35 @@ public sealed partial class PlanBuilder
         }
     }
 
-    private static (CompiledNode Node, CompiledNode? Fallback) Branches(CompiledNode node, IReadOnlyDictionary<string, CompiledNode> fallbacks) =>
+    private static (CompiledNode Node, CompiledNode? Fallback) WithFallback(CompiledNode node, IReadOnlyDictionary<string, CompiledNode> fallbacks) =>
         (node, node.OnFailure == FailurePolicy.Fallback && fallbacks.TryGetValue(node.FallbackNodeId!, out var fallback) ? fallback : null);
 
-    private static bool Dependent((CompiledNode Node, CompiledNode? Fallback) a, (CompiledNode Node, CompiledNode? Fallback) b)
+    /// <param name="together">The two are a node and its branch, or two branches of one node: each runs on a view of
+    /// its own, so what they do to the rows does not make them depend on each other, nor two row sources writing one
+    /// column (each writes the rows it brings).</param>
+    private static bool Dependent((CompiledNode Node, CompiledNode? Fallback) a, (CompiledNode Node, CompiledNode? Fallback) b, bool together)
     {
         return Either(a.Node, b.Node)
             || (a.Fallback is { } fa && (Either(fa, b.Node) || (b.Fallback is { } fb1 && Either(fa, fb1))))
             || (b.Fallback is { } fb && Either(a.Node, fb));
 
-        static bool Either(CompiledNode x, CompiledNode y) => DependsOn(x, y) || DependsOn(y, x);
+        bool Either(CompiledNode x, CompiledNode y) => DependsOn(x, y, together) || DependsOn(y, x, together);
     }
 
-    private static bool DependsOn(CompiledNode reader, CompiledNode writer)
+    private static bool DependsOn(CompiledNode reader, CompiledNode writer, bool together)
     {
-        if (reader.HasRowEffects || writer.HasRowEffects)
+        if (!together && (reader.HasRowEffects || writer.HasRowEffects))
         {
             return true;
         }
 
         foreach (var output in writer.Outputs)
         {
-            if (reader.ReadColumns.IndexOf(output.LogicalId) >= 0 || Writes(reader, output.LogicalId))
+            // Together, each reads the versions from before all of them: one pinned to an earlier node is not the writer's.
+            var reads = together
+                ? reader.CurrentReads.IndexOf(output.LogicalId) >= 0 || reader.VersionReads.IndexOf(new VersionRead(writer.NodeId, output.LogicalId)) >= 0
+                : reader.ReadColumns.IndexOf(output.LogicalId) >= 0;
+            if (reads || (Writes(reader, output.LogicalId) && !(together && IsRowSource(reader) && IsRowSource(writer))))
             {
                 return true;
             }

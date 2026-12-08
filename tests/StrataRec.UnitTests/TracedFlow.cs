@@ -29,14 +29,17 @@ internal sealed class TracedFlow : IDisposable
     private readonly Activity? _initial;
     private readonly ListenerStage _stage;
     private readonly string? _failing;
+    private readonly Action<string>? _stopped;
     private readonly string _root = "traced-flow-" + Guid.NewGuid().ToString("N");
     private ActivityTraceId _trace;
     private int _thrown;
 
-    public TracedFlow(ListenerStage stage = ListenerStage.None, string? failing = null)
+    /// <param name="stopped">Called with the name of each span of the flow that stops, on the thread that stops it.</param>
+    public TracedFlow(ListenerStage stage = ListenerStage.None, string? failing = null, Action<string>? stopped = null)
     {
         _stage = stage;
         _failing = failing;
+        _stopped = stopped;
         _initial = Activity.Current;
         _listener = new ActivityListener
         {
@@ -68,6 +71,7 @@ internal sealed class TracedFlow : IDisposable
             {
                 if (span.TraceId == _trace)
                 {
+                    _stopped?.Invoke(span.OperationName);
                     Fail(ListenerStage.Stop, span.OperationName);
                 }
             },
