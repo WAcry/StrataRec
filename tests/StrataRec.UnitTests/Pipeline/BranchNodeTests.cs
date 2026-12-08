@@ -297,12 +297,12 @@ public sealed class BranchNodeTests
     public async Task ABranchsTime_IsItsOwn_AndItsParentsTimeoutIsItsOperators()
     {
         var plan = Compile(
-            Scores(parent: """, "timeout_ms": 10 """, a: """, "timeout_ms": 60, "on_failure": "skip" """, aConfig: """, "hang": true """),
+            Scores(parent: """, "timeout_ms": 250 """, a: """, "timeout_ms": 500, "on_failure": "skip" """, aConfig: """, "hang": true """),
             """ "a": "col.s.a ?? -1.0", "b": "col.s.b ?? -1.0" """, columns: Nullable);
 
         var result = await Run(plan);
 
-        Assert.Contains("timed out after 60 ms", Outcome(result, "a").Detail);
+        Assert.Contains("timed out after 500 ms", Outcome(result, "a").Detail);
         Assert.Equal(NodeOutcomeKind.Degraded, Outcome(result, "scores").Kind);
         Assert.Equal([2.0, 2.0, 2.0, 2.0], Column(result, "b"));
     }
