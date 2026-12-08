@@ -21,7 +21,8 @@ public sealed class PipelineScorerEndToEndTests
           "entity_key_type": "int64",
           "request_schema": { "user_id": { "type": "int64?" }, "country": { "type": "string?" },
                               "ad_ids": { "type": "list<int64>" }, "ad_bids": { "type": "list<float64>" }, "ad_kinds": { "type": "list<string>" },
-                              "slot": { "type": "string" } },
+                              "slot": { "type": "string" }, "flags": { "type": "list<bool>?" },
+                              "more_ids": { "type": "list<int64>?" }, "most_ids": { "type": "list<int64>?" } },
           "columns": { "score": { "type": "float64", "default": 0.0 } },
           "param_schema": { "top_k": { "type": "int64", "min": 1, "max": 100 } },
           "params": { "top_k": 50 },
@@ -32,7 +33,8 @@ public sealed class PipelineScorerEndToEndTests
             "score": { "order": 200, "op": "ExpressionScorer@1", "config": { "output_col": "score", "expr": "(col.bid ?? 0.0) * 2.0" } },
             "drop": { "order": 300, "op": "ExpressionFilter@1", "config": { "predicate": "col.entity_id != 5" } }
           },
-          "output": { "limit_param": "top_k", "columns": { "score": "col.score", "position": "col.given.rank", "slot": "ctx.request.slot", "kind": "col.kind" } }
+          "output": { "limit_param": "top_k", "columns": { "score": "col.score", "position": "col.given.rank", "slot": "ctx.request.slot", "kind": "col.kind",
+                                                       "sent": "ctx.request.ad_ids" } }
         }
         """;
 
@@ -42,7 +44,7 @@ public sealed class PipelineScorerEndToEndTests
           "entity_key_type": "int64",
           "request_schema": { "user_id": { "type": "int64?" }, "country": { "type": "string?" } },
           "columns": { "bid": { "type": "float32", "default": 0.0 }, "ad_score": { "type": "float64?" }, "ad_position": { "type": "int64?" },
-                       "ad_slot": { "type": "string?" }, "ad_kind": { "type": "string?" } },
+                       "ad_slot": { "type": "string?" }, "ad_kind": { "type": "string?" }, "ad_sent": { "type": "list<float32>?" } },
           "param_schema": { "recall_quotas": { "type": "map<string,int64>", "min": 0, "max": 1000 }, "top_k": { "type": "int64", "min": 1, "max": 100 } },
           "params": { "recall_quotas": { "popular": 3 }, "top_k": 50 },
           "nodes": {
@@ -51,16 +53,17 @@ public sealed class PipelineScorerEndToEndTests
             "ads": { "order": 300, "op": "PipelineScorer@1", "where": "WHERE", "on_failure": "ON_FAILURE", "config": { CONFIG } }
           },
           "output": { "limit_param": "top_k",
-                      "columns": { "score": "col.ad_score ?? -1.0", "position": "col.ad_position ?? -1", "slot": "col.ad_slot ?? ''", "kind": "col.ad_kind ?? ''" } }
+                      "columns": { "score": "col.ad_score ?? -1.0", "position": "col.ad_position ?? -1", "slot": "col.ad_slot ?? ''", "kind": "col.ad_kind ?? ''",
+                                  "sent": "col.ad_sent" } }
         }
         """;
 
-    private const string Config = """
+    internal const string Config = """
         "pipeline": "ad_scoring", "inputs": { "ad_ids": "col.entity_id", "ad_bids": "col.bid", "ad_kinds": "col.item.category", "slot": "'feed'" },
-        "columns": { "ad_score": "score", "ad_position": "position", "ad_slot": "slot", "ad_kind": "kind" }
+        "columns": { "ad_score": "score", "ad_position": "position", "ad_slot": "slot", "ad_kind": "kind", "ad_sent": "sent" }
         """;
 
-    private static HomeFeedTestHost Host(string config = Config, string where = "col.entity_id != 8", string onFailure = "fail_request", string adScoring = AdScoring) =>
+    internal static HomeFeedTestHost Host(string config = Config, string where = "col.entity_id != 8", string onFailure = "fail_request", string adScoring = AdScoring) =>
         HomeFeedTestHost.LoadModified(root =>
         {
             File.WriteAllText(Path.Combine(root, "pipelines", "ad_scoring.jsonc"), adScoring);
@@ -74,7 +77,7 @@ public sealed class PipelineScorerEndToEndTests
             }
         });
 
-    private static RecEngine Engine(HomeFeedTestHost host, params string[] pipelines)
+    internal static RecEngine Engine(HomeFeedTestHost host, params string[] pipelines)
     {
         var engine = new RecEngine(new PlanEnvironment { BaseDirectory = host.Root });
         foreach (var id in pipelines.Length == 0 ? ["ad_scoring", "page"] : pipelines)
@@ -89,7 +92,7 @@ public sealed class PipelineScorerEndToEndTests
         return engine;
     }
 
-    private static RecRequest Request(DebugOptions? debug = null) => new()
+    internal static RecRequest Request(DebugOptions? debug = null) => new()
     {
         PipelineId = "page",
         RequestId = "req-ads",
@@ -112,6 +115,10 @@ public sealed class PipelineScorerEndToEndTests
         Assert.True(page.Succeeded, page.Error);
         Assert.Equal([(5L, -1.0, -1L, "", ""), (8, -1, -1, "", ""), (11, 11, 2, "feed", "music")], Rows(page)); // 5 was sent first, and dropped there
         Assert.Equal(["page/ads#0"], page.Calls!.Select(c => c.CalledBy));
+        var sent = page.Items.Single(i => i.Id.Int64Value == 11).Columns["sent"]; // the callee's list<int64>, held as list<float32>
+        Assert.True(sent.IsFloat32List);
+        Assert.Equal([5.0, 11.0], sent.AsFloat64List().ToArray());
+        Assert.All(page.Items.Where(i => i.Id.Int64Value != 11), i => Assert.True(i.Columns["sent"].IsMissing));
     }
 
     [Fact]
@@ -168,7 +175,7 @@ public sealed class PipelineScorerEndToEndTests
     [InlineData("\"ad_score\": \"score\"", "\"ad_score\": \"scores\"", "PIPELINE_CALL_OUTPUT", "/nodes/ads/config/columns/ad_score")]
     [InlineData("\"ad_score\": \"score\"", "\"ad_score\": \"slot\"", "PIPELINE_CALL_OUTPUT", "/nodes/ads/config/columns/ad_score")]
     [InlineData("\"pipeline\": \"ad_scoring\"", "\"pipeline\": \"ad_score\"", "PIPELINE_CALL_UNKNOWN", "/nodes/ads/config/pipeline")]
-    [InlineData("\"columns\": { \"ad_score\": \"score\", \"ad_position\": \"position\", \"ad_slot\": \"slot\", \"ad_kind\": \"kind\" }", "\"columns\": { }", "PIPELINE_SCORER_CONFIG",
+    [InlineData("\"columns\": { \"ad_score\": \"score\", \"ad_position\": \"position\", \"ad_slot\": \"slot\", \"ad_kind\": \"kind\", \"ad_sent\": \"sent\" }", "\"columns\": { }", "PIPELINE_SCORER_CONFIG",
         "/nodes/ads/config/columns")]
     public void ACallThatDoesNotFit_IsRefusedWhereItIsWritten(string from, string to, string code, string pointer)
     {
@@ -178,6 +185,24 @@ public sealed class PipelineScorerEndToEndTests
 
         Assert.True(errors.Count == 1, string.Join("\n", errors));
         Assert.Equal((code, pointer), (errors[0].Code, errors[0].Pointer));
+    }
+
+    [Theory]
+    [InlineData("\"ad_ids\": \"col.entity_id\"", "\"ad_ids\": \"X\"", "col.ad_position")]
+    [InlineData("\"ad_bids\": \"col.bid\"", "\"ad_bids\": \"X\"", "col.ad_score")]
+    [InlineData("\"ad_kinds\": \"col.item.category\"", "\"ad_kinds\": \"X\"", "col.ad_slot")]
+    [InlineData("\"slot\": \"'feed'\"", "\"slot\": \"'feed'\", \"flags\": \"X\"", "col.ad_score > 0.0")]
+    public void AnInputThatMayBeMissing_IsRefused_WithADefaultOfItsType(string from, string to, string expression)
+    {
+        Assert.Contains(from, Config, StringComparison.Ordinal);
+        string With(string value) => Config.Replace(from, to.Replace("X", value, StringComparison.Ordinal), StringComparison.Ordinal);
+
+        var error = Assert.Single(Errors(Host(With(expression))));
+        Assert.Equal("PIPELINE_CALL_INPUT", error.Code);
+        var hint = error.Hint ?? "";
+        var example = hint[(hint.LastIndexOf("such as ", StringComparison.Ordinal) + "such as ".Length)..];
+
+        Assert.Empty(Errors(Host(With($"({expression}) ?? {example}"))));
     }
 
     [Fact]
@@ -196,5 +221,34 @@ public sealed class PipelineScorerEndToEndTests
         var diagnostics = new DiagnosticBag();
         var compilation = PlanCompiler.Compile(host.Workspace.CreateCompileRequest("page", "local", diagnostics)!, host.Environment);
         return compilation.Diagnostics.Where(d => d.IsError).ToList();
+    }
+}
+
+/// <summary>Measured with the process's meter: not beside tests that run requests of their own.</summary>
+[Collection(ProcessWideListenersCollection.Name)]
+public sealed class PipelineScorerMemoryTests
+{
+    private const string Given = "\"ad_ids\": \"[5, 11]\", \"ad_bids\": \"[1.0, 2.0]\", \"ad_kinds\": \"['a', 'b']\", \"slot\": \"'feed'\"";
+
+    [Theory]
+    [InlineData("", ", \"more_ids\": \"col.entity_id\", \"most_ids\": \"col.entity_id\"")] // read from the column's storage
+    [InlineData(", \"more_ids\": \"col.entity_id + 1\"", ", \"more_ids\": \"col.entity_id + 1\", \"most_ids\": \"col.entity_id * 2\"")] // one buffer of int64s serves both
+    public async Task AnotherInputOfTheRows_RentsNoBufferOfItsOwn(string inputs, string moreInputs)
+    {
+        Assert.Equal(await Rented(inputs), await Rented(moreInputs));
+    }
+
+    private static async Task<double> Rented(string inputs)
+    {
+        const string rowInputs = "\"ad_ids\": \"col.entity_id\", \"ad_bids\": \"col.bid\", \"ad_kinds\": \"col.item.category\", \"slot\": \"'feed'\"";
+        Assert.Contains(rowInputs, PipelineScorerEndToEndTests.Config, StringComparison.Ordinal);
+        var config = PipelineScorerEndToEndTests.Config.Replace(rowInputs, Given + inputs, StringComparison.Ordinal);
+        var engine = PipelineScorerEndToEndTests.Engine(PipelineScorerEndToEndTests.Host(config));
+        using var capture = new MetricCapture();
+        var page = await engine.ExecuteAsync(PipelineScorerEndToEndTests.Request(), TestContext.Current.CancellationToken);
+        Assert.True(page.Succeeded, page.Error);
+
+        return Assert.Single(capture.Of(StrataRec.Core.Diagnostics.StrataRecMetrics.Names.RequestMemoryRented),
+            m => (string?)m.Tags[StrataRec.Core.Diagnostics.StrataRecTags.Pipeline] == "page").Value;
     }
 }

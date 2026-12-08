@@ -1377,7 +1377,7 @@
                       "type": "string"
                     },
                     "inputs": {
-                      "description": "Inputs to pass: the called pipeline's input name → an expression. One that reads the row (col.*) is passed as a list of its values on the rows the node works on, in rank order, such as { \"ad_ids\": \"col.entity_id\", \"ad_bids\": \"col.bid ?? 0\" }: a list has no missing elements, so such an expression may not be missing, and is not a list itself. One that does not read the row is passed as its value, such as { \"slot\": \"'feed'\" }. Every other input the called pipeline declares gets this request's input of the same name, when it has one.",
+                      "description": "Inputs to pass: the called pipeline's input name → an expression. One that reads the row (col.*) is passed as a list of its values on the rows the node works on, in rank order, such as { \"ad_ids\": \"col.entity_id\", \"ad_bids\": \"col.bid ?? 0.0\" }: a list has no missing elements, so such an expression may not be missing, and is not a list itself. One that does not read the row is passed as its value, such as { \"slot\": \"'feed'\" }. Every other input the called pipeline declares gets this request's input of the same name, when it has one.",
                       "type": [
                         "object",
                         "null"

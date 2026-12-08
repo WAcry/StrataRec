@@ -1393,7 +1393,7 @@ public sealed partial class PlanBuilder
         {
             foreach (var read in node.VersionReads)
             {
-                ValidateVersionRead(read, "Node", node.NodeId, node.Pointer, Pins(node.Where, read) ? "/where" : "/config", ordered, fallbacks, artifact);
+                ValidateVersionRead(read, "Node", node.NodeId, node.Pointer, PinnedAt(node, read), ordered, fallbacks, artifact);
             }
         }
 
@@ -1776,17 +1776,18 @@ public sealed partial class PlanBuilder
         }
     }
 
-    private static bool Pins(CompiledExpression? expression, VersionRead read)
+    /// <summary>Where a node's config pins the version it reads: its <c>where</c>, or the rest of its config.</summary>
+    private static string PinnedAt(CompiledNode node, VersionRead read)
     {
-        foreach (var symbol in expression?.Reads ?? [])
+        foreach (var symbol in node.Where?.Reads ?? [])
         {
             if (symbol is { Kind: SymbolKind.Column, FixedSlot: >= 0 } && symbol.Id == read.Logical && symbol.Name.EndsWith("@" + read.Node, StringComparison.Ordinal))
             {
-                return true;
+                return "/where";
             }
         }
 
-        return false;
+        return "/config";
     }
 
     private string? FirstParam(CompiledExpression expression)

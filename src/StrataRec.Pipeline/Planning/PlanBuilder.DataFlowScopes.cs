@@ -782,7 +782,7 @@ public sealed partial class PlanBuilder
                 {
                     if (pins.Add((id, read.Node)))
                     {
-                        Scope($"node '{id}' reading the version of '{read.Node}'", node.Pointer + "/config",
+                        Scope($"node '{id}' reading the version of '{read.Node}'", node.Pointer + PinnedAt(node, read),
                             new SortedSet<string>(StringComparer.Ordinal) { id, read.Node }, alone: true);
                     }
                 }

@@ -374,6 +374,24 @@ public sealed class WhereTests
     }
 
     [Fact]
+    public void TooManyCombinations_ForAVersionReadOnlyInWhere_AreRefused_AtWhere()
+    {
+        var compilation = TryCompile($$"""
+            {{Seed}},
+            "w": { "order": 200, "op": "Write@1", "config": { "column": "c", "value": 1 } },
+            "n": { "order": 300, "op": "ExpressionFilter@1", "where": "(col.c@w ?? 0.0) > 0.0", "config": { "predicate": "true" } }
+            """, """ "w": "col.item.weight" """, columns: """ "c": { "type": "float64?" } """, experiments:
+            [
+                ("value", """ { "nodes": { "w": { "config": { "value": 2 } } } } """),
+                ("slow", """ { "nodes": { "w": { "timeout_ms": 100 } } } """),
+                ("late", """ { "nodes": { "n": { "timeout_ms": 100 } } } """),
+            ], maxChecks: 4);
+
+        var error = Assert.Single(compilation.Diagnostics, d => d.IsError);
+        Assert.Equal(("COMBINATION_CHECK_LIMIT", "/nodes/n/where"), (error.Code, error.Pointer));
+    }
+
+    [Fact]
     public void AnArmThatAddsWhere_ToANodeWhoseFallbackOrdersRows_IsRefused()
     {
         var compilation = TryCompile($$"""

@@ -1,6 +1,7 @@
 using StrataRec.Artifacts.Json;
 using StrataRec.Core.Columns;
 using StrataRec.Core.Keys;
+using StrataRec.Core.Memory;
 using StrataRec.Core.Types;
 using StrataRec.Core.Values;
 using StrataRec.Expressions;
@@ -16,7 +17,7 @@ public sealed class PipelineScorerConfig
     /// <summary>
     /// Inputs to pass: the called pipeline's input name → an expression. One that reads the row (<c>col.*</c>) is passed
     /// as a list of its values on the rows the node works on, in rank order, such as
-    /// <c>{ "ad_ids": "col.entity_id", "ad_bids": "col.bid ?? 0" }</c>: a list has no missing elements, so such an
+    /// <c>{ "ad_ids": "col.entity_id", "ad_bids": "col.bid ?? 0.0" }</c>: a list has no missing elements, so such an
     /// expression may not be missing, and is not a list itself. One that does not read the row is passed as its value,
     /// such as <c>{ "slot": "'feed'" }</c>. Every other input the called pipeline declares gets this request's input of
     /// the same name, when it has one.
@@ -50,7 +51,7 @@ public sealed class PipelineScorerFactory : IOperatorFactory
         }
 
         var ok = context.CallReadsKeys(call, "/pipeline", context.Schema.KeyType);
-        var inputs = new List<(string Name, CompiledExpression Expression, ColumnType Element)>();
+        var inputs = new List<Input>();
         foreach (var name in Sorted(config.Inputs))
         {
             var key = "/inputs/" + JsonPointer.Escape(name);
@@ -65,7 +66,7 @@ public sealed class PipelineScorerFactory : IOperatorFactory
             if (!expression.IsRowDependent)
             {
                 ok &= context.TryCallInput(call, name, key, type);
-                inputs.Add((name, expression, default));
+                inputs.Add(new Input(name, expression, default, null));
             }
             else if (type.IsList)
             {
@@ -76,13 +77,14 @@ public sealed class PipelineScorerFactory : IOperatorFactory
             else if (type.Nullable)
             {
                 context.Error(key, "PIPELINE_CALL_INPUT", $"Input '{name}' reads the row and may be missing ({type}): it is passed as a list of its values, one per row, which has no missing elements.",
-                    $"give the rows without a value one, e.g. '{expression.Source} ?? 0'");
+                    $"give the rows without a value one with '??', such as {Example(type)}");
                 ok = false;
             }
             else
             {
                 ok &= context.TryCallInput(call, name, key, ColumnType.List(type.Kind));
-                inputs.Add((name, expression, type));
+                var column = expression.ColumnReference is { } symbol ? new ColumnRef(symbol.Id, symbol.FixedSlot, symbol.Type, symbol.Name) : (ColumnRef?)null;
+                inputs.Add(new Input(name, expression, type, column));
             }
         }
 
@@ -117,6 +119,14 @@ public sealed class PipelineScorerFactory : IOperatorFactory
         return ok ? new PipelineScorer(call, [.. inputs], [.. columns]) : null;
     }
 
+    private static string Example(ColumnType type) => type.Kind switch
+    {
+        StorageKind.Bool => "false",
+        StorageKind.Int32 or StorageKind.Int64 => "0",
+        StorageKind.Float32 or StorageKind.Float64 => "0.0",
+        _ => "''",
+    };
+
     private static List<string> Sorted(Dictionary<string, string>? map)
     {
         var names = new List<string>();
@@ -129,10 +139,11 @@ public sealed class PipelineScorerFactory : IOperatorFactory
         return names;
     }
 
-    /// <param name="inputs">An input that reads the row has the type of its elements; one that does not, the default type.</param>
-    private sealed class PipelineScorer(
-        PipelineCall call, (string Name, CompiledExpression Expression, ColumnType Element)[] inputs, (OutputColumn Into, string From)[] columns)
-        : Operator
+    /// <param name="Element">The type of the list's elements, for an input that reads the row; the default type otherwise.</param>
+    /// <param name="Column">The column an input that reads the row is, read from its storage.</param>
+    private readonly record struct Input(string Name, CompiledExpression Expression, ColumnType Element, ColumnRef? Column);
+
+    private sealed class PipelineScorer(PipelineCall call, Input[] inputs, (OutputColumn Into, string From)[] columns) : Operator
     {
         public override async ValueTask ExecuteAsync(OperatorContext context)
         {
@@ -193,7 +204,7 @@ public sealed class PipelineScorerFactory : IOperatorFactory
                     for (var c = 0; c < columns.Length; c++)
                     {
                         var value = returned.Column(from[c])[r];
-                        if (!ColumnValues.TrySet(into[c], rows[sent], value))
+                        if (!value.TryConvert(into[c].Type, out var converted) || !ColumnValues.TrySet(into[c], rows[sent], converted))
                         {
                             context.Fail($"column '{columns[c].From}' of pipeline '{call.PipelineId}' returned {value}, which '{columns[c].Into.Name}' ({columns[c].Into.Type}) cannot hold");
                             return;
@@ -210,20 +221,18 @@ public sealed class PipelineScorerFactory : IOperatorFactory
         /// <summary>The inputs the call passes; null after failing the node, for a row without a value.</summary>
         private RequestInputs? Given(OperatorContext context, ReadOnlySpan<int> rows)
         {
-            var eval = context.EvalContext;
             var given = new RequestInputs(inputs.Length);
-            var capacity = Math.Max(1, context.Table.StorageCapacity);
-            foreach (var (name, expression, element) in inputs)
+            List<ColumnBuffer>? evaluated = null;
+            foreach (var (name, expression, element, column) in inputs)
             {
                 if (!expression.IsRowDependent)
                 {
-                    given.Set(name, expression.EvaluateScalar(eval));
+                    given.Set(name, expression.EvaluateScalar(context.EvalContext));
                     continue;
                 }
 
-                var values = ColumnBuffer.Create(expression.ResultType.AsNullable(), capacity, context.Memory);
-                expression.Evaluate(eval, rows, values);
-                if (List(element, values, rows) is not { } list)
+                var values = column is { } c && context.Read(c) is { } storage ? storage : Evaluate(context, expression, rows, ref evaluated);
+                if (List(element, values, rows, context.Memory) is not { } list)
                 {
                     context.Fail($"input '{name}' ('{expression.Source}') has no value on a row, and a list has no missing elements");
                     return null;
@@ -235,7 +244,32 @@ public sealed class PipelineScorerFactory : IOperatorFactory
             return given;
         }
 
-        private static ScalarValue? List(ColumnType element, ColumnBuffer values, ReadOnlySpan<int> rows)
+        /// <summary>Evaluates into the buffer of its type: a buffer holds an input's values only until they are copied
+        /// into its list, so one of a type serves every input of that type.</summary>
+        private static ColumnBuffer Evaluate(OperatorContext context, CompiledExpression expression, ReadOnlySpan<int> rows, ref List<ColumnBuffer>? evaluated)
+        {
+            var type = expression.ResultType.AsNullable();
+            ColumnBuffer? values = null;
+            foreach (var buffer in evaluated ??= [])
+            {
+                if (buffer.Type == type)
+                {
+                    values = buffer;
+                    break;
+                }
+            }
+
+            if (values is null)
+            {
+                values = ColumnBuffer.Create(type, Math.Max(1, context.Table.StorageCapacity), context.Memory);
+                evaluated.Add(values);
+            }
+
+            expression.Evaluate(context.EvalContext, rows, values);
+            return values;
+        }
+
+        private static ScalarValue? List(ColumnType element, ColumnBuffer values, ReadOnlySpan<int> rows, RequestMemory memory)
         {
             for (var i = 0; i < rows.Length; i++)
             {
@@ -264,13 +298,15 @@ public sealed class PipelineScorerFactory : IOperatorFactory
 
                     return ScalarValue.FromInt64List(longs);
                 case StorageKind.Float32:
-                    var floats = new float[rows.Length];
+                    var floats = memory.RentScratch<float>(rows.Length);
                     for (var i = 0; i < rows.Length; i++)
                     {
                         floats[i] = (float)ColumnValues.Get(values, rows[i]).AsFloat64();
                     }
 
-                    return ScalarValue.FromFloat32List(floats);
+                    var list = ScalarValue.FromFloat32List(floats.AsSpan(0, rows.Length));
+                    memory.ReturnScratch(floats);
+                    return list;
                 case StorageKind.Float64:
                     var doubles = new double[rows.Length];
                     for (var i = 0; i < rows.Length; i++)
