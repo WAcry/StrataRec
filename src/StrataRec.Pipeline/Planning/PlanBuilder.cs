@@ -1970,7 +1970,7 @@ public sealed partial class PlanBuilder
     /// Reaching the node fills what its branches read: it fills nothing of its own before them, or the request fails
     /// when that fill does.
     /// </summary>
-    private static bool RunsBranches(CompiledNode parent) => parent.ReadFeatures.IsEmpty || parent.OnFailure == FailurePolicy.FailRequest;
+    private static bool RunsBranches(CompiledNode parent) => parent.FilledFeatures.IsEmpty || parent.OnFailure == FailurePolicy.FailRequest;
 
     /// <summary>What a branch needs of its parent: an operator that runs branches, and takes what this one may do.</summary>
     private void ValidateBranch(CompiledNode branch, CompiledNode? parent, CompiledNode? fallback, string artifact)
@@ -2140,8 +2140,6 @@ public sealed partial class PlanBuilder
         foreach (var node in ordered)
         {
             var before = !later.Contains(node.NodeId);
-            var appends = IsRowSource(node) || (node.OnFailure == FailurePolicy.Fallback && node.FallbackNodeId is { } id
-                && fallbacks.TryGetValue(id, out var fallback) && IsRowSource(fallback));
 
             // A tap attaches after a node of the timeline: what a branch filled is there after its parent, when the
             // branch runs wherever the parent does.
@@ -2161,7 +2159,7 @@ public sealed partial class PlanBuilder
                 // one whose position appends rows only for entered or dropped rows.
                 if (!before)
                 {
-                    if (!appends || scope != TapScope.Survived)
+                    if (!AddsRows(at) || scope != TapScope.Survived)
                     {
                         return $"attach the tap after '{at.NodeId}', the first node after this point that reads '{name}'";
                     }
@@ -2174,7 +2172,7 @@ public sealed partial class PlanBuilder
                 }
             }
 
-            if (before && reader is not null && appender is null && appends)
+            if (before && reader is not null && appender is null && AddsRows(node))
             {
                 appender = node.NodeId;
             }
@@ -2246,6 +2244,9 @@ public sealed partial class PlanBuilder
             MarkFetched(reads, features);
             return reads.Contains(feature);
         }
+
+        bool AddsRows(CompiledNode node) => IsRowSource(node) || (node.OnFailure == FailurePolicy.Fallback && node.FallbackNodeId is { } id
+            && fallbacks.TryGetValue(id, out var fallback) && IsRowSource(fallback));
     }
 
     private void MarkSymbols(HashSet<int> fetched, CompiledExpression? expression)

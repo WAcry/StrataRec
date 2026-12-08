@@ -922,12 +922,25 @@ public sealed partial class PlanBuilder
                             return false;
                         }
 
-                        if (CapturedAfter(c, tapId, v, out var tap))
+                        // What a branch read is filled before any branch of its parent starts, wherever the parent runs
+                        // them: a fill is not published by the parent, it is in the table from then on.
+                        var at = v;
+                        if (v.BranchOf is { } of)
                         {
-                            return tap.Scope != TapScope.Survived || !MayAppend(c, v);
+                            if (MaySkip(v) || !c.TryNode(of, out var parent) || parent is null || !RunsBranches(parent))
+                            {
+                                return false;
+                            }
+
+                            at = parent;
                         }
 
-                        return order < capturedFrom && !MaySkip(v) && Published(c, v) && !MayAppendBetween(c, order, appendsUntil);
+                        if (CapturedAfter(c, tapId, at, out var tap))
+                        {
+                            return tap.Scope != TapScope.Survived || !MayAppend(c, at);
+                        }
+
+                        return order < capturedFrom && !MaySkip(at) && !MayAppendBetween(c, order, appendsUntil);
                     });
                 Scope($"tap '{tapId}' reading feature '{name}'", pointer, deciding, tapId, mayBreak: mayBreak);
 

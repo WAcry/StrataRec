@@ -709,9 +709,10 @@ public sealed class BranchNodeTests
 
     [Theory]
     [InlineData(""", "hang": true """, """, "hang": true """, "a aborted", "b aborted")]
-    [InlineData(""", "fail": true """, """, "hang": true """, "a failed", "b aborted")]
-    // One that saw the caller give up and returned as if it had not: nothing starts after it.
-    [InlineData(""", "fail": true """, """, "ends_once_cancelled": true """, "a failed", "b succeeded")]
+    // Its features failed before any branch started: it failed before the caller gave up.
+    [InlineData(""", "reads": "item.broken" """, """, "hang": true """, "a failed", "b aborted")]
+    // One that saw the caller give up and returned as if it had not.
+    [InlineData(""", "reads": "item.broken" """, """, "ends_once_cancelled": true """, "a failed", "b aborted")]
     public async Task BranchesTheCallerGaveUpOn_AreRecordedAsTheyEnded_AndNoFallbackRuns(string aConfig, string bConfig, string a, string b)
     {
         var started = Meeting.Of(1);
@@ -744,6 +745,45 @@ public sealed class BranchNodeTests
         var recorded = await RecordedUntilTheCallerGaveUp(plan, started);
 
         Assert.Equal(["seed succeeded", a, "b succeeded", "scores aborted"], recorded);
+    }
+
+    [Theory]
+    // A node whose operator returned as if it had not seen the caller give up.
+    [InlineData("""
+        "scores": { "order": 200, "op": "Meet@1", "config": { "column": "s.a", "group": "{0}", "ends_once_cancelled": true } }
+        """, "scores aborted")]
+    // One that failed: its fallback does not start.
+    [InlineData("""
+        "scores": { "order": 200, "op": "Meet@1", "on_failure": "fallback", "fallback": "backup",
+                    "config": { "column": "s.a", "group": "{0}", "ends_once_cancelled": true, "fail": true } },
+        "backup": { "role": "fallback", "op": "Meet@1", "config": { "column": "s.a", "group": "{1}" } }
+        """, "scores aborted")]
+    // A parent after its branches ended: what they wrote is not published either.
+    [InlineData("""
+        "scores": { "order": 200, "op": "Stuck@1", "config": { "group": "{0}", "then": "returns" } },
+        "a": { "role": "branch", "of": "scores", "op": "Meet@1", "config": { "column": "s.a" } }
+        """, "a succeeded, scores aborted")]
+    [InlineData("""
+        "scores": { "order": 200, "op": "Stuck@1", "on_failure": "fallback", "fallback": "backup", "config": { "group": "{0}", "then": "fails" } },
+        "a": { "role": "branch", "of": "scores", "op": "Meet@1", "config": { "column": "s.a" } },
+        "backup": { "role": "fallback", "op": "Drop@1", "config": { "ids": [], "group": "{1}" } }
+        """, "a succeeded, scores aborted")]
+    // The fallback of a branch: the fallback of the next one does not start.
+    [InlineData("""
+        "scores": { "order": 200, "op": "ParallelColumns@1" },
+        "a": { "role": "branch", "of": "scores", "op": "Meet@1", "on_failure": "fallback", "fallback": "a_backup", "config": { "column": "s.a", "fail": true } },
+        "b": { "role": "branch", "of": "scores", "op": "Meet@1", "on_failure": "fallback", "fallback": "b_backup", "config": { "column": "s.b", "fail": true } },
+        "a_backup": { "role": "fallback", "op": "Meet@1", "config": { "column": "s.a", "group": "{0}", "ends_once_cancelled": true } },
+        "b_backup": { "role": "fallback", "op": "Meet@1", "config": { "column": "s.b", "group": "{1}" } }
+        """, "a aborted, b failed, scores aborted")]
+    public async Task AnAttemptThatEndsAfterTheCallerGaveUp_CommitsNothing_AndNothingStartsAfterIt(string nodes, string recorded)
+    {
+        var (started, after) = (Meeting.Of(1), Meeting.Of(1));
+        var plan = Compile($"{Seed}, {nodes.Replace("{0}", started, StringComparison.Ordinal).Replace("{1}", after, StringComparison.Ordinal)}",
+            """ "id": "col.entity_id" """, columns: Nullable);
+
+        Assert.Equal(["seed succeeded", .. recorded.Split(", ")], await RecordedUntilTheCallerGaveUp(plan, started));
+        Assert.False(Meeting.Everyone(after).IsCompleted, "an attempt started after the caller gave up");
     }
 
     private static async Task<IEnumerable<string>> RecordedUntilTheCallerGaveUp(ExecutionPlan plan, string started)
@@ -814,6 +854,8 @@ public sealed class BranchNodeTests
     [InlineData(""" "op": "ParallelColumns@1", "on_failure": "skip" """, """ "attach": { "output": true } """)]
     [InlineData(""" "op": "ParallelColumns@1", "on_failure": "fallback", "fallback": "nothing" """, """ "attach": { "after": "scores" } """)]
     [InlineData(""" "op": "SumOf@1", "config": { "column": "s.a", "into": "s.b", "reads": "col.item.price > 0" } """, """ "attach": { "output": true } """)]
+    // What the parent reads it waits for itself: nothing it fills before its branches can fail.
+    [InlineData(""" "op": "Awaits@1", "on_failure": "skip" """, """ "attach": { "output": true } """)]
     public async Task ATap_LogsAFeatureABranchRead_WhereTheBranchHasRun(string scores, string attach)
     {
         var compilation = TryCompile(TapOfABranchFeature(scores), """ "id": "col.entity_id" """, columns: Nullable, taps: $$"""
@@ -840,6 +882,9 @@ public sealed class BranchNodeTests
     // The parent fills a feature of its own first: where that fails and is skipped, its branches never ran.
     [InlineData(""" "op": "SumOf@1", "config": { "column": "s.a", "into": "s.b", "reads": "col.item.price > 0" }, "on_failure": "skip" """, "",
         """ "output": true """, "make 'a'")]
+    // The fallback of the parent appends rows the branch never saw.
+    [InlineData(""" "op": "ParallelColumns@1", "on_failure": "fallback", "fallback": "more" """, "", """ "after": "seed" """,
+        "attach the tap after a node after 'scores' that reads 'item.weight'")]
     public void ATap_IsRefusedAFeatureABranchRead_WhereTheBranchMayNotHaveRun(string scores, string branch, string attach, string hint)
     {
         var compilation = TryCompile(TapOfABranchFeature(scores, branch), """ "id": "col.entity_id" """, columns: Nullable, taps: $$"""
@@ -854,7 +899,60 @@ public sealed class BranchNodeTests
     private static string TapOfABranchFeature(string scores, string branch = "") => $$"""
         {{Seed}}, "scores": { "order": 200, {{scores}} },
         "a": { "role": "branch", "of": "scores", "op": "ExpressionScorer@1", "config": { "output_col": "s.a", "expr": "col.item.weight * 1.0" } {{branch}} },
-        "nothing": { "role": "fallback", "op": "ParallelColumns@1" }
+        "nothing": { "role": "fallback", "op": "ParallelColumns@1" },
+        "more": { "role": "fallback", "op": "ListSource@1", "config": { "ids": "[8]", "max_items": 1 } }
+        """;
+
+    [Theory]
+    // The parents run in every request: each branch filled the feature before the output.
+    [InlineData(Columns + """, "on_failure": "skip" """, """ "output": true """)]
+    // The parents may be skipped: the branch of the last one filled it where the tap after it is captured.
+    [InlineData(Columns + """, "when": "(ctx.request.user ?? '') == ''" """, """ "after": "p4" """)]
+    public void ArmsThatChangeOnlyHowBranchesScore_LeaveTheFeatureATapLogsFilled_WithoutCheckingEveryCombination(string parent, string attach)
+    {
+        var compilation = TryCompile(ThreeScoringParents(parent), """ "id": "col.entity_id" """, columns: ThreeScores, taps: $$"""
+            "t": { "attach": { {{attach}} }, "group": "all", "columns": { "w": "col.item.weight" } }
+            """, experiments: Arms(Doubles), maxCombinationsChecked: 4);
+
+        Assert.True(compilation.Succeeded, string.Join("\n", compilation.Diagnostics));
+    }
+
+    [Theory]
+    // A branch that runs in every request fills the feature before the output: all three gated, none does.
+    [InlineData(Columns, """ "r{i}": { "min_remaining_ms": 1 } """, """ "output": true """)]
+    // So does the branch of a parent that runs in every request.
+    [InlineData(Columns, """ "p{i}": { "min_remaining_ms": 1 } """, """ "output": true """)]
+    // And of a parent whose own fill cannot fail without failing the request.
+    [InlineData(Sums, """ "p{i}": { "on_failure": "skip" } """, """ "output": true """)]
+    public void ArmsThatTakeAwayWhatABranchFilled_AreRefused_ForTheFeatureATapLogs(string parent, string patch, string attach)
+    {
+        var compilation = TryCompile(ThreeScoringParents(parent), """ "id": "col.entity_id" """, columns: ThreeScores, taps: $$"""
+            "t": { "attach": { {{attach}} }, "group": "all", "columns": { "w": "col.item.weight" } }
+            """, experiments: Arms(patch), maxCombinationsChecked: 4);
+
+        Assert.Equal("TAP_FEATURE_NOT_FETCHED", Assert.Single(compilation.Diagnostics, d => d.IsError).Code);
+    }
+
+    private const string Doubles = """ "r{i}": { "config": { "expr": "col.item.weight * 2.0" } } """;
+
+    /// <summary>One experiment per parent, each patching its nodes ({i}).</summary>
+    private static (string, string)[] Arms(string patch) =>
+        [.. Enumerable.Range(2, 3).Select(i => ($"arm{i}", $$""" { "nodes": { {{patch.Replace("{i}", $"{i}", StringComparison.Ordinal)}} } } """))];
+
+    private const string Columns = """ "op": "ParallelColumns@1" """;
+
+    private const string Sums = """ "op": "SumOf@1", "config": { "column": "s{i}", "into": "t{i}", "reads": "col.item.price > 0" } """;
+
+    private const string ThreeScores = """
+        "s2": { "type": "float64?" }, "s3": { "type": "float64?" }, "s4": { "type": "float64?" },
+        "t2": { "type": "float64?" }, "t3": { "type": "float64?" }, "t4": { "type": "float64?" }
+        """;
+
+    private static string ThreeScoringParents(string parent) => $"{Seed}, {Scoring(2, parent)}, {Scoring(3, parent)}, {Scoring(4, parent)}";
+
+    private static string Scoring(int i, string parent) => $$"""
+        "p{{i}}": { "order": {{i}}00, {{parent.Replace("{i}", $"{i}", StringComparison.Ordinal)}} },
+        "r{{i}}": { "role": "branch", "of": "p{{i}}", "op": "ExpressionScorer@1", "config": { "output_col": "s{{i}}", "expr": "col.item.weight * 1.0" } }
         """;
 
     [Fact]
@@ -872,16 +970,19 @@ public sealed class BranchNodeTests
             {{Seed}}, "scores": { "order": 200, "op": "ParallelColumns@1" },
             "a": { "role": "branch", "of": "scores", "op": "CompositeMultiplierScorer@1",
                    "config": { "output_col": "s.a", "base_expr": "col.item.weight * 2.0", "addends": { "one": "1.0" } } },
+            {{Branch("a2", "s.c", 3, node: """, "on_failure": "fallback", "fallback": "a2_backup" """, config: """, "fail": true """)}},
+            "a2_backup": { "role": "fallback", "op": "Meet@1", "config": { "column": "s.c", "value": 4.0 } },
             {{Branch("b", "s.b", 2, node: """, "when": "(ctx.request.user ?? '') == 'x'" """)}}
             """, """ "a": "col.s.a" """, columns: Nullable);
 
         var steps = (await Explain(plan, 1)).Steps;
 
-        Assert.Equal(["seed", "a of scores", "b of scores", "scores"], steps.Select(Name));
+        // The fallback of 'a2' ran after 'b' ended: the steps of a branch stay together, in branch order.
+        Assert.Equal(["seed", "a of scores", "a2 of scores", "a2_backup of scores", "b of scores", "scores"], steps.Select(Name));
         Assert.Equal(["item.weight=10", "s.a=21"], steps[1].Values.Select(v => $"{v.Name}={v.Value}"));
         Assert.Equal(["base=20", "addend.one=1"], steps[1].Terms.Select(v => $"{v.Name}={v.Value}"));
-        Assert.Equal((ExplainStepKind.Skipped, 0), (steps[2].Kind, steps[2].Values.Count));
-        Assert.Empty(steps[3].Values);
+        Assert.Equal((ExplainStepKind.Skipped, 0), (steps[4].Kind, steps[4].Values.Count));
+        Assert.Empty(steps[5].Values);
     }
 
     [Fact]
@@ -991,8 +1092,9 @@ public sealed class BranchNodeTests
     {
         var root = Directory.CreateTempSubdirectory("stratarec-branches-").FullName;
         Write(root, "catalog/c.jsonc", """
-            { "catalog_id": "c", "entities": { "item": { "key": "col.entity_id" } },
+            { "catalog_id": "c", "entities": { "item": { "key": "col.entity_id" }, "user": { "key": "ctx.request.user" } },
               "features": { "item.weight": { "type": "int64", "source": "items", "field": "weight", "default": 0 },
+                            "user.weight": { "type": "int64", "source": "items", "field": "weight", "default": 0 },
                             "item.price": { "type": "int64", "source": "items", "field": "price", "default": 0 },
                             "item.broken": { "type": "int64", "source": "broken", "field": "weight", "default": 0 } } }
             """);
@@ -1044,7 +1146,7 @@ public sealed class BranchNodeTests
 
         var operators = OperatorRegistry.CreateDefault()
             .Add(new MeetFactory()).Add(new DropFactory()).Add(new NoteFactory()).Add(new BringFactory()).Add(new StuckFactory()).Add(new BestOfFactory())
-            .Add(new SumOfFactory()).Add(new HeldFactory()).Add(new TurnsFactory());
+            .Add(new SumOfFactory()).Add(new HeldFactory()).Add(new TurnsFactory()).Add(new AwaitsFactory());
         return PlanCompiler.Compile(request!, new PlanEnvironment { BaseDirectory = root, Operators = operators });
     }
 
@@ -1216,12 +1318,17 @@ public sealed class BranchNodeTests
     private sealed class StuckConfig
     {
         public string? Group { get; init; }
+
+        public string? Then { get; init; }
     }
 
-    /// <summary><c>Stuck@1</c>: takes branches and never ends.</summary>
+    /// <summary>
+    /// <c>Stuck@1</c>: takes branches and waits for the caller to give up; then throws, returns as if it had not seen it
+    /// (<c>"then": "returns"</c>) or reports a failure (<c>"fails"</c>).
+    /// </summary>
     private sealed class StuckFactory : IOperatorFactory
     {
-        public OperatorDescriptor Descriptor { get; } = new("Stuck", 1, Effects.None, typeof(StuckConfig), "Takes branches and never ends.")
+        public OperatorDescriptor Descriptor { get; } = new("Stuck", 1, Effects.None, typeof(StuckConfig), "Takes branches and waits for the caller to give up.")
         {
             Branches = Effects.ColumnWriter,
         };
@@ -1233,8 +1340,38 @@ public sealed class BranchNodeTests
             public override async ValueTask ExecuteAsync(OperatorContext context)
             {
                 await Meeting.Join(config.Group, context.CancellationToken);
-                await Task.Delay(Timeout.Infinite, context.CancellationToken);
+                var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                await using (context.CancellationToken.Register(() => cancelled.TrySetResult()))
+                {
+                    await cancelled.Task;
+                }
+
+                if (config.Then == "fails")
+                {
+                    context.Fail("told to fail");
+                }
+                else if (config.Then != "returns")
+                {
+                    context.CancellationToken.ThrowIfCancellationRequested();
+                }
             }
+        }
+    }
+
+    /// <summary><c>Awaits@1</c>: takes branches and waits itself for a context feature, which nothing fills before them.</summary>
+    private sealed class AwaitsFactory : IOperatorFactory
+    {
+        public OperatorDescriptor Descriptor { get; } = new("Awaits", 1, Effects.None, typeof(NoConfig), "Takes branches and waits for a feature itself.")
+        {
+            Branches = Effects.ColumnWriter,
+        };
+
+        public Operator? Compile(OperatorCompileContext context) =>
+            context.CompileAwaitedExpression("ctx.user.weight", "") is { } read ? new Awaits(context.AwaitedReadsOf([read])) : null;
+
+        private sealed class Awaits(AwaitedReads reads) : Operator
+        {
+            public override ValueTask ExecuteAsync(OperatorContext context) => context.WhenEachReadyAsync([reads], (_, _) => { });
         }
     }
 

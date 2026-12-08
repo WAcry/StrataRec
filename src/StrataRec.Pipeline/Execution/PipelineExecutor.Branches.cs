@@ -128,12 +128,6 @@ internal sealed partial class PipelineExecutor
             }
         }
 
-        // A branch may see the caller give up and return as if it had not: nothing more starts for a request nobody waits for.
-        if (aborted is null && cancellationToken.IsCancellationRequested)
-        {
-            aborted = new OperationCanceledException(cancellationToken);
-        }
-
         string? failure = null;
         foreach (var run in runs)
         {

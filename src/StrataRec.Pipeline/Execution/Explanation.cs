@@ -119,7 +119,7 @@ public sealed class CandidateExplanation
 
     /// <summary>
     /// One step per node that ran, was rolled back or was skipped, in execution order; the steps of a node's branches
-    /// (<see cref="ExplainStep.BranchOf"/>) come before the node's own.
+    /// (<see cref="ExplainStep.BranchOf"/>) come before the node's own, in branch order, each branch's with its fallback's.
     /// </summary>
     public required IReadOnlyList<ExplainStep> Steps { get; init; }
 }

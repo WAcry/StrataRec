@@ -922,6 +922,10 @@ internal sealed partial class PipelineExecutor
             try
             {
                 await node.Operator.ExecuteAsync(context).ConfigureAwait(false);
+
+                // An operator may see the caller give up and return, or fail, as if it had not: an attempt that ends
+                // after that commits nothing, and nothing starts after it.
+                cancellationToken.ThrowIfCancellationRequested();
                 if (budget.RanOut)
                 {
                     // The operator itself is awaited, never abandoned: it changes the table the fallback works on.
@@ -941,6 +945,7 @@ internal sealed partial class PipelineExecutor
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 failure = $"{ExceptionName(ex)}: {ex.Message}";
             }
             finally
