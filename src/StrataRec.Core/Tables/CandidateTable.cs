@@ -386,10 +386,19 @@ public sealed class CandidateTable
     /// Appends the keys <paramref name="from"/> holds at <paramref name="rows"/>, at the end of the ranking, in that
     /// order. Returns the first new physical row. A key is appended only while it is not live (see the int64 overload).
     /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">A row <paramref name="from"/> does not hold; nothing is appended.</exception>
     public int AppendRows(CandidateTable from, ReadOnlySpan<int> rows)
     {
         ArgumentNullException.ThrowIfNull(from);
         RequireKeyType(from.KeyType);
+        foreach (var row in rows)
+        {
+            if ((uint)row >= (uint)from.PhysicalRowCount)
+            {
+                throw new ArgumentOutOfRangeException(nameof(rows), row, $"The table holds rows 0 to {from.PhysicalRowCount - 1}.");
+            }
+        }
+
         var first = ReserveRows(rows.Length);
         if (KeyType == EntityKeyType.Int64)
         {

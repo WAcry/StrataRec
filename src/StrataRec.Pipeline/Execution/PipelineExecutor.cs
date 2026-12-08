@@ -265,10 +265,11 @@ internal sealed class RequestState
     /// <summary>
     /// The state one branch runs on: the run's request-level values, features, recording and calls, over a table and
     /// bindings of its own. What it counts for itself (non-finite values, unanswered calls) the run takes when the
-    /// branch has ended; it has no taps and no explainer.
+    /// branch has ended; it has no taps, and an explainer of its own (<see cref="CandidateExplainer.ForBranch"/>).
     /// </summary>
-    public RequestState View(CandidateTable table, OutputBindings bindings) => new()
+    public RequestState View(CandidateTable table, OutputBindings bindings, CandidateExplainer? explainer) => new()
     {
+        Explainer = explainer,
         Plan = Plan,
         RequestId = RequestId,
         CallerCancellation = CallerCancellation,
@@ -789,7 +790,17 @@ internal sealed partial class PipelineExecutor
             return refused;
         }
 
-        var ran = await RunAttemptAsync(state, node, admitted.BudgetMs, Stopwatch.GetTimestamp(), branches, cancellationToken).ConfigureAwait(false);
+        RanAttempt ran;
+        try
+        {
+            ran = await RunAttemptAsync(state, node, admitted.BudgetMs, Stopwatch.GetTimestamp(), branches, cancellationToken).ConfigureAwait(false);
+        }
+        catch when (branches is not null)
+        {
+            EmitBranchOutcomes(state, node, branches, published: false);
+            throw;
+        }
+
         EmitBranchOutcomes(state, node, branches, published: ran.Failure is null);
         return Settle(state, node, ran, admitted.BudgetMs, fill, null);
     }

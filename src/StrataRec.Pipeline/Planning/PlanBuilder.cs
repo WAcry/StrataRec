@@ -1096,6 +1096,7 @@ public sealed partial class PlanBuilder
         // A parent publishes what its branches wrote when it commits: until the walk reaches it, they are checked
         // against the state before all of them, as the parent is.
         var pending = new List<(CompiledNode Branch, CompiledNode? Appender, bool Unskippable)>();
+        HashSet<int>? branchFilled = null;
         var dependent = new HashSet<(string, string)>();
         var readAfter = ReadsAfterRowSources(ordered, fallbacks, parents, output, taps);
         for (var i = 0; i < ordered.Count; i++)
@@ -1181,10 +1182,10 @@ public sealed partial class PlanBuilder
             {
                 ValidateRowSource(appender, parent, possible, versions, rewritten, lacking, rowSources, readAfter[i], artifact);
             }
-            else if (IsRowSource(node))
+            else if ((IsRowSource(node) ? node : fallback is not null && IsRowSource(fallback) ? fallback : null) is { } taker)
             {
-                // A node that takes its rows from branches: the columns it writes for them, as any row source's.
-                ValidateRowSource(node, null, possible, versions, rewritten, lacking, rowSources, null, artifact);
+                // One that takes its rows from branches (a fallback has none): the columns it writes for them, as any row source's.
+                ValidateRowSource(taker, null, possible, versions, rewritten, lacking, rowSources, null, artifact);
             }
 
             foreach (var output2 in node.Outputs)
@@ -1267,12 +1268,25 @@ public sealed partial class PlanBuilder
                 MarkContextFetched(fetched, fallback.ReadFeatures);
             }
 
+            // What a branch read is filled before any branch of its parent starts: there where a tap after the parent
+            // is captured, and from the parent on when the parent runs in every request.
+            var filled = node.BranchOf is not null && !MaySkip(node) && parent is not null && RunsBranches(parent);
+            HashSet<int>? ofBranches = null;
+            if (node.BranchOf is null)
+            {
+                (ofBranches, branchFilled) = (branchFilled, null);
+            }
+            else if (filled && !IsRowSource(node))
+            {
+                MarkFetched(branchFilled ??= new HashSet<int>(), node.ReadFeatures);
+            }
+
             // A fill writes the rows live when it runs, and a tap never fills. A tap of entered or dropped rows logs
             // rows that were live when the node filled, and none that this position appends.
             HashSet<int>? entered = null;
             if (AttachedTo(taps, node.NodeId, enteredOrDropped: true))
             {
-                entered = [.. fetched];
+                entered = [.. fetched, .. ofBranches ?? []];
                 MarkFetched(entered, node.ReadFeatures);
             }
 
@@ -1283,10 +1297,10 @@ public sealed partial class PlanBuilder
                 MarkContextFetched(fetched, node.ReadFeatures);
                 here = null;
             }
-            else if (MaySkip(node) || (node.BranchOf is not null && (parent is null || !Certain(parent))))
+            else if (MaySkip(node) || (node.BranchOf is not null && (!filled || MaySkip(parent!))))
             {
                 MarkContextFetched(fetched, node.ReadFeatures);
-                here = AttachedTo(taps, node.NodeId, enteredOrDropped: false) ? [.. fetched] : null;
+                here = AttachedTo(taps, node.NodeId, enteredOrDropped: false) ? [.. fetched, .. ofBranches ?? []] : null;
             }
 
             if (here is not null)
@@ -1952,6 +1966,12 @@ public sealed partial class PlanBuilder
     /// <summary>The node runs in every request and its failure fails the request: what its branches wrote is published.</summary>
     private static bool Certain(CompiledNode parent) => !MaySkip(parent) && parent.OnFailure == FailurePolicy.FailRequest;
 
+    /// <summary>
+    /// Reaching the node fills what its branches read: it fills nothing of its own before them, or the request fails
+    /// when that fill does.
+    /// </summary>
+    private static bool RunsBranches(CompiledNode parent) => parent.ReadFeatures.IsEmpty || parent.OnFailure == FailurePolicy.FailRequest;
+
     /// <summary>What a branch needs of its parent: an operator that runs branches, and takes what this one may do.</summary>
     private void ValidateBranch(CompiledNode branch, CompiledNode? parent, CompiledNode? fallback, string artifact)
     {
@@ -2116,29 +2136,41 @@ public sealed partial class PlanBuilder
         var readerMaySkip = false;
         string? appender = null;
         string? laterAppender = null;
+        CompiledNode? unsure = null;
         foreach (var node in ordered)
         {
             var before = !later.Contains(node.NodeId);
             var appends = IsRowSource(node) || (node.OnFailure == FailurePolicy.Fallback && node.FallbackNodeId is { } id
                 && fallbacks.TryGetValue(id, out var fallback) && IsRowSource(fallback));
-            if (Reads(node.ReadFeatures))
+
+            // A tap attaches after a node of the timeline: what a branch filled is there after its parent, when the
+            // branch runs wherever the parent does.
+            var at = node;
+            if (node.BranchOf is { } of)
+            {
+                at = ordered.Find(n => n.BranchOf is null && n.NodeId == of);
+                if (at is not null && (MaySkip(node) || !RunsBranches(at)) && Reads(node.ReadFeatures))
+                {
+                    (unsure, at) = (unsure ?? node, null);
+                }
+            }
+
+            if (at is not null && Reads(node.ReadFeatures))
             {
                 // A tap attached to a node is captured only once it ran: one that may be skipped counts there too, and
                 // one whose position appends rows only for entered or dropped rows.
-                // A tap attaches after a node of the timeline: what a branch filled is there after its parent.
-                var at = node.BranchOf ?? node.NodeId;
                 if (!before)
                 {
                     if (!appends || scope != TapScope.Survived)
                     {
-                        return $"attach the tap after '{at}', the first node after this point that reads '{name}'";
+                        return $"attach the tap after '{at.NodeId}', the first node after this point that reads '{name}'";
                     }
 
-                    laterAppender = at;
+                    laterAppender = at.NodeId;
                 }
                 else
                 {
-                    (reader, readerMaySkip, appender) = (at, MaySkip(node), null);
+                    (reader, readerMaySkip, appender) = (at.NodeId, MaySkip(at), null);
                 }
             }
 
@@ -2187,6 +2219,12 @@ public sealed partial class PlanBuilder
         if ((laterAppender ?? appender) is { } last)
         {
             return $"attach the tap after a node after '{last}' that reads '{name}': the rows '{last}' or its fallback appends have no value for it";
+        }
+
+        if (unsure is not null)
+        {
+            return $"make '{unsure.NodeId}', which reads '{name}', a node of its own and attach the tap after it: "
+                + $"it does not run wherever '{unsure.BranchOf}' does, and a tap attaches after a node, not a branch";
         }
 
         string? fallbackReader = null;

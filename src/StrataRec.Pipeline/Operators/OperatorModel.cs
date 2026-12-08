@@ -44,7 +44,8 @@ public sealed record OperatorDescriptor(string Name, int Version, Effects Effect
     /// default, for an operator that takes no branches, under which a branch is a compile error. The branches of a
     /// node run before its operator, which finds how they ended in <see cref="OperatorContext.Branches"/>. With
     /// <see cref="Effects.RowSource"/> in the set every branch is a row source, and the node appends only rows it takes
-    /// from them (<see cref="OperatorContext.AppendRows(BranchResult, ReadOnlySpan{int})"/>).
+    /// from them (<see cref="OperatorContext.AppendRows(BranchResult, ReadOnlySpan{int})"/>); an operator that appends
+    /// rows has it in the set.
     /// </summary>
     public Effects? Branches { get; init; }
 }
@@ -157,9 +158,20 @@ public sealed class OperatorRegistry
         .Add(new Standard.ListwiseRerankerFactory())
         .Add(new Standard.MmrDiversifierFactory());
 
+    /// <exception cref="ArgumentException">The operator appends rows and takes branches that do not
+    /// (<see cref="OperatorDescriptor.Branches"/>).</exception>
     public OperatorRegistry Add(IOperatorFactory factory)
     {
-        _factories[factory.Descriptor.Id] = factory;
+        var descriptor = factory.Descriptor;
+        if (descriptor.Branches is { } branches && (descriptor.Effects & Effects.RowSource) != 0 && (branches & Effects.RowSource) == 0)
+        {
+            throw new ArgumentException(
+                $"{descriptor.Id} appends rows and takes branches that do not: an operator that takes branches appends only the rows they bring. "
+                + "To take rows from its branches, add Effects.RowSource to Branches; to append rows of its own, take no branches and leave them to a node before it.",
+                nameof(factory));
+        }
+
+        _factories[descriptor.Id] = factory;
         return this;
     }
 

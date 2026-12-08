@@ -64,6 +64,14 @@ public sealed class ExplainStep
     /// <summary>The node that ran (or was skipped): a position's node, or the fallback node that ran in its place.</summary>
     public required string Node { get; init; }
 
+    /// <summary>
+    /// For a step of a branch (<c>"role": "branch"</c>, or the fallback that ran in its place): the node it is a
+    /// branch of; null otherwise. A branch runs on a view of its own, and its step tells the candidate's state there
+    /// (a branch that appends rows starts from none): the step of that node, which follows its branches', tells what
+    /// the request kept.
+    /// </summary>
+    public string? BranchOf { get; init; }
+
     public required ExplainStepKind Kind { get; init; }
 
     /// <summary>Why the node was skipped or its attempt rolled back; null when it ran.</summary>
@@ -109,7 +117,10 @@ public sealed class CandidateExplanation
     /// <summary>The node that dropped it (<see cref="ExplainVerdict.Dropped"/>).</summary>
     public string? DroppedBy { get; init; }
 
-    /// <summary>One step per node that ran, was rolled back or was skipped, in execution order.</summary>
+    /// <summary>
+    /// One step per node that ran, was rolled back or was skipped, in execution order; the steps of a node's branches
+    /// (<see cref="ExplainStep.BranchOf"/>) come before the node's own.
+    /// </summary>
     public required IReadOnlyList<ExplainStep> Steps { get; init; }
 }
 

@@ -539,6 +539,7 @@ public sealed class OperatorContext : IServiceCallScope
     /// <see cref="Table"/> knows, which include the rows taken before.</param>
     /// <exception cref="InvalidOperationException">More rows than the table has room for: the node's row limit, and no
     /// more than its branches may bring.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">A row the branch's table does not hold; nothing is appended.</exception>
     public int AppendRows(BranchResult branch, ReadOnlySpan<int> rows)
     {
         ArgumentNullException.ThrowIfNull(branch);

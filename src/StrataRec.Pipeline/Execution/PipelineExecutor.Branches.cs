@@ -98,7 +98,7 @@ internal sealed partial class PipelineExecutor
                     continue;
                 }
 
-                var view = run.View = NewView(state, node);
+                var view = run.View = NewView(state, run, node);
                 var started = Stopwatch.GetTimestamp();
                 run.Running = Task.Run(() => RunBranchAsync(view, node, admitted.BudgetMs, started, cancellationToken), CancellationToken.None);
             }
@@ -128,11 +128,18 @@ internal sealed partial class PipelineExecutor
             }
         }
 
+        // A branch may see the caller give up and return as if it had not: nothing more starts for a request nobody waits for.
+        if (aborted is null && cancellationToken.IsCancellationRequested)
+        {
+            aborted = new OperationCanceledException(cancellationToken);
+        }
+
         string? failure = null;
         foreach (var run in runs)
         {
             if (run.Ended)
             {
+                Unstarted(state, run, run.Node, skipped: true, run.Detail);
                 continue;
             }
 
@@ -143,6 +150,11 @@ internal sealed partial class PipelineExecutor
             }
 
             var node = run.Node;
+            if (run.Explainer is null)
+            {
+                Unstarted(state, run, node, attempt.Kind == AttemptKind.Skipped, attempt.Detail);
+            }
+
             switch (attempt.Kind)
             {
                 case AttemptKind.Succeeded:
@@ -158,7 +170,18 @@ internal sealed partial class PipelineExecutor
                     run.End(NodeOutcomeKind.Failed, attempt.Detail + " (skipped)");
                     break;
                 case AttemptKind.Failed when aborted is null && node.OnFailure == FailurePolicy.Fallback && plan.SelectFallback(node, state.Arms) is { } fallback:
-                    var served = await FallBackAsync(state, run, fallback, keptMs, cancellationToken).ConfigureAwait(false);
+                    Attempt served;
+                    try
+                    {
+                        served = await FallBackAsync(state, run, fallback, keptMs, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        aborted = ex;
+                        run.End(NodeOutcomeKind.Aborted, AbortReason(ex));
+                        break;
+                    }
+
                     if (served.Kind is AttemptKind.Succeeded or AttemptKind.Degraded)
                     {
                         run.End(NodeOutcomeKind.Fallback, $"{attempt.Detail}; served by fallback '{fallback.NodeId}'", fallback);
@@ -187,6 +210,14 @@ internal sealed partial class PipelineExecutor
             ExceptionDispatchInfo.Throw(aborted);
         }
 
+        if (state.Explainer is { } explainer)
+        {
+            foreach (var run in runs)
+            {
+                explainer.Take(run.Explainer!);
+            }
+        }
+
         return (runs, failure);
     }
 
@@ -197,15 +228,18 @@ internal sealed partial class PipelineExecutor
     /// A branch that appends rows starts from none, in a table sized for what it may bring; any other reads the rows
     /// and columns the request has now, and changes a ranking and slots of its own (<see cref="CandidateTable.Fork"/>).
     /// </summary>
-    private static RequestState NewView(RequestState state, CompiledNode node)
+    private static RequestState NewView(RequestState state, BranchResult run, CompiledNode node)
     {
-        if ((node.Effects & Effects.RowSource) == 0)
+        var appends = (node.Effects & Effects.RowSource) != 0;
+        var explainer = run.Explainer = state.Explainer?.ForBranch(run.Node.BranchOf!, appends, run.Explainer);
+        if (!appends)
         {
-            return state.View(state.Table.Fork(), new OutputBindings(state.Bindings, state.Memory));
+            return state.View(state.Table.Fork(), new OutputBindings(state.Bindings, state.Memory), explainer);
         }
 
         var rows = (int)Math.Min(RowLimit(node, state.Params), int.MaxValue);
-        return state.View(new CandidateTable(state.Plan.TableSchema, rows, state.Memory), new OutputBindings(state.Plan.Schema.Columns.Count, state.Memory));
+        return state.View(
+            new CandidateTable(state.Plan.TableSchema, rows, state.Memory), new OutputBindings(state.Plan.Schema.Columns.Count, state.Memory), explainer);
     }
 
     private static async Task<RanAttempt> RunBranchAsync(RequestState view, CompiledNode node, double budgetMs, long started, CancellationToken cancellationToken)
@@ -215,6 +249,15 @@ internal sealed partial class PipelineExecutor
         if (ran.Failure is not null && span is { IsAllDataRequested: true })
         {
             span.SetStatus(ActivityStatusCode.Error, ran.Failure);
+        }
+
+        if (ran.Failure is null)
+        {
+            view.Explainer?.Ran(view, node);
+        }
+        else
+        {
+            view.Explainer?.RolledBack(node.NodeId, ran.Failure);
         }
 
         return ran;
@@ -246,20 +289,42 @@ internal sealed partial class PipelineExecutor
         var (unmet, fill) = await EnsureInputsAsync(state, fallback, cancellationToken).ConfigureAwait(false);
         if (unmet is { } ended)
         {
+            Unstarted(state, run, fallback, ended.Kind == AttemptKind.Skipped, ended.Detail);
             return ended;
         }
 
         var admitted = Admit(state, fallback, state.Remaining.TotalMilliseconds - keptMs, Attempts(state, run));
         if (admitted.Ended is { } refused)
         {
+            Unstarted(state, run, fallback, skipped: false, refused.Detail);
             return refused;
         }
 
-        run.View = NewView(state, fallback);
+        run.View = NewView(state, run, fallback);
         run.Fill = fill;
         run.BudgetMs = admitted.BudgetMs;
         var ran = await RunBranchAsync(run.View, fallback, admitted.BudgetMs, Stopwatch.GetTimestamp(), cancellationToken).ConfigureAwait(false);
         return Take(state, run, fallback, ran);
+    }
+
+    /// <summary>The step of an attempt of the branch that ended before its operator started, after the steps of the attempts before it.</summary>
+    private static void Unstarted(RequestState state, BranchResult run, CompiledNode node, bool skipped, string? detail)
+    {
+        if (state.Explainer is not { } explainer)
+        {
+            return;
+        }
+
+        // An attempt that ended without committing left the candidates as they were: the next one starts from there too.
+        var steps = run.Explainer ??= explainer.ForBranch(run.Node.BranchOf!, (node.Effects & Effects.RowSource) != 0, null);
+        if (skipped)
+        {
+            steps.Skipped(node.NodeId, detail);
+        }
+        else
+        {
+            steps.RolledBack(node.NodeId, detail);
+        }
     }
 
     private static string WhenIsFalse(RequestState state, int position) => (state.WhenFills?[position] ?? default) switch

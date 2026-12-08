@@ -109,6 +109,9 @@ public sealed class BranchResult
 
     internal RequestState? View { get; set; }
 
+    /// <summary>The steps of the explained candidates the attempts of the branch and of its fallback recorded, once one ended; null when none is explained.</summary>
+    internal CandidateExplainer? Explainer { get; set; }
+
     /// <summary>The context of the attempt that succeeded, which holds the request values it staged.</summary>
     internal OperatorContext? Context { get; set; }
 

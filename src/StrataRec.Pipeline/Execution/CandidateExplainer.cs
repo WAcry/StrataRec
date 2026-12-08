@@ -34,8 +34,36 @@ internal sealed class CandidateExplainer
 
     private ulong[]? _marks; // target rows, set during one pass over the ranking
     private List<ColumnBuffer>? _scratch;
+    private readonly string? _branchOf;
 
     public CandidateExplainer(IReadOnlyList<EntityKey> ids)
+        : this(Distinct(ids), null)
+    {
+        Array.Fill(_rows, -1);
+    }
+
+    private CandidateExplainer(EntityKey[] keys, string? branchOf)
+    {
+        _keys = keys;
+        _branchOf = branchOf;
+        var n = keys.Length;
+        _steps = new List<ExplainStep>[n];
+        for (var t = 0; t < n; t++)
+        {
+            _steps[t] = new List<ExplainStep>();
+        }
+
+        _rows = new int[n];
+        _pendingRows = new int[n];
+        _ranks = new int[n];
+        _pendingRanks = new int[n];
+        _present = new bool[n];
+        _droppedBy = new string?[n];
+        _reasons = new string?[n];
+        _terms = new List<ExplainValue>?[n];
+    }
+
+    private static EntityKey[] Distinct(IReadOnlyList<EntityKey> ids)
     {
         var distinct = new List<EntityKey>(ids.Count);
         var seen = new HashSet<EntityKey>();
@@ -47,23 +75,43 @@ internal sealed class CandidateExplainer
             }
         }
 
-        _keys = distinct.ToArray();
-        var n = _keys.Length;
-        _steps = new List<ExplainStep>[n];
-        for (var t = 0; t < n; t++)
+        return distinct.ToArray();
+    }
+
+    /// <summary>
+    /// Explains one attempt of a branch of <paramref name="parent"/> on the view it runs on (one table, as the
+    /// request's explainer has): from the rows the request has now, or from none for a branch that appends rows. Only
+    /// the attempt uses it until it has ended; <see cref="Take"/> then adds what it recorded.
+    /// </summary>
+    /// <param name="before">What the branch's attempt before this one, on another view, recorded.</param>
+    public CandidateExplainer ForBranch(string parent, bool appends, CandidateExplainer? before)
+    {
+        var branch = new CandidateExplainer(_keys, parent);
+        if (before is not null)
         {
-            _steps[t] = new List<ExplainStep>();
+            branch.Take(before);
         }
 
-        _rows = new int[n];
-        _pendingRows = new int[n];
-        Array.Fill(_rows, -1);
-        _ranks = new int[n];
-        _pendingRanks = new int[n];
-        _present = new bool[n];
-        _droppedBy = new string?[n];
-        _reasons = new string?[n];
-        _terms = new List<ExplainValue>?[n];
+        if (appends)
+        {
+            Array.Fill(branch._rows, -1);
+        }
+        else
+        {
+            _rows.CopyTo(branch._rows, 0);
+            _ranks.CopyTo(branch._ranks, 0);
+            _present.CopyTo(branch._present, 0);
+        }
+
+        return branch;
+    }
+
+    public void Take(CandidateExplainer branch)
+    {
+        for (var t = 0; t < _keys.Length; t++)
+        {
+            _steps[t].AddRange(branch._steps[t]);
+        }
     }
 
     public int Count => _keys.Length;
@@ -155,6 +203,7 @@ internal sealed class CandidateExplainer
             _steps[t].Add(new ExplainStep
             {
                 Node = node.NodeId,
+                BranchOf = _branchOf,
                 Kind = ExplainStepKind.Ran,
                 Change = change,
                 Present = _present[t],
@@ -240,6 +289,7 @@ internal sealed class CandidateExplainer
             _steps[t].Add(new ExplainStep
             {
                 Node = nodeId,
+                BranchOf = _branchOf,
                 Kind = kind,
                 Detail = detail,
                 Change = rank > 0 ? ExplainChange.Stayed : ExplainChange.Absent,
@@ -333,20 +383,6 @@ internal sealed class CandidateExplainer
         foreach (var output in node.Outputs)
         {
             if (node.ReadColumns.IndexOf(output.LogicalId) < 0)
-            {
-                values.Add(new ExplainValue(output.Name, ValueOf(state, columns[output.LogicalId], row)));
-            }
-        }
-
-        // What its branches wrote is in the table from this node on: their columns are shown here, as they are now.
-        foreach (var position in state.Plan.BranchPositionsOf(node.NodeId))
-        {
-            if (state.Variants[position] is not { } branch || branch.Order != node.Order)
-            {
-                continue;
-            }
-
-            foreach (var output in branch.Outputs)
             {
                 values.Add(new ExplainValue(output.Name, ValueOf(state, columns[output.LogicalId], row)));
             }

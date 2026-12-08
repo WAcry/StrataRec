@@ -614,10 +614,11 @@ public sealed partial class PlanBuilder
         // A row source and one thing that relies on a non-nullable column for every row after it: what it appends has no
         // value there unless it writes the column, or a node between the two writes every live row again in every
         // request. A later row source that writes the column relies on it so, whether or not anything wrote it before.
+        // Only rows of its own: the rows a node takes from its branches are told by the branch that brought them.
         void RowSourceScopes(int logical, LogicalColumn column, SortedSet<string> produced, string rowSource)
         {
             bool Writer(CompiledNode node) => Writes(node, logical);
-            if (!Any(rowSource, v => IsRowSource(v) && !Writer(v)))
+            if (!Any(rowSource, v => Appends(v) && !Writer(v)))
             {
                 return;
             }
@@ -646,7 +647,7 @@ public sealed partial class PlanBuilder
                 Scope($"column '{column.Name}', row source '{rowSource}' and {what}", column.Pointer, With(With(produced, new[] { rowSource }), more), tap,
                     mayBreak: choice =>
                     {
-                        if (!relies(choice) || !NodeMay(choice, rowSource, v => IsRowSource(v) && !Writer(v)))
+                        if (!relies(choice) || !NodeMay(choice, rowSource, v => Appends(v) && !Writer(v)))
                         {
                             return false;
                         }

@@ -239,6 +239,11 @@ public static class RecResultJson
     {
         json.WriteStartObject();
         json.WriteString("node", step.Node);
+        if (step.BranchOf is not null)
+        {
+            json.WriteString("branch_of", step.BranchOf);
+        }
+
         json.WriteString("step", StepName(step.Kind));
         if (step.Detail is not null)
         {
