@@ -109,9 +109,6 @@ public sealed class BranchResult
 
     internal RequestState? View { get; set; }
 
-    /// <summary>The span of the attempt running on <see cref="View"/>, until the attempt is settled.</summary>
-    internal System.Diagnostics.Activity? Span { get; set; }
-
     /// <summary>The steps of the explained candidates the attempts of the branch and of its fallback recorded, once one ended; null when none is explained.</summary>
     internal CandidateExplainer? Explainer { get; set; }
 

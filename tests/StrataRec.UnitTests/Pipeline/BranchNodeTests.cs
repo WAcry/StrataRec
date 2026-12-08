@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using StrataRec.Artifacts.Model;
 using StrataRec.Core.Diagnostics;
 using StrataRec.Core.Keys;
@@ -912,6 +913,73 @@ public sealed class BranchNodeTests
 
         // Only the attempt that did not start reads the parameter the arm sets.
         Assert.Empty(recording.Result.TriggeredExperiments);
+    }
+
+    [Fact]
+    public async Task TheSpansOfABranchAndOfItsFallback_StopOnTheirOwnFlow_TaggedAsTheirAttemptsEnded()
+    {
+        var plan = Compile("""
+            "recall": { "order": 100, "op": "ParallelSources@1" },
+            "a": { "role": "branch", "of": "recall", "order": 1, "op": "ListSource@1", "on_failure": "fallback", "fallback": "rescue",
+                   "config": { "ids": "[1]", "max_items": 1, "values": { "w": "[1, 2]" } } },
+            "b": { "role": "branch", "of": "recall", "order": 2, "op": "ListSource@1", "config": { "ids": "[2]", "max_items": 1 } },
+            "rescue": { "role": "fallback", "op": "ListSource@1", "config": { "ids": "[3]", "max_items": 1, "values": { "w": "[3]" } } }
+            """, """ "id": "col.entity_id" """);
+        var current = new ConcurrentDictionary<string, string?>();
+        using var flow = new TracedFlow(stopped: span => current[span] = Activity.Current?.OperationName);
+
+        var result = await Run(plan);
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Equal([3L, 2], Ids(result));
+        string[] attempts = ["a", "b", "rescue"];
+        Assert.Equal(["failed", "succeeded", "succeeded"], attempts.Select(n => Assert.Single(flow.Named(n)).GetTagItem(StrataRecTags.Outcome)));
+        var recall = Assert.Single(flow.Named("recall"));
+        Assert.All(attempts, n => Assert.Equal(recall.SpanId, Assert.Single(flow.Named(n)).ParentSpanId));
+
+        // What a host logs as a span stops is under that span, as for any node.
+        Assert.All(attempts, n => Assert.Equal(n, current[n]));
+    }
+
+    [Fact]
+    public async Task AnAbortWhoseExceptionCannotTellItsMessage_ReachesTheCaller_AndStopsTheBranchsSpan()
+    {
+        var plan = Compile("""
+            "recall": { "order": 100, "op": "ParallelSources@1" },
+            "bad": { "role": "branch", "of": "recall", "op": "ListSource@1", "config": { "ids": "[2]", "max_items": 1 } }
+            """, """ "id": "col.entity_id" """);
+        using var flow = new TracedFlow();
+
+        // Not Record.ExceptionAsync: it reads the message.
+        Exception? error = null;
+        try
+        {
+            await Run(plan, pool: new RefusingWithin("bad"));
+        }
+        catch (Exception ex)
+        {
+            error = ex;
+        }
+
+        Assert.Equal(typeof(UnreadableFault), error?.GetType());
+        var bad = Assert.Single(flow.Named("bad"));
+        Assert.True(bad.IsStopped);
+        Assert.Equal(("aborted", ActivityStatusCode.Error), (bad.GetTagItem(StrataRecTags.Outcome), bad.Status));
+    }
+
+    /// <summary>Refuses every rent within the span of <paramref name="span"/>: its first is the attempt's checkpoint, before the operator runs.</summary>
+    private sealed class RefusingWithin(string span) : IBufferPool
+    {
+        public T[] Rent<T>(int minimumLength) => Activity.Current?.OperationName == span ? throw new UnreadableFault() : new T[Math.Max(1, minimumLength)];
+
+        public void Return<T>(T[] array, bool clearArray)
+        {
+        }
+    }
+
+    private sealed class UnreadableFault : Exception
+    {
+        public override string Message => throw new InvalidOperationException("its message");
     }
 
     [Theory]

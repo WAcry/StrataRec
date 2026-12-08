@@ -218,36 +218,25 @@ internal sealed partial class PipelineExecutor
     }
 
     /// <summary>
-    /// Ends the span of one attempt of a branch or of its fallback with what a node's span says of its place
-    /// (<see cref="Record"/>, <see cref="EndNodeSpan"/>): how the attempt ended, before its parent took anything.
+    /// What a node's span says of its place (<see cref="Record"/>, <see cref="EndNodeSpan"/>), on the span of one attempt
+    /// of a branch or of its fallback: how the attempt ended, before its parent took anything.
     /// </summary>
-    private static void EndAttemptSpan(RequestState state, BranchResult run, CompiledNode node, NodeOutcomeKind outcome, string? detail)
+    private static void TagAttempt(Activity span, RequestState view, BranchResult run, CompiledNode node, NodeOutcomeKind outcome, string? detail)
     {
-        if (run.Span is not { } span)
+        span.SetTag(StrataRecTags.Outcome, NodeOutcomeNames.Name(outcome));
+        span.SetTag(StrataRecTags.RowsIn, run.RowsIn);
+        span.SetTag(StrataRecTags.RowsOut, view.Table.Rows.Count);
+        if (detail is not null)
         {
-            return;
+            span.SetTag(StrataRecTags.OutcomeDetail, detail);
         }
 
-        run.Span = null;
-        if (span.IsAllDataRequested)
+        if (outcome is NodeOutcomeKind.Failed or NodeOutcomeKind.Aborted)
         {
-            span.SetTag(StrataRecTags.Outcome, NodeOutcomeNames.Name(outcome));
-            span.SetTag(StrataRecTags.RowsIn, run.RowsIn);
-            span.SetTag(StrataRecTags.RowsOut, run.RowsOut);
-            if (detail is not null)
-            {
-                span.SetTag(StrataRecTags.OutcomeDetail, detail);
-            }
-
-            if (outcome is NodeOutcomeKind.Failed or NodeOutcomeKind.Aborted)
-            {
-                span.SetStatus(ActivityStatusCode.Error, detail);
-            }
-
-            TagExperiments(span, state, state.Plan.Timeline[run.Position], run.Node, node == run.Node ? null : node);
+            span.SetStatus(ActivityStatusCode.Error, detail);
         }
 
-        span.Dispose();
+        TagExperiments(span, view, view.Plan.Timeline[run.Position], run.Node, node == run.Node ? null : node);
     }
 
     private static List<ReplayAttemptRecord>? Attempts(RequestState state, BranchResult run) =>
@@ -274,9 +263,7 @@ internal sealed partial class PipelineExecutor
     private static async Task<RanAttempt> RunBranchAsync(
         BranchResult run, RequestState view, CompiledNode node, double budgetMs, long started, CancellationToken cancellationToken)
     {
-        // Tagged and stopped by Take, which settles the attempt, its inputs' state included, once the parent awaits it;
-        // its duration ends here.
-        run.Span = view.TraceNodes ? StartNodeSpan(node) : null;
+        using var span = view.TraceNodes ? StartNodeSpan(node) : null;
         RanAttempt ran;
         try
         {
@@ -284,11 +271,25 @@ internal sealed partial class PipelineExecutor
         }
         catch (Exception ex)
         {
-            EndAttemptSpan(view, run, node, NodeOutcomeKind.Aborted, AbortReason(ex));
+            if (span is { IsAllDataRequested: true })
+            {
+                TagAttempt(span, view, run, node, NodeOutcomeKind.Aborted, AbortReason(ex));
+            }
+
             throw;
         }
 
-        run.Span?.SetEndTime(DateTime.UtcNow);
+        if (span is { IsAllDataRequested: true })
+        {
+            // As Take will judge it, the features the branch read included.
+            var judged = Judge(ran, run.Fill);
+            TagAttempt(span, view, run, node, judged.Kind switch
+            {
+                AttemptKind.Failed => NodeOutcomeKind.Failed,
+                AttemptKind.Degraded => NodeOutcomeKind.Degraded,
+                _ => NodeOutcomeKind.Succeeded,
+            }, judged.Detail);
+        }
 
         if (ran.Failure is null)
         {
@@ -311,15 +312,7 @@ internal sealed partial class PipelineExecutor
         run.EndedAt = ran.Ended;
         run.RowsOut = view.Table.Rows.Count;
         run.Context = ran.Context;
-        var attempt = Settle(state, node, ran, run.BudgetMs, run.Fill, Attempts(state, run));
-        var outcome = attempt.Kind switch
-        {
-            AttemptKind.Failed => NodeOutcomeKind.Failed,
-            AttemptKind.Degraded => NodeOutcomeKind.Degraded,
-            _ => NodeOutcomeKind.Succeeded,
-        };
-        EndAttemptSpan(state, run, node, outcome, attempt.Detail);
-        return attempt;
+        return Settle(state, node, ran, run.BudgetMs, run.Fill, Attempts(state, run));
     }
 
     /// <summary>

@@ -113,7 +113,8 @@ public sealed class RecallMergeTests
     [Theory]
     [InlineData(null, "", null)]
     [InlineData("""{ "type": "float64?" }""", "", null)]
-    [InlineData(null, " ?? -1.0", -1.0)]
+    // Above the real scores of 3 and 5: given to a source's own column instead, it would beat them.
+    [InlineData(null, " ?? 0.0", 0.0)]
     public async Task AnItemASourceGaveNoScore_HasTheBestScoreAnotherSourceGave_OrMissing_OrADefaultGivenAfter(string? declared, string orElse, double? unscored)
     {
         var columns = declared is null ? string.Empty : $$""" "columns": { "recall.b_score": {{declared}} }, """;

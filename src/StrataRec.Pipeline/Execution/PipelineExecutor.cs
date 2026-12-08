@@ -1001,6 +1001,12 @@ internal sealed partial class PipelineExecutor
             state.CallsUnanswered = true;
         }
 
+        return Judge(ran, fill);
+    }
+
+    /// <summary>How an attempt that ran ended: it failed, or it was degraded by itself or by the features it read, or it succeeded.</summary>
+    private static Attempt Judge(in RanAttempt ran, in FeatureFillResult fill)
+    {
         if (ran.Failure is not null)
         {
             return new Attempt(AttemptKind.Failed, ran.Failure);
@@ -1012,7 +1018,7 @@ internal sealed partial class PipelineExecutor
 
     private static string ExceptionName(Exception ex) => ex.GetType().Name;
 
-    private static string AbortReason(Exception ex) => ex is OperationCanceledException ? "cancelled by the caller" : "aborted: " + ex.Message;
+    private static string AbortReason(Exception ex) => ex is OperationCanceledException ? "cancelled by the caller" : "aborted: " + ExceptionText.Of(ex);
 
     private static string? Commit(RequestState state, CompiledNode node, OperatorContext context)
     {
