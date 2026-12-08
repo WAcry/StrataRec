@@ -45,7 +45,7 @@ public sealed class BranchResult
     /// <summary>The branch, or its fallback, ran and committed on its view: <see cref="Table"/> and <see cref="Read"/> give what it left.</summary>
     public bool Succeeded => Ran is not null;
 
-    /// <summary>The view the branch ran on, as it left it.</summary>
+    /// <summary>The view the branch ran on, as it left it: valid until the attempt of the node it belongs to ends.</summary>
     /// <exception cref="InvalidOperationException">The branch did not succeed.</exception>
     public CandidateTableView Table => new((View ?? throw NotSucceeded()).Table);
 

@@ -16,14 +16,18 @@ public sealed class RowSelection
     private int[] _scratch;
     private ulong[] _alive;
     private ulong[] _seen;
+    private int _orderLease;
+    private int _scratchLease;
+    private int _aliveLease;
+    private int _seenLease;
 
     internal RowSelection(int capacity, RequestMemory memory)
     {
         _capacity = capacity;
-        _order = memory.Rent<int>(Math.Max(1, capacity));
-        _scratch = memory.Rent<int>(Math.Max(1, capacity));
-        _alive = memory.RentCleared<ulong>(Bits.WordCount(capacity));
-        _seen = memory.Rent<ulong>(Bits.WordCount(capacity));
+        _order = memory.Rent<int>(Math.Max(1, capacity), out _orderLease);
+        _scratch = memory.Rent<int>(Math.Max(1, capacity), out _scratchLease);
+        _alive = memory.RentCleared<ulong>(Bits.WordCount(capacity), out _aliveLease);
+        _seen = memory.Rent<ulong>(Bits.WordCount(capacity), out _seenLease);
     }
 
     /// <summary>
@@ -90,9 +94,9 @@ public sealed class RowSelection
         }
 
         newOrder.CopyTo(_scratch);
-        (_order, _scratch) = (_scratch, _order);
+        (_order, _scratch, _orderLease, _scratchLease) = (_scratch, _order, _scratchLease, _orderLease);
         Count = newOrder.Length;
-        (_alive, _seen) = (seen, _alive);
+        (_alive, _seen, _aliveLease, _seenLease) = (seen, _alive, _seenLease, _aliveLease);
     }
 
     /// <summary>Keeps the rows whose rank position is flagged in <paramref name="keepByRank"/>; relative order is preserved.</summary>
@@ -173,5 +177,14 @@ public sealed class RowSelection
 
         Bits.SetRange(_alive, 0, count);
         Count = count;
+    }
+
+    /// <summary>Gives the arrays back before the request ends (<see cref="RequestMemory.ReturnEarly{T}"/>); the selection is not used afterwards.</summary>
+    internal void ReturnEarly(RequestMemory memory)
+    {
+        memory.ReturnEarly(_order, _orderLease);
+        memory.ReturnEarly(_scratch, _scratchLease);
+        memory.ReturnEarly(_alive, _aliveLease);
+        memory.ReturnEarly(_seen, _seenLease);
     }
 }

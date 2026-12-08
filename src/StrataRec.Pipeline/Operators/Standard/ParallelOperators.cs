@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using StrataRec.Core.Columns;
+using StrataRec.Core.Keys;
 using StrataRec.Core.Types;
 using StrataRec.Core.Values;
 
@@ -88,14 +89,15 @@ public sealed class ParallelSourcesFactory : IOperatorFactory
                 return ValueTask.CompletedTask;
             }
 
-            var room = limit is { } l ? Limit(context.Param(l)) : int.MaxValue;
-            var own = context.Table.PhysicalRowCount;
+            var brought = 0;
             foreach (var branch in branches)
             {
-                if (branch.Succeeded)
-                {
-                    room -= Take(context, branch, Math.Min(room, context.Table.FreeRows), own);
-                }
+                brought += branch.LiveRows.Length;
+            }
+
+            if (brought > 0)
+            {
+                Merge(context, branches, brought);
             }
 
             ParallelBranches.ReportFailed(context, branches);
@@ -122,9 +124,49 @@ public sealed class ParallelSourcesFactory : IOperatorFactory
             return failed;
         }
 
-        /// <summary>Appends the branch's rows with new keys, and fills the rows of keys an earlier branch brought.</summary>
-        /// <param name="own">The first row this attempt appended.</param>
-        private int Take(OperatorContext context, BranchResult branch, int room, int own)
+        private void Merge(OperatorContext context, ImmutableArray<BranchResult> branches, int brought)
+        {
+            var memory = context.Memory;
+            var table = context.Table;
+
+            // Asked before anything is appended: a table that had no rows then answers without indexing the ones this
+            // node appends, which the index below finds for the rest of the attempt.
+            var seen = memory.RentScratch<bool>(brought);
+            var at = 0;
+            foreach (var branch in branches)
+            {
+                if (!branch.Succeeded)
+                {
+                    continue;
+                }
+
+                var from = branch.Table;
+                foreach (var row in branch.LiveRows)
+                {
+                    seen[at++] = table.ContainsKey(from.GetKey(row));
+                }
+            }
+
+            var appended = new EntityKeyIndex(table.KeyType, brought, memory, scratch: true);
+            var room = limit is { } l ? Limit(context.Param(l)) : int.MaxValue;
+            at = 0;
+            foreach (var branch in branches)
+            {
+                var rows = branch.LiveRows.Length;
+                room -= Take(context, branch, seen.AsSpan(at, rows), appended, Math.Min(room, table.FreeRows));
+                at += rows;
+            }
+
+            appended.ReturnArrays();
+            memory.ReturnScratch(seen);
+        }
+
+        /// <summary>
+        /// Appends the branch's rows of keys new to the request, and fills the rows of keys this node appended before.
+        /// </summary>
+        /// <param name="seen">For each live row of the branch, whether the request had its key before the node.</param>
+        /// <param name="appended">Key → the row this node appended for it.</param>
+        private int Take(OperatorContext context, BranchResult branch, ReadOnlySpan<bool> seen, EntityKeyIndex appended, int room)
         {
             var rows = branch.LiveRows;
             if (rows.Length == 0)
@@ -137,26 +179,26 @@ public sealed class ParallelSourcesFactory : IOperatorFactory
             var fill = memory.RentScratch<int>(rows.Length);
             var into = memory.RentScratch<int>(rows.Length);
             var (taken, filled) = (0, 0);
-            var table = context.Table;
+            var next = context.Table.PhysicalRowCount;
             var from = branch.Table;
             for (var i = 0; i < rows.Length; i++)
             {
+                if (seen[i])
+                {
+                    continue;
+                }
+
                 var key = from.GetKey(rows[i]);
-                var row = table.FindRow(key);
-                if (row >= own)
+                if (appended.TryGetValue(key, out var row))
                 {
                     fill[filled] = rows[i];
                     into[filled++] = row;
                 }
-                else if (taken < room && !table.ContainsKey(key))
+                else if (taken < room)
                 {
+                    appended.TryAdd(key, next + taken);
                     take[taken++] = rows[i];
                 }
-            }
-
-            if (filled > 0)
-            {
-                context.FillRows(branch, fill.AsSpan(0, filled), into.AsSpan(0, filled));
             }
 
             if (taken > 0)
@@ -170,6 +212,11 @@ public sealed class ParallelSourcesFactory : IOperatorFactory
                         names.Set(first + i, branch.NodeId);
                     }
                 }
+            }
+
+            if (filled > 0)
+            {
+                context.FillRows(branch, fill.AsSpan(0, filled), into.AsSpan(0, filled));
             }
 
             memory.ReturnScratch(take);

@@ -1,3 +1,5 @@
+using StrataRec.Core.Values;
+using StrataRec.Pipeline.Execution;
 using StrataRec.Pipeline.Planning;
 
 namespace StrataRec.UnitTests.Pipeline;
@@ -17,6 +19,41 @@ public sealed class BranchAllocationTests
 
         // 3,750 more candidates: a byte for each in a view, a merge or a publish would be seen.
         Assert.InRange(many - few, long.MinValue, 3000);
+    }
+
+    [Theory]
+    [InlineData("int64")]
+    [InlineData("string")]
+    public async Task ARecallOfBranches_HoldsNoMoreAfterItThanOneSourceOfTheSameRows(string keyType)
+    {
+        string Ids(int first, int count) => "[" + string.Join(", ", Enumerable.Range(first, count).Select(i => keyType == "string" ? $"'k{i}'" : $"{i}")) + "]";
+        var branches = await HeldAfterTheRecall(keyType, $$"""
+            "recall": { "order": 100, "op": "ParallelSources@1" },
+            "x": { "role": "branch", "of": "recall", "op": "ListSource@1", "config": { "ids": "{{Ids(1, 4000)}}", "max_items": 4000, "rank_col": "pos" } },
+            "y": { "role": "branch", "of": "recall", "op": "ListSource@1", "config": { "ids": "{{Ids(2001, 4000)}}", "max_items": 4000, "rank_col": "pos" } }
+            """);
+        var one = await HeldAfterTheRecall(keyType, $$"""
+            "recall": { "order": 100, "op": "ListSource@1", "config": { "ids": "{{Ids(1, 6000)}}", "max_items": 8000, "rank_col": "pos" } }
+            """);
+
+        // The same 6,000 rows in a table of the same size: a view the request kept, or an index of its keys, is tens of kilobytes.
+        Assert.InRange(branches - one, long.MinValue, 2048);
+    }
+
+    private static async Task<long> HeldAfterTheRecall(string keyType, string recall)
+    {
+        var scale = new BranchNodeTests.Scale();
+        var plan = BranchNodeTests.Compile(
+            recall + $$""", "weigh": { "order": 200, "op": "Weigh@1", "config": { "scale": "{{scale.Name}}" } }""", """ "pos": "col.pos ?? 0" """, keyType: keyType);
+
+        var result = await new PipelineExecutor(scale).ExecuteAsync(plan, new PipelineRequest
+        {
+            RequestId = "r", Inputs = new RequestInputs(), Deadline = TimeSpan.FromSeconds(20),
+        }, TestContext.Current.CancellationToken);
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Equal(6000, result.Outcomes.Single(o => o.NodeId == "recall").RowsOut);
+        return scale.Weighed;
     }
 
     private static ExecutionPlan Plan(int candidates, string keyType, string recall)

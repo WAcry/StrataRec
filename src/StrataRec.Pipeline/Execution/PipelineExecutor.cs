@@ -1457,30 +1457,36 @@ internal sealed partial class PipelineExecutor
                 span.SetStatus(ActivityStatusCode.Error, abortReason);
             }
 
-            List<string>? triggered = null;
-            AddTriggered(state, slot.SiteExperiments, ref triggered);
-            AddTriggered(state, node.ParamExperiments, ref triggered);
-
-            // A fallback that served (or was tried) carries its own variant and experiments: an arm may change only the
-            // fallback's definition, and its trigger must show on the position that ran it.
-            if (state.PositionFallback is { } fallback)
-            {
-                span.SetTag(StrataRecTags.FallbackVariant, fallback.DefinitionHash);
-                if (state.Plan.Fallbacks.TryGetValue(fallback.NodeId, out var fallbackSlot))
-                {
-                    AddTriggered(state, fallbackSlot.SiteExperiments, ref triggered);
-                }
-
-                AddTriggered(state, fallback.ParamExperiments, ref triggered);
-            }
-
-            if (triggered is not null)
-            {
-                span.SetTag(StrataRecTags.ExperimentsTriggered, triggered.ToArray());
-            }
+            TagExperiments(span, state, slot, node, state.PositionFallback);
         }
 
         span.Dispose();
+    }
+
+    /// <summary>The variants and the experiments that triggered at a node's place, on its span.</summary>
+    private static void TagExperiments(Activity span, RequestState state, TimelineSlot slot, CompiledNode node, CompiledNode? fallback)
+    {
+        List<string>? triggered = null;
+        AddTriggered(state, slot.SiteExperiments, ref triggered);
+        AddTriggered(state, node.ParamExperiments, ref triggered);
+
+        // A fallback that served (or was tried) carries its own variant and experiments: an arm may change only the
+        // fallback's definition, and its trigger must show on the position that ran it.
+        if (fallback is not null)
+        {
+            span.SetTag(StrataRecTags.FallbackVariant, fallback.DefinitionHash);
+            if (state.Plan.Fallbacks.TryGetValue(fallback.NodeId, out var fallbackSlot))
+            {
+                AddTriggered(state, fallbackSlot.SiteExperiments, ref triggered);
+            }
+
+            AddTriggered(state, fallback.ParamExperiments, ref triggered);
+        }
+
+        if (triggered is not null)
+        {
+            span.SetTag(StrataRecTags.ExperimentsTriggered, triggered.ToArray());
+        }
 
         static void AddTriggered(RequestState state, ImmutableArray<int> experiments, ref List<string>? triggered)
         {

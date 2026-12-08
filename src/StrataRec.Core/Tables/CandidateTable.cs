@@ -109,6 +109,7 @@ public sealed class CandidateTable
     private int _released;
     private EntityKeyIndex? _releasedIndex; // the first _releasedIndexed released keys; built on the first ContainsKey that needs it
     private int _releasedIndexed;
+    private readonly bool _fork;
 
     public CandidateTable(TableSchema schema, int capacity, RequestMemory memory)
     {
@@ -126,6 +127,7 @@ public sealed class CandidateTable
 
     private CandidateTable(CandidateTable source)
     {
+        _fork = true;
         Schema = source.Schema;
         Capacity = source.Capacity;
         Memory = source.Memory;
@@ -170,6 +172,41 @@ public sealed class CandidateTable
 
         _slots[slot] = buffer;
         _filled[slot] = null;
+    }
+
+    /// <summary>
+    /// Gives back, before the request ends, the arrays of a table nothing reads any more, such as the view a branch ran
+    /// on once its parent is done with it: a fork gives back its ranking and the buffers it created that
+    /// <paramref name="kept"/> does not hold (<see cref="Adopt"/>); any other table, everything it holds. Arrays the
+    /// request memory does not take back yet stay rented until the request ends. The table is not used afterwards.
+    /// </summary>
+    internal void ReturnEarly(CandidateTable kept)
+    {
+        Rows.ReturnEarly(Memory);
+        for (var i = 0; i < _createdCount; i++)
+        {
+            var slot = _created[i];
+            if (_slots[slot] is { } buffer && !ReferenceEquals(kept._slots[slot], buffer))
+            {
+                buffer.ReturnEarly();
+            }
+        }
+
+        if (_fork)
+        {
+            return;
+        }
+
+        _slots[TableSchema.EntityIdSlot]!.ReturnEarly();
+        for (var s = 0; s < _filled.Length; s++)
+        {
+            if (_filled[s] is { } filled)
+            {
+                Memory.ReturnEarly(filled, _filledLeases[s]);
+            }
+        }
+
+        _keyIndex?.ReturnEarly();
     }
 
     public TableSchema Schema { get; }

@@ -91,6 +91,48 @@ public class CandidateTableTests
     }
 
     [Fact]
+    public void ATableReturnedEarly_GivesBackWhatIsItsOwn_AndNotWhatTheRequestKeeps()
+    {
+        var pool = new ClearingPool();
+        var memory = new RequestMemory(pool);
+        var schema = new TableSchema(EntityKeyType.Int64, new[] { ColumnType.Int64, ColumnType.Float64, ColumnType.Parse("float32?") });
+        var table = new CandidateTable(schema, 8, memory);
+        table.AppendRows(new long[] { 10, 20, 30 });
+        ((ScalarColumn<double>)table.GetOrCreateSlot(1)).Set(0, 2.5);
+        var fork = table.Fork();
+        var adopted = (ScalarColumn<float>)fork.GetOrCreateSlot(2);
+        adopted.Set(0, 1.5f);
+        table.Adopt(2, adopted);
+        var other = new CandidateTable(schema, 8, memory);
+        other.AppendRows(new long[] { 40 });
+        other.GetOrCreateSlot(1);
+
+        fork.ReturnEarly(table);
+        var byFork = pool.Returned;
+        other.ReturnEarly(table);
+
+        // The fork's ranking, and nothing it shares or the request adopted: what the pool got back it cleared.
+        Assert.Equal(4, byFork);
+        Assert.True(pool.Returned - byFork >= 6, $"the other table gave back {pool.Returned - byFork} arrays");
+        Assert.Equal((10L, 2.5, 1.5f), (table.GetKey(0).Int64Value, ((ScalarColumn<double>)table.TryGetSlot(1)!)[0], ((ScalarColumn<float>)table.TryGetSlot(2)!)[0]));
+        Assert.Equal([0, 1, 2], table.Rows.Order.ToArray());
+        memory.Release();
+    }
+
+    private sealed class ClearingPool : IBufferPool
+    {
+        public int Returned { get; private set; }
+
+        public T[] Rent<T>(int minimumLength) => new T[Math.Max(1, minimumLength)];
+
+        public void Return<T>(T[] array, bool clearArray)
+        {
+            Array.Clear(array);
+            Returned++;
+        }
+    }
+
+    [Fact]
     public void Append_FilterReorder_Compact_PreservesValuesAndFillState()
     {
         var table = NewTable(16, out var memory);

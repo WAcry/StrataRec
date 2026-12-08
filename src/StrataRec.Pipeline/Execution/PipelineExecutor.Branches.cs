@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using StrataRec.Artifacts.Model;
+using StrataRec.Core.Diagnostics;
 using StrataRec.Core.Tables;
 using StrataRec.Features.Runtime;
 using StrataRec.Pipeline.Operators;
@@ -98,9 +99,10 @@ internal sealed partial class PipelineExecutor
                     continue;
                 }
 
-                var view = run.View = NewView(state, run, node);
-                var started = Stopwatch.GetTimestamp();
-                run.Running = Task.Run(() => RunBranchAsync(view, node, admitted.BudgetMs, started, cancellationToken), CancellationToken.None);
+                // Started on this thread: each branch runs until its first await, then the next starts, so calls go out
+                // at once and a request whose branches all complete synchronously completes synchronously.
+                run.View = NewView(state, run, node);
+                run.Running = RunBranchAsync(run, run.View, node, admitted.BudgetMs, Stopwatch.GetTimestamp(), cancellationToken);
             }
         }
         catch (Exception ex)
@@ -215,6 +217,29 @@ internal sealed partial class PipelineExecutor
         return (runs, failure);
     }
 
+    /// <summary>
+    /// What a node's span says of its place (<see cref="Record"/>, <see cref="EndNodeSpan"/>), on the span of one attempt
+    /// of a branch or of its fallback: how the attempt ended, before its parent took anything.
+    /// </summary>
+    private static void TagAttempt(Activity span, RequestState view, BranchResult run, CompiledNode node, in RanAttempt ran)
+    {
+        var outcome = ran.Failure is not null ? NodeOutcomeKind.Failed : ran.Degraded is not null ? NodeOutcomeKind.Degraded : NodeOutcomeKind.Succeeded;
+        span.SetTag(StrataRecTags.Outcome, NodeOutcomeNames.Name(outcome));
+        span.SetTag(StrataRecTags.RowsIn, run.RowsIn);
+        span.SetTag(StrataRecTags.RowsOut, view.Table.Rows.Count);
+        if ((ran.Failure ?? ran.Degraded) is { } detail)
+        {
+            span.SetTag(StrataRecTags.OutcomeDetail, detail);
+        }
+
+        if (ran.Failure is not null)
+        {
+            span.SetStatus(ActivityStatusCode.Error, ran.Failure);
+        }
+
+        TagExperiments(span, view, view.Plan.Timeline[run.Position], run.Node, node == run.Node ? null : node);
+    }
+
     private static List<ReplayAttemptRecord>? Attempts(RequestState state, BranchResult run) =>
         state.Recorder is null ? null : run.Attempts ??= new List<ReplayAttemptRecord>();
 
@@ -236,13 +261,14 @@ internal sealed partial class PipelineExecutor
             new CandidateTable(state.Plan.TableSchema, rows, state.Memory), new OutputBindings(state.Plan.Schema.Columns.Count, state.Memory), explainer);
     }
 
-    private static async Task<RanAttempt> RunBranchAsync(RequestState view, CompiledNode node, double budgetMs, long started, CancellationToken cancellationToken)
+    private static async Task<RanAttempt> RunBranchAsync(
+        BranchResult run, RequestState view, CompiledNode node, double budgetMs, long started, CancellationToken cancellationToken)
     {
         using var span = view.TraceNodes ? StartNodeSpan(node) : null;
         var ran = await RunAttemptAsync(view, node, budgetMs, started, null, cancellationToken).ConfigureAwait(false);
-        if (ran.Failure is not null && span is { IsAllDataRequested: true })
+        if (span is { IsAllDataRequested: true })
         {
-            span.SetStatus(ActivityStatusCode.Error, ran.Failure);
+            TagAttempt(span, view, run, node, ran);
         }
 
         if (ran.Failure is null)
@@ -294,10 +320,11 @@ internal sealed partial class PipelineExecutor
             return refused;
         }
 
+        run.View?.Table.ReturnEarly(state.Table);
         run.View = NewView(state, run, fallback);
         run.Fill = fill;
         run.BudgetMs = admitted.BudgetMs;
-        var ran = await RunBranchAsync(run.View, fallback, admitted.BudgetMs, Stopwatch.GetTimestamp(), cancellationToken).ConfigureAwait(false);
+        var ran = await RunBranchAsync(run, run.View, fallback, admitted.BudgetMs, Stopwatch.GetTimestamp(), cancellationToken).ConfigureAwait(false);
         return Take(state, run, fallback, ran);
     }
 
@@ -415,6 +442,11 @@ internal sealed partial class PipelineExecutor
             state.Degraded |= run.Outcome is not (NodeOutcomeKind.Succeeded or NodeOutcomeKind.SkippedWhen);
             state.Recorder?.Branch(outcome, NodeOutcomeNames.Name(run.Outcome), run.RemainingMs, run.Attempts);
             Measure(state, node, outcome, elapsed);
+
+            // The parent has taken what it needs. What the view holds of its own (a table sized for all a branch that
+            // appends rows could bring; a ranking, and columns the request did not take) would otherwise stay rented
+            // while the rest of the request runs.
+            run.View?.Table.ReturnEarly(state.Table);
         }
     }
 

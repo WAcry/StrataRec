@@ -1320,7 +1320,8 @@ public sealed class BranchNodeTests
 
         var operators = OperatorRegistry.CreateDefault()
             .Add(new MeetFactory()).Add(new DropFactory()).Add(new NoteFactory()).Add(new BringFactory()).Add(new StuckFactory()).Add(new BestOfFactory())
-            .Add(new SumOfFactory()).Add(new HeldFactory()).Add(new TurnsFactory()).Add(new AwaitsFactory()).Add(new AsksFactory());
+            .Add(new SumOfFactory()).Add(new HeldFactory()).Add(new TurnsFactory()).Add(new AwaitsFactory()).Add(new AsksFactory())
+            .Add(new WeighFactory());
         return PlanCompiler.Compile(request!, new PlanEnvironment { BaseDirectory = root, Operators = operators });
     }
 
@@ -1866,6 +1867,77 @@ public sealed class BranchNodeTests
                     {
                         return ValueTask.CompletedTask;
                     }
+                }
+            }
+        }
+    }
+
+    private sealed class WeighConfig
+    {
+        public required string Scale { get; init; }
+    }
+
+    /// <summary><c>Weigh@1</c>: notes what its request's <see cref="Scale"/> has out when it runs.</summary>
+    private sealed class WeighFactory : IOperatorFactory
+    {
+        public OperatorDescriptor Descriptor { get; } = new("Weigh", 1, Effects.None, typeof(WeighConfig), "Notes the bytes its request has rented and not given back.");
+
+        public Operator? Compile(OperatorCompileContext context) => context.BindConfig<WeighConfig>() is { } config ? new Weigh(config.Scale) : null;
+
+        private sealed class Weigh(string scale) : Operator
+        {
+            public override ValueTask ExecuteAsync(OperatorContext context)
+            {
+                Scale.Of(scale).Weigh();
+                return ValueTask.CompletedTask;
+            }
+        }
+    }
+
+    /// <summary>A pool that knows the bytes it has out, and what they were when a <c>Weigh@1</c> ran.</summary>
+    internal sealed class Scale : IBufferPool
+    {
+        private static readonly ConcurrentDictionary<string, Scale> All = new();
+        private static int _next;
+        private readonly Dictionary<object, long> _out = new(ReferenceEqualityComparer.Instance);
+        private long _bytes;
+
+        public Scale() => All[Name] = this;
+
+        public string Name { get; } = "scale" + Interlocked.Increment(ref _next);
+
+        public long Weighed { get; private set; } = -1;
+
+        public static Scale Of(string name) => All[name];
+
+        public void Weigh()
+        {
+            lock (_out)
+            {
+                Weighed = _bytes;
+            }
+        }
+
+        public T[] Rent<T>(int minimumLength)
+        {
+            var array = new T[Math.Max(1, minimumLength)];
+            var bytes = (long)array.Length * System.Runtime.CompilerServices.Unsafe.SizeOf<T>();
+            lock (_out)
+            {
+                _out[array] = bytes;
+                _bytes += bytes;
+            }
+
+            return array;
+        }
+
+        public void Return<T>(T[] array, bool clearArray)
+        {
+            lock (_out)
+            {
+                if (_out.Remove(array, out var bytes))
+                {
+                    _bytes -= bytes;
                 }
             }
         }
