@@ -187,14 +187,19 @@ public sealed class CompiledNode
     /// Timeline order of the nodes of one arm combination: by order, the branches of a node right before it (by their
     /// own order, then id), nodes that share an order by id. Fallback-only nodes have no place in it.
     /// </summary>
-    public static int CompareTimeline(CompiledNode a, CompiledNode b)
+    public static int CompareTimeline(CompiledNode a, CompiledNode b) =>
+        CompareTimeline((a.Order!.Value, a.BranchOf, a.BranchOrder, a.NodeId), (b.Order!.Value, b.BranchOf, b.BranchOrder, b.NodeId));
+
+    /// <summary><see cref="CompareTimeline(CompiledNode, CompiledNode)"/> on the keys of a place, for what has no compiled node of its own.</summary>
+    internal static int CompareTimeline(
+        (long Order, string? BranchOf, int BranchOrder, string NodeId) a, (long Order, string? BranchOf, int BranchOrder, string NodeId) b)
     {
         if (a.Order != b.Order)
         {
-            return a.Order!.Value.CompareTo(b.Order!.Value);
+            return a.Order.CompareTo(b.Order);
         }
 
-        var group = string.CompareOrdinal(a.Group, b.Group);
+        var group = string.CompareOrdinal(a.BranchOf ?? a.NodeId, b.BranchOf ?? b.NodeId);
         if (group != 0)
         {
             return group;

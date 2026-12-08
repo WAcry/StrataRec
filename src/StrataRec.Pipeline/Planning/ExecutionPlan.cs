@@ -83,22 +83,13 @@ public sealed class TimelineSlot
 
     public CompiledNode? Select(in RequestArms arms) => Variants[IndexWith(arms, -1, -1)];
 
-    /// <summary>Timeline order of positions: by order, a node's branches right before it, positions that share an order by node id.</summary>
-    internal static int Compare(TimelineSlot a, TimelineSlot b)
-    {
-        if (a.Order != b.Order)
-        {
-            return a.Order.CompareTo(b.Order);
-        }
-
-        var group = string.CompareOrdinal(a.BranchOf ?? a.NodeId, b.BranchOf ?? b.NodeId);
-        if (group != 0)
-        {
-            return group;
-        }
-
-        return (a.BranchOf is null) != (b.BranchOf is null) ? (a.BranchOf is null ? 1 : -1) : string.CompareOrdinal(a.NodeId, b.NodeId);
-    }
+    /// <summary>
+    /// Timeline order of positions (<see cref="CompiledNode.CompareTimeline(CompiledNode, CompiledNode)"/>). A branch's
+    /// own order among its parent's branches may differ between combinations: its positions go by node id, and the run
+    /// takes the branches it has in their order.
+    /// </summary>
+    internal static int Compare(TimelineSlot a, TimelineSlot b) =>
+        CompiledNode.CompareTimeline((a.Order, a.BranchOf, 0, a.NodeId), (b.Order, b.BranchOf, 0, b.NodeId));
 
     /// <summary>
     /// The variant <paramref name="arm"/> (of <paramref name="layer"/>) has here together with the request's arms in the

@@ -1147,13 +1147,7 @@ internal sealed partial class UnifiedCompilation
             }
         }
 
-        timeline.Sort(static (a, b) =>
-            a.Order != b.Order ? a.Order.CompareTo(b.Order)
-            : !string.Equals(a.Group, b.Group, StringComparison.Ordinal) ? string.CompareOrdinal(a.Group, b.Group)
-            : a.Variants.IsBranch != b.Variants.IsBranch ? (a.Variants.IsBranch ? -1 : 1)
-            : a.BranchOrder != b.BranchOrder ? a.BranchOrder.CompareTo(b.BranchOrder)
-            : a.Variants != b.Variants ? string.CompareOrdinal(a.Variants.NodeId, b.Variants.NodeId)
-            : a.Combinations[0].CompareTo(b.Combinations[0]));
+        timeline.Sort(static (a, b) => CompiledNode.CompareTimeline(a.Place, b.Place) is not 0 and var place ? place : a.Combinations[0].CompareTo(b.Combinations[0]));
         foreach (var definition in timeline)
         {
             var variants = definition.Variants;
@@ -1181,10 +1175,9 @@ internal sealed partial class UnifiedCompilation
             : null
             : null;
 
-    /// <param name="Order">Where it compiles: its order, its parent's for a branch, after every order for a fallback.</param>
-    /// <param name="Group">The node whose position it compiles at: its parent for a branch, itself otherwise.</param>
-    /// <param name="BranchOrder">A branch's place among its parent's branches.</param>
-    private sealed record NodeDefinition(NodeVariants Variants, long Order, string Group, int BranchOrder, List<int> Combinations);
+    /// <param name="Place">Where it compiles: its order (its parent's for a branch, after every order for a fallback), the
+    /// node it is a branch of, and its own order among that node's branches.</param>
+    private sealed record NodeDefinition(NodeVariants Variants, (long Order, string? BranchOf, int BranchOrder, string NodeId) Place, List<int> Combinations);
 
     private static void AddDistinctDefinitions(NodeVariants variants, List<NodeDefinition> timeline)
     {
@@ -1201,9 +1194,9 @@ internal sealed partial class UnifiedCompilation
             var hash = parent is { } at ? ContentHash.Compute(node) + "@" + at.Order.ToString(CultureInfo.InvariantCulture) : ContentHash.Compute(node);
             if (!byHash.TryGetValue(hash, out var definition))
             {
-                definition = variants.IsBranch
-                    ? new NodeDefinition(variants, parent?.Order ?? long.MaxValue, parent?.Id ?? variants.NodeId, OrderOf(node) ?? 0, new List<int>())
-                    : new NodeDefinition(variants, OrderOf(node) ?? long.MaxValue, variants.NodeId, 0, new List<int>());
+                definition = new NodeDefinition(variants, variants.IsBranch
+                    ? (parent?.Order ?? long.MaxValue, parent?.Id, OrderOf(node) ?? 0, variants.NodeId)
+                    : (OrderOf(node) ?? long.MaxValue, null, 0, variants.NodeId), new List<int>());
                 byHash[hash] = definition;
                 timeline.Add(definition);
             }
