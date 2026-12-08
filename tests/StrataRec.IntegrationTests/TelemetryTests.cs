@@ -562,6 +562,47 @@ public sealed class TracingTests
         Assert.Equal("aborted", ranker.GetTagItem(StrataRecTags.Outcome));
     }
 
+    [Fact]
+    public async Task ABranchSpan_EndsAsItsAttemptDid_DegradedByTheFeaturesItRead_OrAborted()
+    {
+        // 'popular' reads a context feature only in its when: filled, degraded, before the branch starts.
+        var host = HomeFeedTestHost.LoadModified(root => ReplayTests.Edit(root, "pipelines/home_feed.jsonc",
+            "\"of\": \"recall\", \"order\": 2,", "\"of\": \"recall\", \"order\": 2, \"when\": \"ctx.user.tenure_days >= 0\","));
+        using (var spans = new SpanCapture())
+        {
+            using var users = new RecallQueryTests.GatedConnectors("user_store", partial: true);
+            users.Open();
+            await using var engine = RecallQueryTests.Engine(host, new RecallQueryTests.ProbeSources(), users);
+
+            var result = await engine.ExecuteAsync(RecallQueryTests.Request("req-degraded-branch"), TestContext.Current.CancellationToken);
+
+            Assert.Equal(NodeOutcomeKind.Degraded, result.Trace!.Single(n => n.NodeId == "popular").Kind);
+            var popular = Assert.Single(spans.Stopped, s => s.OperationName == "popular");
+            Assert.Equal("degraded", popular.GetTagItem(StrataRecTags.Outcome));
+            Assert.StartsWith("degraded features: ", (string?)popular.GetTagItem(StrataRecTags.OutcomeDetail), StringComparison.Ordinal);
+        }
+
+        using (var spans = new SpanCapture())
+        {
+            var never = new TaskCompletionSource();
+            var sources = new RecallQueryTests.ProbeSources
+            {
+                BeforeRetrieve = (call, token) => call.Service == "popular" ? new ValueTask(never.Task.WaitAsync(token)) : ValueTask.CompletedTask,
+            };
+            await using var engine = RecallQueryTests.Engine(HomeFeedTestHost.Load(), sources);
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+            var run = engine.ExecuteAsync(RecallQueryTests.Request("req-aborted-branch"), cancel.Token).AsTask();
+            await sources.Called("popular").WaitAsync(RecallQueryTests.Patience, TestContext.Current.CancellationToken);
+
+            await cancel.CancelAsync();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+            var popular = Assert.Single(spans.Stopped, s => s.OperationName == "popular");
+            Assert.Equal("aborted", popular.GetTagItem(StrataRecTags.Outcome));
+            Assert.Equal(ActivityStatusCode.Error, popular.Status);
+        }
+    }
+
     private static string[] Triggered(Activity span) => span.GetTagItem(StrataRecTags.ExperimentsTriggered) as string[] ?? Array.Empty<string>();
 
     private sealed class SpanCapture : IDisposable

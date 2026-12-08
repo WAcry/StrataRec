@@ -103,6 +103,7 @@ public class CandidateTableTests
         var adopted = (ScalarColumn<float>)fork.GetOrCreateSlot(2);
         adopted.Set(0, 1.5f);
         table.Adopt(2, adopted);
+        Assert.True(fork.ContainsKey(table.GetKey(1)));
         var other = new CandidateTable(schema, 8, memory);
         other.AppendRows(new long[] { 40 });
         other.GetOrCreateSlot(1);
@@ -111,8 +112,8 @@ public class CandidateTableTests
         var byFork = pool.Returned;
         other.ReturnEarly(table);
 
-        // The fork's ranking, and nothing it shares or the request adopted: what the pool got back it cleared.
-        Assert.Equal(4, byFork);
+        // The fork's ranking and key index, and nothing it shares or the request adopted: what the pool got back it cleared.
+        Assert.Equal(7, byFork);
         Assert.True(pool.Returned - byFork >= 6, $"the other table gave back {pool.Returned - byFork} arrays");
         Assert.Equal((10L, 2.5, 1.5f), (table.GetKey(0).Int64Value, ((ScalarColumn<double>)table.TryGetSlot(1)!)[0], ((ScalarColumn<float>)table.TryGetSlot(2)!)[0]));
         Assert.Equal([0, 1, 2], table.Rows.Order.ToArray());

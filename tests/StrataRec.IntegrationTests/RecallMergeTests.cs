@@ -111,13 +111,14 @@ public sealed class RecallMergeTests
         """;
 
     [Theory]
-    [InlineData(null, null)]
-    [InlineData("""{ "type": "float64?" }""", null)]
-    [InlineData("""{ "type": "float64?", "default": -1.0 }""", -1.0)]
-    public async Task AnItemASourceGaveNoScore_HasTheBestScoreAnotherSourceGave_OrTheColumnsDefaultOrMissing(string? declared, double? unscored)
+    [InlineData(null, "", null)]
+    [InlineData("""{ "type": "float64?" }""", "", null)]
+    [InlineData(null, " ?? -1.0", -1.0)]
+    public async Task AnItemASourceGaveNoScore_HasTheBestScoreAnotherSourceGave_OrMissing_OrADefaultGivenAfter(string? declared, string orElse, double? unscored)
     {
         var columns = declared is null ? string.Empty : $$""" "columns": { "recall.b_score": {{declared}} }, """;
-        var plan = Compile("int64", columns: columns, outputs: $$""", "best": "{{Best.ReplaceLineEndings(" ")}}" """, sources: Unscored);
+        var best = $"({Best.ReplaceLineEndings(" ").Trim()}){orElse}";
+        var plan = Compile("int64", columns: columns, outputs: $$""", "best": "{{best}}" """, sources: Unscored);
 
         var result = await Run(plan);
 

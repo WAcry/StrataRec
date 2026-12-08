@@ -47,7 +47,7 @@ public sealed class BranchResult
 
     /// <summary>The view the branch ran on, as it left it: valid until the attempt of the node it belongs to ends.</summary>
     /// <exception cref="InvalidOperationException">The branch did not succeed.</exception>
-    public CandidateTableView Table => new((View ?? throw NotSucceeded()).Table);
+    public CandidateTableView Table => Ran is null ? throw NotSucceeded() : new(View!.Table);
 
     /// <summary>The live rows of <see cref="Table"/> in rank order; empty when the branch did not succeed.</summary>
     public ReadOnlySpan<int> LiveRows => Ran is null ? default : View!.Table.Rows.Order;
@@ -109,6 +109,9 @@ public sealed class BranchResult
 
     internal RequestState? View { get; set; }
 
+    /// <summary>The span of the attempt running on <see cref="View"/>, until the attempt is settled.</summary>
+    internal System.Diagnostics.Activity? Span { get; set; }
+
     /// <summary>The steps of the explained candidates the attempts of the branch and of its fallback recorded, once one ended; null when none is explained.</summary>
     internal CandidateExplainer? Explainer { get; set; }
 
@@ -157,7 +160,6 @@ public sealed class BranchResult
         Ended = true;
         if (ran is null)
         {
-            View = null;
             Context = null;
         }
     }

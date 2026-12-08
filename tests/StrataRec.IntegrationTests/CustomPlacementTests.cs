@@ -27,11 +27,11 @@ public sealed class CustomPlacementTests
     public async Task AnInjectorAfterRanking_PutsASourcesNewCandidatesAtFixedPositions_WithTheirScore_AsInAReplay()
     {
         var plan = Compile("""
-            "recall": { "order": 10, "op": "ServiceSource@1", "config": { "service": "organic", "limit_param": "quotas.organic", "score_col": "recall.score" } },
+            "recall": { "order": 10, "op": "ServiceSource@1", "config": { "service": "organic", "limit_param": "quotas.organic", "rank_col": "recall.rank", "score_col": "recall.score" } },
             "score": { "order": 20, "op": "ExpressionScorer@1", "config": { "output_col": "score.final", "expr": "col.recall.score ?? 0.0" } },
             "top": { "order": 30, "op": "TopK@1", "config": { "score_col": "score.final", "k": 4 } },
             "ads": { "order": 40, "op": "SlotInjector@1", "config": { "source": "ads", "slots": [4, 2], "score_col": "score.final" } }
-            """, """ "score": "col.score.final", "source": "has(col.recall.score) ? 'organic' : 'injected'" """);
+            """, """ "score": "col.score.final", "source": "has(col.recall.rank) ? 'organic' : 'injected'" """);
 
         var recorded = await Execute(plan, record: true);
 
@@ -74,12 +74,12 @@ public sealed class CustomPlacementTests
     public async Task ACandidateAnInjectorBringsBack_IsShownOnce_AndExplainedWhereItIs(string compact)
     {
         var plan = Compile($$"""
-            "recall": { "order": 10, "op": "ServiceSource@1", "config": { "service": "organic", "limit_param": "quotas.organic", "score_col": "recall.score" } },
+            "recall": { "order": 10, "op": "ServiceSource@1", "config": { "service": "organic", "limit_param": "quotas.organic", "rank_col": "recall.rank", "score_col": "recall.score" } },
             "score": { "order": 20, "op": "ExpressionScorer@1", "config": { "output_col": "score.final", "expr": "col.recall.score ?? 0.0" } },
             "top": { "order": 30, "op": "TopK@1", "compact": "{{compact}}", "config": { "score_col": "score.final", "k": 2 } },
             "ads": { "order": 40, "op": "SlotInjector@1", "compact": "{{compact}}", "config": { "source": "ads", "slots": [3], "score_col": "score.final" } },
             "more_ads": { "order": 50, "op": "SlotInjector@1", "config": { "source": "ads", "slots": [1], "score_col": "score.final" } }
-            """, """ "score": "col.score.final", "source": "has(col.recall.score) ? 'organic' : 'injected'" """);
+            """, """ "score": "col.score.final", "source": "has(col.recall.rank) ? 'organic' : 'injected'" """);
 
         var result = await Execute(plan, explain: [EntityKey.FromInt64(3)]);
 

@@ -26,18 +26,29 @@ public sealed class UnwrittenAndUncommittedDataTests
     [Fact]
     public void ARowSourceBeforeRecall_ThatDoesNotWriteTheRecallColumns_IsRejected_AtIt()
     {
-        // The recall's source_col is non-nullable: the seed's rows would have no value in it.
+        // Each source_col is non-nullable: the rows appended before its node, by the seed or by a branch, would have no value in it.
         var compilation = TryCompile(columns: "", nodes: """
             "seed": { "order": 50, "op": "Rows@1", "config": { "ids": [1, 2] } },
             "recall": { "order": 100, "op": "ParallelSources@1", "config": { "source_col": "recall.primary_source" } },
-            "r": { "role": "branch", "of": "recall", "op": "ServiceSource@1", "config": { "service": "r", "limit_param": "quotas.r", "score_col": "recall.score" } }
+            "r": { "role": "branch", "of": "recall", "op": "ServiceSource@1", "config": { "service": "r", "limit_param": "quotas.r", "score_col": "recall.score" } },
+            "more": { "order": 150, "op": "ParallelSources@1", "config": { "source_col": "more.source" } },
+            "t": { "role": "branch", "of": "more", "op": "ServiceSource@1", "config": { "service": "t", "limit_param": "quotas.t" } }
             """, output: """ "best": "col.recall.score" """);
 
         Assert.False(compilation.Succeeded);
-        var error = Assert.Single(compilation.Diagnostics, d => d.IsError);
-        Assert.Equal(("ROW_SOURCE_BEFORE_COLUMN", "/nodes/seed"), (error.Code, error.Pointer));
-        Assert.Contains("'recall.primary_source', which the later row source 'recall' writes", error.Message, StringComparison.Ordinal);
-        Assert.Contains("\"recall.primary_source\": { \"type\": \"string?\" }", error.Hint, StringComparison.Ordinal);
+        var errors = compilation.Diagnostics.Where(d => d.IsError).ToList();
+        Assert.Equal(
+            ["/nodes/r more.source more", "/nodes/seed more.source more", "/nodes/seed recall.primary_source recall"],
+            errors.Select(d => $"{d.Pointer} {Between(d.Message, "column '", "'")} {Between(d.Message, "later row source '", "'")}").Order());
+        Assert.All(errors, d => Assert.Equal("ROW_SOURCE_BEFORE_COLUMN", d.Code));
+        var primary = errors.Single(d => d.Message.Contains("'recall.primary_source'", StringComparison.Ordinal));
+        Assert.Contains("\"recall.primary_source\": { \"type\": \"string?\" }", primary.Hint, StringComparison.Ordinal);
+
+        static string Between(string text, string start, string end)
+        {
+            var from = text.IndexOf(start, StringComparison.Ordinal) + start.Length;
+            return text[from..text.IndexOf(end, from, StringComparison.Ordinal)];
+        }
     }
 
     [Fact]

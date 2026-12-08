@@ -22,18 +22,24 @@ public sealed class BranchAllocationTests
     }
 
     [Theory]
-    [InlineData("int64")]
-    [InlineData("string")]
-    public async Task ARecallOfBranches_HoldsNoMoreAfterItThanOneSourceOfTheSameRows(string keyType)
+    [InlineData("int64", false)]
+    [InlineData("string", false)]
+    [InlineData("int64", true)]
+    [InlineData("string", true)]
+    public async Task ARecallOfBranches_HoldsNoMoreAfterItThanOneSourceOfTheSameRows(string keyType, bool oneFails)
     {
         string Ids(int first, int count) => "[" + string.Join(", ", Enumerable.Range(first, count).Select(i => keyType == "string" ? $"'k{i}'" : $"{i}")) + "]";
+        // 'z' appends a row to its view, sized for 4,000 as the request's table is, then fails on a list of another length.
+        var failing = oneFails
+            ? $$""", "z": { "role": "branch", "of": "recall", "on_failure": "skip", "op": "ListSource@1", "config": { "ids": "{{Ids(1, 1)}}", "max_items": 4000, "values": { "w": "[0.5, 0.6]" } } }"""
+            : "";
         var branches = await HeldAfterTheRecall(keyType, $$"""
             "recall": { "order": 100, "op": "ParallelSources@1" },
             "x": { "role": "branch", "of": "recall", "op": "ListSource@1", "config": { "ids": "{{Ids(1, 4000)}}", "max_items": 4000, "rank_col": "pos" } },
-            "y": { "role": "branch", "of": "recall", "op": "ListSource@1", "config": { "ids": "{{Ids(2001, 4000)}}", "max_items": 4000, "rank_col": "pos" } }
+            "y": { "role": "branch", "of": "recall", "op": "ListSource@1", "config": { "ids": "{{Ids(2001, 4000)}}", "max_items": 4000, "rank_col": "pos" } }{{failing}}
             """);
         var one = await HeldAfterTheRecall(keyType, $$"""
-            "recall": { "order": 100, "op": "ListSource@1", "config": { "ids": "{{Ids(1, 6000)}}", "max_items": 8000, "rank_col": "pos" } }
+            "recall": { "order": 100, "op": "ListSource@1", "config": { "ids": "{{Ids(1, 6000)}}", "max_items": {{(oneFails ? 12000 : 8000)}}, "rank_col": "pos" } }
             """);
 
         // The same 6,000 rows in a table of the same size: a view the request kept, or an index of its keys, is tens of kilobytes.

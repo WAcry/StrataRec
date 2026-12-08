@@ -176,7 +176,7 @@ public sealed class CandidateTable
 
     /// <summary>
     /// Gives back, before the request ends, the arrays of a table nothing reads any more, such as the view a branch ran
-    /// on once its parent is done with it: a fork gives back its ranking and the buffers it created that
+    /// on once its parent is done with it: a fork gives back its ranking, its key indexes and the buffers it created that
     /// <paramref name="kept"/> does not hold (<see cref="Adopt"/>); any other table, everything it holds. Arrays the
     /// request memory does not take back yet stay rented until the request ends. The table is not used afterwards.
     /// </summary>
@@ -192,6 +192,9 @@ public sealed class CandidateTable
             }
         }
 
+        // A fork builds key indexes of its own.
+        _keyIndex?.ReturnEarly();
+        _releasedIndex?.ReturnEarly();
         if (_fork)
         {
             return;
@@ -205,8 +208,6 @@ public sealed class CandidateTable
                 Memory.ReturnEarly(filled, _filledLeases[s]);
             }
         }
-
-        _keyIndex?.ReturnEarly();
     }
 
     public TableSchema Schema { get; }

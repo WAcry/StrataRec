@@ -233,8 +233,9 @@ public sealed class BranchNodeTests
     [Theory]
     [InlineData("""{ "role": "branch", "of": "recall", "when": "(ctx.request.user ?? '') == 'x'", "op": "ListSource@1", "config": { "ids": "[7]", "max_items": 5 } }""", "Failed")]
     [InlineData("""{ "role": "branch", "of": "recall", "on_failure": "skip", "op": "ListSource@1", "config": { "ids": "[7]", "max_items": 5, "values": { "w": "[0.1, 0.2]" } } }""", "Failed")]
+    [InlineData("""{ "role": "branch", "of": "recall", "op": "ServiceSource@1", "config": { "service": "s", "limit_param": "none" } }""", "Failed")]
     [InlineData("""{ "role": "branch", "of": "recall", "op": "ListSource@1", "config": { "ids": "[7]", "max_items": 5 } }""", "Degraded")]
-    public async Task ParallelSources_Fails_WhenEveryBranchThatRanFailed(string other, string outcome)
+    public async Task ParallelSources_Fails_WhenItsBranchesBroughtNoRow_AndOneFailed(string other, string outcome)
     {
         var plan = Compile($$"""
             {{Seed}},
@@ -248,7 +249,7 @@ public sealed class BranchNodeTests
         Assert.True(result.Succeeded, result.Error);
         Assert.Equal(Enum.Parse<NodeOutcomeKind>(outcome), Outcome(result, "recall").Kind);
         Assert.Equal(outcome == "Failed" ? [1L, 2, 3, 4] : [1L, 2, 3, 4, 7], Ids(result));
-        Assert.Contains("'x': ", Outcome(result, "recall").Detail, StringComparison.Ordinal);
+        Assert.Contains(outcome == "Failed" ? "brought no row, and 'x' failed: " : "branch 'x': ", Outcome(result, "recall").Detail, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1284,8 +1285,8 @@ public sealed class BranchNodeTests
               "request_schema": { "user": { "type": "string?" } },
               "columns": { {{columns}} },
               "request_columns": { {{requestColumns}} },
-              "param_schema": { "k": { "type": "int64" }, "take": { "type": "int64" }, "quotas": { "type": "map<string,int64>" } },
-              "params": { "k": 100, "take": 4, "quotas": { "s": 10 } },
+              "param_schema": { "k": { "type": "int64" }, "take": { "type": "int64" }, "none": { "type": "int64" }, "quotas": { "type": "map<string,int64>" } },
+              "params": { "k": 100, "take": 4, "none": 0, "quotas": { "s": 10 } },
               "nodes": { {{nodes}} },
               "funnel_groups": { "all": { "key": ["ctx.request.id"], "rate": 1.0 } },
               "log_taps": { {{taps}} },

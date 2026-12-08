@@ -105,8 +105,8 @@ public sealed class RecallQueryTests
         var failed = await Engine(none, new ProbeSources()).ExecuteAsync(Request("req-all-failed"), TestContext.Current.CancellationToken);
         var node = failed.Trace!.Single(n => n.NodeId == "recall");
         Assert.Equal(NodeOutcomeKind.Failed, node.Kind);
-        Assert.StartsWith("every branch that ran failed: 'two_tower': " + NotCalled, node.Detail, StringComparison.Ordinal);
-        Assert.Contains("; 'popular': memory_list@1 source is configured to fail.", node.Detail, StringComparison.Ordinal);
+        Assert.StartsWith("its branches brought no row, and 'two_tower' failed: " + NotCalled, node.Detail, StringComparison.Ordinal);
+        Assert.Contains("; 'popular' failed: memory_list@1 source is configured to fail.", node.Detail, StringComparison.Ordinal);
     }
 
     [Fact]

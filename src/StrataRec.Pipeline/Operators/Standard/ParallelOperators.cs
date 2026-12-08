@@ -27,7 +27,8 @@ public sealed class ParallelSourcesConfig
 /// brought after the rows already there: branch by branch in their order (<c>order</c>, then node id), each in the order
 /// it left its rows. A key the request had seen before the node is skipped. A key several branches bring has the row the
 /// first brought, and the columns the others wrote fill it where it has no value: with a score column of each branch's
-/// own, the row has the score of every branch that brought it. Fails when every branch that ran failed.
+/// own, the row has the score of every branch that brought it. Fails when its branches brought no row and one of them
+/// failed, so its <c>on_failure</c> and fallback decide rather than an empty recall.
 /// </summary>
 public sealed class ParallelSourcesFactory : IOperatorFactory
 {
@@ -83,48 +84,45 @@ public sealed class ParallelSourcesFactory : IOperatorFactory
         public override ValueTask ExecuteAsync(OperatorContext context)
         {
             var branches = context.Branches;
-            if (AllFailed(branches) is { } failed)
-            {
-                context.Fail(failed);
-                return ValueTask.CompletedTask;
-            }
-
             var brought = 0;
             foreach (var branch in branches)
             {
                 brought += branch.LiveRows.Length;
             }
 
-            if (brought > 0)
+            if (brought == 0 && Failures(branches) is { } failed)
             {
-                Merge(context, branches, brought);
+                context.Fail("its branches brought no row, and " + failed);
+                return ValueTask.CompletedTask;
+            }
+
+            // Nothing to append, and so nothing to fill: only rows this attempt appended are filled.
+            var room = Math.Min(limit is { } l ? Limit(context.Param(l)) : int.MaxValue, context.Table.FreeRows);
+            if (brought > 0 && room > 0)
+            {
+                Merge(context, branches, brought, room);
             }
 
             ParallelBranches.ReportFailed(context, branches);
             return ValueTask.CompletedTask;
         }
 
-        private static string? AllFailed(ImmutableArray<BranchResult> branches)
+        private static string? Failures(ImmutableArray<BranchResult> branches)
         {
             string? failed = null;
             foreach (var branch in branches)
             {
-                if (branch.Succeeded)
-                {
-                    return null;
-                }
-
                 if (branch.Outcome == Execution.NodeOutcomeKind.Failed)
                 {
-                    failed = failed is null ? "every branch that ran failed: " : failed + "; ";
-                    failed += $"'{branch.NodeId}': {branch.Detail}";
+                    failed = failed is null ? "" : failed + "; ";
+                    failed += $"'{branch.NodeId}' failed: {branch.Detail}";
                 }
             }
 
             return failed;
         }
 
-        private void Merge(OperatorContext context, ImmutableArray<BranchResult> branches, int brought)
+        private void Merge(OperatorContext context, ImmutableArray<BranchResult> branches, int brought, int room)
         {
             var memory = context.Memory;
             var table = context.Table;
@@ -148,7 +146,6 @@ public sealed class ParallelSourcesFactory : IOperatorFactory
             }
 
             var appended = new EntityKeyIndex(table.KeyType, brought, memory, scratch: true);
-            var room = limit is { } l ? Limit(context.Param(l)) : int.MaxValue;
             at = 0;
             foreach (var branch in branches)
             {
