@@ -1,0 +1,200 @@
+using StrataRec.Artifacts.Model;
+using StrataRec.Core.Values;
+using StrataRec.Experiments.Compilation;
+using StrataRec.Hosting;
+using StrataRec.Hosting.Replay;
+using StrataRec.Pipeline.Execution;
+using StrataRec.Pipeline.Planning;
+
+namespace StrataRec.IntegrationTests;
+
+/// <summary>
+/// <c>PipelineScorer@1</c>: pipeline <c>page</c> has three rows (the popular list's first: 5, 8, 11), each with a bid of
+/// half its key, and passes the rows its <c>where</c> holds for to <c>ad_scoring</c>, which appends them with
+/// <c>ListSource@1</c>, scores each twice its bid, and drops 5.
+/// </summary>
+public sealed class PipelineScorerEndToEndTests
+{
+    private const string AdScoring = """
+        {
+          "pipeline_id": "ad_scoring",
+          "entity_key_type": "int64",
+          "request_schema": { "user_id": { "type": "int64?" }, "country": { "type": "string?" },
+                              "ad_ids": { "type": "list<int64>" }, "ad_bids": { "type": "list<float64>" }, "ad_kinds": { "type": "list<string>" },
+                              "slot": { "type": "string" } },
+          "columns": { "score": { "type": "float64", "default": 0.0 } },
+          "param_schema": { "top_k": { "type": "int64", "min": 1, "max": 100 } },
+          "params": { "top_k": 50 },
+          "nodes": {
+            "given": { "order": 100, "op": "ListSource@1",
+                       "config": { "ids": "ctx.request.ad_ids", "max_items": 100, "rank_col": "given.rank",
+                                   "values": { "bid": "ctx.request.ad_bids", "kind": "ctx.request.ad_kinds" } } },
+            "score": { "order": 200, "op": "ExpressionScorer@1", "config": { "output_col": "score", "expr": "(col.bid ?? 0.0) * 2.0" } },
+            "drop": { "order": 300, "op": "ExpressionFilter@1", "config": { "predicate": "col.entity_id != 5" } }
+          },
+          "output": { "limit_param": "top_k", "columns": { "score": "col.score", "position": "col.given.rank", "slot": "ctx.request.slot", "kind": "col.kind" } }
+        }
+        """;
+
+    private const string Page = """
+        {
+          "pipeline_id": "page",
+          "entity_key_type": "int64",
+          "request_schema": { "user_id": { "type": "int64?" }, "country": { "type": "string?" } },
+          "columns": { "bid": { "type": "float32", "default": 0.0 }, "ad_score": { "type": "float64?" }, "ad_position": { "type": "int64?" },
+                       "ad_slot": { "type": "string?" }, "ad_kind": { "type": "string?" } },
+          "param_schema": { "recall_quotas": { "type": "map<string,int64>", "min": 0, "max": 1000 }, "top_k": { "type": "int64", "min": 1, "max": 100 } },
+          "params": { "recall_quotas": { "popular": 3 }, "top_k": 50 },
+          "nodes": {
+            "recall": { "order": 100, "op": "ServiceSource@1", "config": { "service": "popular", "limit_param": "recall_quotas.popular" } },
+            "bid": { "order": 200, "op": "ExpressionScorer@1", "config": { "output_col": "bid", "expr": "col.entity_id / 2.0" } },
+            "ads": { "order": 300, "op": "PipelineScorer@1", "where": "WHERE", "on_failure": "ON_FAILURE", "config": { CONFIG } }
+          },
+          "output": { "limit_param": "top_k",
+                      "columns": { "score": "col.ad_score ?? -1.0", "position": "col.ad_position ?? -1", "slot": "col.ad_slot ?? ''", "kind": "col.ad_kind ?? ''" } }
+        }
+        """;
+
+    private const string Config = """
+        "pipeline": "ad_scoring", "inputs": { "ad_ids": "col.entity_id", "ad_bids": "col.bid", "ad_kinds": "col.item.category", "slot": "'feed'" },
+        "columns": { "ad_score": "score", "ad_position": "position", "ad_slot": "slot", "ad_kind": "kind" }
+        """;
+
+    private static HomeFeedTestHost Host(string config = Config, string where = "col.entity_id != 8", string onFailure = "fail_request", string adScoring = AdScoring) =>
+        HomeFeedTestHost.LoadModified(root =>
+        {
+            File.WriteAllText(Path.Combine(root, "pipelines", "ad_scoring.jsonc"), adScoring);
+            File.WriteAllText(Path.Combine(root, "pipelines", "page.jsonc"), Page
+                .Replace("CONFIG", config, StringComparison.Ordinal).Replace("WHERE", where, StringComparison.Ordinal)
+                .Replace("ON_FAILURE", onFailure, StringComparison.Ordinal));
+            foreach (var id in new[] { "page", "ad_scoring" })
+            {
+                File.WriteAllText(Path.Combine(root, "releases", id + ".local.jsonc"), PipelineCallEndToEndTests.Releases.Replace("PIPELINE", id, StringComparison.Ordinal));
+                File.WriteAllText(Path.Combine(root, "experiments", "exp_" + id + ".jsonc"), PipelineCallEndToEndTests.Experiments.Replace("PIPELINE", id, StringComparison.Ordinal));
+            }
+        });
+
+    private static RecEngine Engine(HomeFeedTestHost host, params string[] pipelines)
+    {
+        var engine = new RecEngine(new PlanEnvironment { BaseDirectory = host.Root });
+        foreach (var id in pipelines.Length == 0 ? ["ad_scoring", "page"] : pipelines)
+        {
+            var diagnostics = new DiagnosticBag();
+            var request = host.Workspace.CreateCompileRequest(id, "local", diagnostics);
+            Assert.True(request is not null, string.Join("\n", diagnostics.Items));
+            var load = engine.Load(request!);
+            Assert.True(load.Applied, string.Join("\n", load.Diagnostics));
+        }
+
+        return engine;
+    }
+
+    private static RecRequest Request(DebugOptions? debug = null) => new()
+    {
+        PipelineId = "page",
+        RequestId = "req-ads",
+        Inputs = new RequestInputs().Set("user_id", 1001),
+        Assignment = [],
+        Deadline = HomeFeedTestHost.Deadline,
+        TimeMs = 1_767_225_600_000,
+        Debug = debug ?? new DebugOptions { Trace = true },
+    };
+
+    private static (long Id, double Score, long Position, string Slot, string Kind)[] Rows(RecResult result) => result.Items
+        .Select(i => (i.Id.Int64Value, i.Columns["score"].AsFloat64(), i.Columns["position"].AsInt64(), i.Columns["slot"].AsString(), i.Columns["kind"].AsString()))
+        .ToArray();
+
+    [Fact]
+    public async Task TheRowsOfWhere_GoInRankOrder_InOneCall_AndGetWhatThePipelineReturnsForThem()
+    {
+        var page = await Engine(Host()).ExecuteAsync(Request(), TestContext.Current.CancellationToken);
+
+        Assert.True(page.Succeeded, page.Error);
+        Assert.Equal([(5L, -1.0, -1L, "", ""), (8, -1, -1, "", ""), (11, 11, 2, "feed", "music")], Rows(page)); // 5 was sent first, and dropped there
+        Assert.Equal(["page/ads#0"], page.Calls!.Select(c => c.CalledBy));
+    }
+
+    [Fact]
+    public async Task WithNoRowsToPass_NothingIsCalled()
+    {
+        var page = await Engine(Host(where: "col.entity_id > 99")).ExecuteAsync(Request(), TestContext.Current.CancellationToken);
+
+        Assert.True(page.Succeeded, page.Error);
+        Assert.All(Rows(page), row => Assert.Equal(-1.0, row.Score));
+        Assert.Empty(page.Calls ?? []);
+        Assert.Equal(NodeOutcomeKind.Succeeded, page.Trace!.Single(n => n.NodeId == "ads").Kind);
+    }
+
+    [Theory]
+    [InlineData("fail_request")]
+    [InlineData("skip")]
+    public async Task AFailedCall_FailsTheNode(string onFailure)
+    {
+        var page = await Engine(Host(onFailure: onFailure), "page").ExecuteAsync(Request(), TestContext.Current.CancellationToken);
+
+        Assert.Equal(onFailure == "skip", page.Succeeded);
+        if (page.Succeeded)
+        {
+            Assert.All(Rows(page), row => Assert.Equal(-1.0, row.Score));
+            Assert.Contains("not served", page.Trace!.Single(n => n.NodeId == "ads").Detail);
+        }
+        else
+        {
+            Assert.Contains("node 'ads' failed", page.Error);
+        }
+    }
+
+    [Fact]
+    public async Task ARecordedPage_ReplaysFromItsBundle()
+    {
+        var host = Host();
+        var ct = TestContext.Current.CancellationToken;
+        var recorded = await Engine(host).ExecuteAsync(Request(new DebugOptions { Record = true, Trace = true }), ct);
+        Assert.True(recorded.Succeeded, recorded.Error);
+
+        var outcome = await Engine(host, "page").ReplayAsync(ReplayBundleFile.Parse(ReplayBundleFile.Serialize(recorded.Recording!)), cancellationToken: ct);
+
+        Assert.Empty(outcome.Report.Gaps);
+        Assert.True(outcome.Report.Diff.Identical, ReplayTests.Describe(outcome.Report));
+        Assert.Equal(Rows(recorded), Rows(outcome.Result));
+    }
+
+    [Theory]
+    [InlineData("\"ad_bids\": \"col.bid\"", "\"ad_bids\": \"col.ad_score\"", "PIPELINE_CALL_INPUT", "/nodes/ads/config/inputs/ad_bids")]
+    [InlineData("\"ad_bids\": \"col.bid\"", "\"ad_bids\": \"col.entity_id > 0\"", "PIPELINE_CALL_INPUT", "/nodes/ads/config/inputs/ad_bids")]
+    [InlineData("\"ad_bids\": \"col.bid\"", "\"ad_bids\": \"col.item.embedding\"", "PIPELINE_CALL_INPUT", "/nodes/ads/config/inputs/ad_bids")]
+    [InlineData("\"slot\": \"'feed'\"", "\"slot\": \"col.entity_id\"", "PIPELINE_CALL_INPUT", "/nodes/ads/config/inputs/slot")]
+    [InlineData("\"ad_score\": \"score\"", "\"bid\": \"score\"", "COLUMN_TYPE_MISMATCH", "/nodes/ads/config/columns/bid")]
+    [InlineData("\"ad_score\": \"score\"", "\"ad_score\": \"scores\"", "PIPELINE_CALL_OUTPUT", "/nodes/ads/config/columns/ad_score")]
+    [InlineData("\"ad_score\": \"score\"", "\"ad_score\": \"slot\"", "PIPELINE_CALL_OUTPUT", "/nodes/ads/config/columns/ad_score")]
+    [InlineData("\"pipeline\": \"ad_scoring\"", "\"pipeline\": \"ad_score\"", "PIPELINE_CALL_UNKNOWN", "/nodes/ads/config/pipeline")]
+    [InlineData("\"columns\": { \"ad_score\": \"score\", \"ad_position\": \"position\", \"ad_slot\": \"slot\", \"ad_kind\": \"kind\" }", "\"columns\": { }", "PIPELINE_SCORER_CONFIG",
+        "/nodes/ads/config/columns")]
+    public void ACallThatDoesNotFit_IsRefusedWhereItIsWritten(string from, string to, string code, string pointer)
+    {
+        Assert.Contains(from, Config, StringComparison.Ordinal);
+
+        var errors = Errors(Host(Config.Replace(from, to, StringComparison.Ordinal)));
+
+        Assert.True(errors.Count == 1, string.Join("\n", errors));
+        Assert.Equal((code, pointer), (errors[0].Code, errors[0].Pointer));
+    }
+
+    [Fact]
+    public void APipelineOfOtherKeys_IsRefused_ForItsRowsAreWrittenBackByKey()
+    {
+        var host = Host(adScoring: AdScoring
+            .Replace("\"entity_key_type\": \"int64\"", "\"entity_key_type\": \"string\"", StringComparison.Ordinal)
+            .Replace("\"ad_ids\": { \"type\": \"list<int64>\" }", "\"ad_ids\": { \"type\": \"list<string>\" }", StringComparison.Ordinal)
+            .Replace("col.entity_id != 5", "col.entity_id != '5'", StringComparison.Ordinal));
+
+        Assert.Contains(Errors(host), e => (e.Code, e.Pointer) == ("PIPELINE_CALL_KEY_TYPE", "/nodes/ads/config/pipeline"));
+    }
+
+    private static List<ConfigDiagnostic> Errors(HomeFeedTestHost host)
+    {
+        var diagnostics = new DiagnosticBag();
+        var compilation = PlanCompiler.Compile(host.Workspace.CreateCompileRequest("page", "local", diagnostics)!, host.Environment);
+        return compilation.Diagnostics.Where(d => d.IsError).ToList();
+    }
+}

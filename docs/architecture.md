@@ -69,7 +69,7 @@
 | 8 | 请求路径上框架发起的每一次外部等待（服务、连接器、缓存的存储、臂的分配）都有上界，只有一份实现，不依赖对方响应取消。不在其内：自定义算子里同步执行的代码；这些扩展点在返回任务之前同步执行的代码；启动、发布状态上报和日志 sink，它们收到取消信号，不保证限时返回 | `BoundedCall` | `BoundedCallTests`、`TimerFaultTests` |
 | 9 | 向外交付的值（给服务的张量、日志、结果）是声明的类型和宽度，不做隐式转换。进来的请求输入和流水线调用的输入只按一张固定的表转换（`ScalarValue.TryConvert`）：在声明类型范围内的整数（进 `int32` 也是），整数进浮点，恰好是整数的浮点进整数，进 `float32` 的按 float32 舍入；别的种类之间不转换 | `ColumnType`、各边界的写入器、`RequestSchema` | `DeclaredWidthEndToEndTests`、`RequestSchemaTests` |
 | 10 | 表达式的向量化后端和参考解释器结果相同 | `ReferenceInterpreter` | `DifferentialTests` |
-| 11 | 请求的分配不随候选数增长（列缓冲从请求内存租借，随请求或在压缩时归还；交给调用方的结果随返回的行数增长）；`src/` 里不用 `BannedSymbols.txt` 列出的 API（LINQ） | `RequestMemory`、`BannedSymbols.txt` | `RequestAllocationTests`、`BufferPoisoningTests` |
+| 11 | 请求的分配不随候选数增长（列缓冲从请求内存租借，随请求或在压缩时归还；交给调用方的结果随返回的行数增长，传给被调用流水线的输入随传过去的行数增长）；`src/` 里不用 `BannedSymbols.txt` 列出的 API（LINQ） | `RequestMemory`、`BannedSymbols.txt` | `RequestAllocationTests`、`BufferPoisoningTests` |
 | 12 | 回放、解释、计划对比读的是请求实际执行的编译结果，不另写一份逻辑 | `RunReplay` | `ReplayTests`、`ExplainEndToEndTests` |
 | 13 | 配置严格绑定；每个错误有精确的位置和一句修法，只报一次 | `StrictJson`、`OperatorCompileContext` | `DiagnosticLocationCliTests` |
 | 14 | JSON Schema 从配置类型生成；示例里的副本和生成结果相同 | `ArtifactSchemas` | `EditorSchemaTests` |

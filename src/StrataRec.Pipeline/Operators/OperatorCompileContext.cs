@@ -771,7 +771,7 @@ public sealed class OperatorCompileContext
         if (call.Interface is { } callee && PipelineCall.ReadKeyMismatch(callee, type) is { } mismatch)
         {
             Error(configKey, "PIPELINE_CALL_KEY_TYPE", Sentence(mismatch),
-                $"read them into a list of {Key(callee.KeyType)}, the key type of '{callee.PipelineId}'");
+                $"read them as {Key(callee.KeyType)}, the key type of '{callee.PipelineId}', or call a pipeline with {Key(type)} keys");
             return false;
         }
 
