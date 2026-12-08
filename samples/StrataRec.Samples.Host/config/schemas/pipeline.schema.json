@@ -181,6 +181,7 @@
               "PipelineColumns@1",
               "PipelineSource@1",
               "RequestAggregate@1",
+              "ServiceSource@1",
               "SlotBlend@1",
               "StockFilter@1",
               "TopK@1"
@@ -201,10 +202,11 @@
               "Reranks the leading rows by a model's pairwise preferences, aggregated into expected wins.",
               "Runs branch nodes that write columns at the same time, each on the rows as they are; every branch writes its own columns.",
               "Runs branch nodes that drop rows at the same time, each on the rows as they are, and keeps the rows all of them kept.",
-              "Runs branch nodes that append rows at the same time and appends their rows in branch order, skipping keys already seen.",
+              "Runs branch nodes that append rows at the same time and appends their rows in branch order, one row for each key.",
               "Calls a pipeline for each row and writes what it returns into the row's columns: its rows as lists, its values as values.",
               "Calls another pipeline for the request and appends the rows it returns as candidates.",
               "Over the live candidates: count, sum, mean, min or max of an expression, written to request columns (req.*).",
+              "Calls a service and appends a row for each id it answers, in its order.",
               "Calls two pipelines and places a row of the second after every few rows of the first.",
               "Drops the rows an external service says no to: it is sent the candidates and answers a bool per item.",
               "Sorts rows by a score column (missing last, ties by entity_id) and keeps the first k."
@@ -1160,7 +1162,7 @@
             "then": {
               "properties": {
                 "config": {
-                  "description": "Runs branch nodes that append rows at the same time and appends their rows in branch order, skipping keys already seen.",
+                  "description": "Runs branch nodes that append rows at the same time and appends their rows in branch order, one row for each key.",
                   "type": [
                     "object",
                     "null"
@@ -1608,6 +1610,68 @@
                   },
                   "required": [
                     "values"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "config"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "op": {
+                  "const": "ServiceSource@1"
+                }
+              },
+              "required": [
+                "op"
+              ]
+            },
+            "then": {
+              "properties": {
+                "config": {
+                  "description": "Calls a service and appends a row for each id it answers, in its order.",
+                  "type": "object",
+                  "properties": {
+                    "service": {
+                      "description": "The service to call, as the bindings name it (under services): it answers ids, each with a score.",
+                      "type": "string"
+                    },
+                    "limit_param": {
+                      "description": "Parameter holding the most ids to ask for, the call's limit; a map's leaf too, such as recall_quotas.bm25, so an experiment adds a source and its quota together. 0, or a parameter without a value, sends no call and appends no row.",
+                      "type": "string"
+                    },
+                    "query": {
+                      "description": "The values the call sends, its only inputs: value name → a request-level expression over ctx.* and param.*, such as { \"user_embedding\": \"ctx.user.embedding\" } for a two-tower service. The node waits, within its budget, for the context features they read and for nothing else, so of several branches only the ones reading a slow feature wait for it. A feature that failed fails the node without a call; a degraded one degrades it; a missing value is sent as missing.",
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "rank_col": {
+                      "description": "A column for each appended row's 1-based position in the answer: int64? or int32? (undeclared: int64?). Rows the node did not append have no value in it.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "score_col": {
+                      "description": "A column for the score the service gave each appended row: float64? or float32? (undeclared: float64?). A NaN or ±∞ score is none: the column's default, or missing. Rows the node did not append have no value in it.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "service",
+                    "limit_param"
                   ],
                   "additionalProperties": false
                 }

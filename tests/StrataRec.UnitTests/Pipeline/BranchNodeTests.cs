@@ -207,21 +207,66 @@ public sealed class BranchNodeTests
     }
 
     [Fact]
-    public async Task ARecallOfServices_JoinsOtherSources_AsABranch()
+    public async Task ParallelSources_FillsTheRowOfAKeySeveralBranchesBring_WithWhatTheOthersWrote()
+    {
+        // 30 is the row 'new' brought; 'hot' fills its 'h', not its 'w'. Key 1 was the request's before the node: not filled.
+        var plan = Compile(Seed + "," + """
+            "recall": { "order": 200, "op": "ParallelSources@1", "config": { "source_col": "from" } },
+            "hot": { "role": "branch", "of": "recall", "order": 2, "op": "ListSource@1",
+                     "config": { "ids": "[30, 31, 1]", "max_items": 10, "values": { "h": "[0.3, 0.31, 0.1]", "w": "[3.0, 4.0, 5.0]" } } },
+            "new": { "role": "branch", "of": "recall", "order": 1, "op": "ListSource@1",
+                     "config": { "ids": "[40, 30]", "max_items": 10, "values": { "n": "[0.4, 0.33]", "w": "[1.0, 2.0]" } } }
+            """, """ "from": "col.from ?? 'seed'", "n": "col.n ?? -1.0", "h": "col.h ?? -1.0", "w": "col.w ?? -1.0" """,
+            columns: """ "from": { "type": "string?" }, "n": { "type": "float64?" }, "h": { "type": "float64?" } """);
+
+        var result = await Run(plan);
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Equal([1L, 2, 3, 4, 40, 30, 31], Ids(result));
+        Assert.Equal(["seed", "seed", "seed", "seed", "new", "new", "hot"], result.Items.Select(i => i.Columns["from"].AsString()));
+        Assert.Equal([-1.0, -1.0, -1.0, -1.0, 0.4, 0.33, -1.0], Column(result, "n"));
+        Assert.Equal([-1.0, -1.0, -1.0, -1.0, -1.0, 0.3, 0.31], Column(result, "h"));
+        Assert.Equal([-1.0, -1.0, -1.0, -1.0, 1.0, 2.0, 4.0], Column(result, "w"));
+        Assert.Equal((4, 7), (Outcome(result, "recall").RowsIn, Outcome(result, "recall").RowsOut));
+    }
+
+    [Theory]
+    [InlineData("""{ "role": "branch", "of": "recall", "when": "(ctx.request.user ?? '') == 'x'", "op": "ListSource@1", "config": { "ids": "[7]", "max_items": 5 } }""", "Failed")]
+    [InlineData("""{ "role": "branch", "of": "recall", "on_failure": "skip", "op": "ListSource@1", "config": { "ids": "[7]", "max_items": 5, "values": { "w": "[0.1, 0.2]" } } }""", "Failed")]
+    [InlineData("""{ "role": "branch", "of": "recall", "op": "ListSource@1", "config": { "ids": "[7]", "max_items": 5 } }""", "Degraded")]
+    public async Task ParallelSources_Fails_WhenEveryBranchThatRanFailed(string other, string outcome)
+    {
+        var plan = Compile($$"""
+            {{Seed}},
+            "recall": { "order": 200, "op": "ParallelSources@1", "on_failure": "skip" },
+            "x": { "role": "branch", "of": "recall", "on_failure": "skip", "op": "ListSource@1", "config": { "ids": "[9]", "max_items": 5, "values": { "w": "[0.1, 0.2]" } } },
+            "y": {{other}}
+            """, """ "id": "col.entity_id" """);
+
+        var result = await Run(plan);
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Equal(Enum.Parse<NodeOutcomeKind>(outcome), Outcome(result, "recall").Kind);
+        Assert.Equal(outcome == "Failed" ? [1L, 2, 3, 4] : [1L, 2, 3, 4, 7], Ids(result));
+        Assert.Contains("'x': ", Outcome(result, "recall").Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AServicesRows_JoinOtherSources_AsABranch_WithItsRanksOnTheKeysTheyShare()
     {
         var plan = Compile("""
-            "recall": { "order": 100, "op": "ParallelSources@1" },
+            "recall": { "order": 100, "op": "ParallelSources@1", "config": { "source_col": "from" } },
             "picked": { "role": "branch", "of": "recall", "order": 1, "op": "ListSource@1", "config": { "ids": "[2, 50]", "max_items": 5 } },
-            "services": { "role": "branch", "of": "recall", "order": 2, "op": "MultiSourceRecall@1", "config": { "quotas_param": "quotas" } }
-            """, """ "source": "col.recall.primary_source ?? 'picked'" """, columns: """
-            "recall.sources_mask": { "type": "int64?" }, "recall.best_rank": { "type": "int64?" }, "recall.primary_source": { "type": "string?" }
-            """);
+            "services": { "role": "branch", "of": "recall", "order": 2, "op": "ServiceSource@1",
+                          "config": { "service": "s", "limit_param": "quotas.s", "rank_col": "s.rank" } }
+            """, """ "from": "col.from", "rank": "col.s.rank ?? 0" """);
 
         var result = await Run(plan);
 
         Assert.True(result.Succeeded, result.Error);
         Assert.Equal([2L, 50, 7, 8], Ids(result));
-        Assert.Equal(["picked", "picked", "s", "s"], result.Items.Select(i => i.Columns["source"].AsString()));
+        Assert.Equal(["picked", "picked", "services", "services"], result.Items.Select(i => i.Columns["from"].AsString()));
+        Assert.Equal([2L, 0, 1, 3], result.Items.Select(i => i.Columns["rank"].AsInt64()));
     }
 
     [Fact]

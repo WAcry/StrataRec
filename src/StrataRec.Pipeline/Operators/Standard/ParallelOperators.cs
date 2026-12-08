@@ -24,13 +24,14 @@ public sealed class ParallelSourcesConfig
 /// <summary>
 /// <c>ParallelSources@1</c> (RowSource): runs its branches, which append rows, at the same time, and appends what they
 /// brought after the rows already there: branch by branch in their order (<c>order</c>, then node id), each in the order
-/// it left its rows. A key the request has seen is skipped, so of two branches that bring the same key the first keeps
-/// it, with the columns that branch wrote.
+/// it left its rows. A key the request had seen before the node is skipped. A key several branches bring has the row the
+/// first brought, and the columns the others wrote fill it where it has no value: with a score column of each branch's
+/// own, the row has the score of every branch that brought it. Fails when every branch that ran failed.
 /// </summary>
 public sealed class ParallelSourcesFactory : IOperatorFactory
 {
     public OperatorDescriptor Descriptor { get; } = new("ParallelSources", 1, Effects.RowSource, typeof(ParallelSourcesConfig),
-        "Runs branch nodes that append rows at the same time and appends their rows in branch order, skipping keys already seen.")
+        "Runs branch nodes that append rows at the same time and appends their rows in branch order, one row for each key.")
     {
         Branches = Effects.RowSource | Effects.RequestWriter,
     };
@@ -81,12 +82,19 @@ public sealed class ParallelSourcesFactory : IOperatorFactory
         public override ValueTask ExecuteAsync(OperatorContext context)
         {
             var branches = context.Branches;
+            if (AllFailed(branches) is { } failed)
+            {
+                context.Fail(failed);
+                return ValueTask.CompletedTask;
+            }
+
             var room = limit is { } l ? Limit(context.Param(l)) : int.MaxValue;
+            var own = context.Table.PhysicalRowCount;
             foreach (var branch in branches)
             {
                 if (branch.Succeeded)
                 {
-                    room -= Take(context, branch, Math.Min(room, context.Table.FreeRows));
+                    room -= Take(context, branch, Math.Min(room, context.Table.FreeRows), own);
                 }
             }
 
@@ -94,24 +102,61 @@ public sealed class ParallelSourcesFactory : IOperatorFactory
             return ValueTask.CompletedTask;
         }
 
-        private int Take(OperatorContext context, BranchResult branch, int room)
+        private static string? AllFailed(ImmutableArray<BranchResult> branches)
+        {
+            string? failed = null;
+            foreach (var branch in branches)
+            {
+                if (branch.Succeeded)
+                {
+                    return null;
+                }
+
+                if (branch.Outcome == Execution.NodeOutcomeKind.Failed)
+                {
+                    failed = failed is null ? "every branch that ran failed: " : failed + "; ";
+                    failed += $"'{branch.NodeId}': {branch.Detail}";
+                }
+            }
+
+            return failed;
+        }
+
+        /// <summary>Appends the branch's rows with new keys, and fills the rows of keys an earlier branch brought.</summary>
+        /// <param name="own">The first row this attempt appended.</param>
+        private int Take(OperatorContext context, BranchResult branch, int room, int own)
         {
             var rows = branch.LiveRows;
-            if (rows.Length == 0 || room <= 0)
+            if (rows.Length == 0)
             {
                 return 0;
             }
 
-            var take = context.Memory.RentScratch<int>(Math.Min(rows.Length, room));
-            var taken = 0;
+            var memory = context.Memory;
+            var take = memory.RentScratch<int>(rows.Length);
+            var fill = memory.RentScratch<int>(rows.Length);
+            var into = memory.RentScratch<int>(rows.Length);
+            var (taken, filled) = (0, 0);
             var table = context.Table;
             var from = branch.Table;
-            for (var i = 0; i < rows.Length && taken < room; i++)
+            for (var i = 0; i < rows.Length; i++)
             {
-                if (!table.ContainsKey(from.GetKey(rows[i])))
+                var key = from.GetKey(rows[i]);
+                var row = table.FindRow(key);
+                if (row >= own)
+                {
+                    fill[filled] = rows[i];
+                    into[filled++] = row;
+                }
+                else if (taken < room && !table.ContainsKey(key))
                 {
                     take[taken++] = rows[i];
                 }
+            }
+
+            if (filled > 0)
+            {
+                context.FillRows(branch, fill.AsSpan(0, filled), into.AsSpan(0, filled));
             }
 
             if (taken > 0)
@@ -127,7 +172,9 @@ public sealed class ParallelSourcesFactory : IOperatorFactory
                 }
             }
 
-            context.Memory.ReturnScratch(take);
+            memory.ReturnScratch(take);
+            memory.ReturnScratch(fill);
+            memory.ReturnScratch(into);
             return taken;
         }
     }

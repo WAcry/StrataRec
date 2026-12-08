@@ -66,9 +66,13 @@ public sealed class OperatorContext : IServiceCallScope
     {
         _takesBranches = node.Descriptor.Branches is not null;
         Branches = branches is null ? [] : [.. branches];
+        _firstRow = state.Table.PhysicalRowCount;
     }
 
     private readonly bool _takesBranches;
+
+    /// <summary>The first physical row this attempt may append.</summary>
+    private readonly int _firstRow;
 
     /// <summary>
     /// The branches of this node (<c>"role": "branch"</c>, <c>"of"</c>): they ran at the same time before this attempt
@@ -543,13 +547,7 @@ public sealed class OperatorContext : IServiceCallScope
     /// <exception cref="ArgumentOutOfRangeException">A row the branch's table does not hold; nothing is appended.</exception>
     public int AppendRows(BranchResult branch, ReadOnlySpan<int> rows)
     {
-        ArgumentNullException.ThrowIfNull(branch);
-        Require(Effects.RowSource, nameof(AppendRows));
-        if (branch.Ran is not { } wrote || (wrote.Effects & Effects.RowSource) == 0 || !Branches.Contains(branch))
-        {
-            throw new InvalidOperationException($"Node '{NodeId}' can take rows only from a branch of this attempt that appends rows and succeeded, not from '{branch.NodeId}'.");
-        }
-
+        var wrote = RowsOf(branch, nameof(AppendRows));
         var from = branch.View!.Table;
         var table = _state.Table;
         var first = table.AppendRows(from, rows);
@@ -569,6 +567,76 @@ public sealed class OperatorContext : IServiceCallScope
         }
 
         return first;
+    }
+
+    /// <summary>
+    /// Gives rows this attempt appended what a branch wrote for the same keys, in each column where the row has no
+    /// value yet: when several branches bring a key, the row taken from the first gets what the others wrote for it too.
+    /// Requires <see cref="Effects.RowSource"/>.
+    /// </summary>
+    /// <param name="branch">As for <see cref="AppendRows(BranchResult, ReadOnlySpan{int})"/>.</param>
+    /// <param name="rows">Physical rows of <see cref="BranchResult.Table"/>.</param>
+    /// <param name="into">For each of <paramref name="rows"/>, the physical row of <see cref="Table"/> with its key, one
+    /// this attempt appended.</param>
+    /// <exception cref="ArgumentException">The spans differ in length, or a row of <paramref name="into"/> has another key.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">A row the branch's table does not hold, or one of <see cref="Table"/>
+    /// this attempt did not append; nothing is written.</exception>
+    public void FillRows(BranchResult branch, ReadOnlySpan<int> rows, ReadOnlySpan<int> into)
+    {
+        var wrote = RowsOf(branch, nameof(FillRows));
+        if (rows.Length != into.Length)
+        {
+            throw new ArgumentException($"{rows.Length} rows of '{branch.NodeId}' to fill {into.Length} rows of '{NodeId}': give one row for each.", nameof(into));
+        }
+
+        var from = branch.View!.Table;
+        var table = _state.Table;
+        for (var i = 0; i < rows.Length; i++)
+        {
+            if ((uint)rows[i] >= (uint)from.PhysicalRowCount)
+            {
+                throw new ArgumentOutOfRangeException(nameof(rows), rows[i], $"The table of '{branch.NodeId}' holds rows 0 to {from.PhysicalRowCount - 1}.");
+            }
+
+            if (into[i] < _firstRow || into[i] >= table.PhysicalRowCount)
+            {
+                throw new ArgumentOutOfRangeException(nameof(into), into[i], $"Node '{NodeId}' fills only the rows it appended in this attempt: {_firstRow} to {table.PhysicalRowCount - 1}.");
+            }
+
+            if (from.GetKey(rows[i]) != table.GetKey(into[i]))
+            {
+                throw new ArgumentException($"Row {rows[i]} of '{branch.NodeId}' is {from.GetKey(rows[i])}, and row {into[i]} of '{NodeId}' is {table.GetKey(into[i])}: fill a row with its key.", nameof(into));
+            }
+        }
+
+        foreach (var output in wrote.Outputs)
+        {
+            if (from.TryGetSlot(output.Slot) is not { } source)
+            {
+                continue;
+            }
+
+            var target = table.GetOrCreateSlot(_state.OutputSlot(Effects.RowSource, output));
+            for (var i = 0; i < rows.Length; i++)
+            {
+                if (!target.IsValid(into[i]))
+                {
+                    target.CopyFrom(source, rows[i], into[i]);
+                }
+            }
+        }
+    }
+
+    private Planning.CompiledNode RowsOf(BranchResult branch, string operation)
+    {
+        ArgumentNullException.ThrowIfNull(branch);
+        Require(Effects.RowSource, operation);
+        if (branch.Ran is not { } wrote || (wrote.Effects & Effects.RowSource) == 0 || !Branches.Contains(branch))
+        {
+            throw new InvalidOperationException($"Node '{NodeId}' can take rows only from a branch of this attempt that appends rows and succeeded, not from '{branch.NodeId}'.");
+        }
+
+        return wrote;
     }
 
     /// <summary>
