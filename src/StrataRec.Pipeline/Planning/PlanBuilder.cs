@@ -423,7 +423,7 @@ public sealed partial class PlanBuilder
             }
         }
 
-        if (spec.Where is not null && WhereRefused(spec, factory.Descriptor, isFallback) is var (why, fix) && why is not null)
+        if (spec.Where is not null && WhereRefused(spec.Op, factory.Descriptor, isFallback) is var (why, fix) && why is not null)
         {
             _diagnostics.Error("WHERE_NOT_ALLOWED", artifact, pointer + "/where", why, fix);
             ok = false;
@@ -1167,6 +1167,12 @@ public sealed partial class PlanBuilder
                     _diagnostics.Error("FALLBACK_OUTPUTS", artifact, fallback.Pointer,
                         $"Fallback '{fallback.NodeId}' must produce exactly the columns and request columns of '{node.NodeId}'.");
                 }
+                else if (node.Where is not null && WhereRefused(fallback.Descriptor.Id, fallback.Descriptor, isFallback: false) is (string why, _))
+                {
+                    _diagnostics.Error("WHERE_NOT_ALLOWED", artifact, fallback.Pointer,
+                        $"Fallback '{fallback.NodeId}' works on the rows the 'where' of '{node.NodeId}' holds for: {why}",
+                        $"fall back to a node that writes the same columns, or remove 'where' from '{node.NodeId}'");
+                }
                 else
                 {
                     foreach (var logical in fallback.RequiredOutputs)
@@ -1387,7 +1393,7 @@ public sealed partial class PlanBuilder
         {
             foreach (var read in node.VersionReads)
             {
-                ValidateVersionRead(read, "Node", node.NodeId, node.Pointer, "/config", ordered, fallbacks, artifact);
+                ValidateVersionRead(read, "Node", node.NodeId, node.Pointer, Pins(node.Where, read) ? "/where" : "/config", ordered, fallbacks, artifact);
             }
         }
 
@@ -1770,6 +1776,19 @@ public sealed partial class PlanBuilder
         }
     }
 
+    private static bool Pins(CompiledExpression? expression, VersionRead read)
+    {
+        foreach (var symbol in expression?.Reads ?? [])
+        {
+            if (symbol is { Kind: SymbolKind.Column, FixedSlot: >= 0 } && symbol.Id == read.Logical && symbol.Name.EndsWith("@" + read.Node, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private string? FirstParam(CompiledExpression expression)
     {
         var names = expression.Names;
@@ -1806,7 +1825,7 @@ public sealed partial class PlanBuilder
     }
 
     /// <summary>Why a node may not have a <c>where</c>, and the fix; null when it may.</summary>
-    private static (string? Why, string? Fix) WhereRefused(NodeSpec spec, OperatorDescriptor descriptor, bool isFallback)
+    private static (string? Why, string? Fix) WhereRefused(string op, OperatorDescriptor descriptor, bool isFallback)
     {
         if (isFallback)
         {
@@ -1816,17 +1835,17 @@ public sealed partial class PlanBuilder
 
         if (descriptor.Branches is not null)
         {
-            return ($"'{spec.Op}' runs branches, which choose their rows themselves.", "put 'where' on the branches that work on some of the rows");
+            return ($"'{op}' runs branches, which choose their rows themselves.", "put 'where' on the branches that work on some of the rows");
         }
 
         if ((descriptor.Effects & Effects.RowSource) != 0)
         {
-            return ($"'where' chooses among the rows a node finds; '{spec.Op}' appends rows.",
+            return ($"'where' chooses among the rows a node finds; '{op}' appends rows.",
                 "drop the rows it should not add in a node after it (ExpressionFilter@1), or say in its config what it fetches");
         }
 
         return (descriptor.Effects & Effects.RowOrder) != 0
-            ? ($"'{spec.Op}' orders the rows: an order of some rows among the others is not one an operator can decide alone.",
+            ? ($"'{op}' orders the rows: an order of some rows among the others is not one an operator can decide alone.",
                 "order every row, by a score the nodes before it compute for the rows that need one")
             : (null, null);
     }
@@ -2365,7 +2384,10 @@ public sealed partial class PlanBuilder
         }
     }
 
-    /// <summary>What a node fills for every live row: all it reads; with 'where', what the predicate and its context features read.</summary>
+    /// <summary>
+    /// What a node fills for every live row: all it reads; with 'where', what the predicate reads, and the context
+    /// features the rest is computed from or keyed by, which a request fetches once for all its rows.
+    /// </summary>
     private void MarkWholeRowFetched(HashSet<int> fetched, CompiledNode node)
     {
         if (node.Where is null)
@@ -2375,7 +2397,15 @@ public sealed partial class PlanBuilder
         }
 
         MarkFetched(fetched, node.WhereFeatures);
-        MarkContextFetched(fetched, node.ReadFeatures);
+        var read = new HashSet<int>();
+        MarkFetched(read, node.ReadFeatures);
+        foreach (var f in read)
+        {
+            if (_features[f].IsContext)
+            {
+                fetched.Add(f);
+            }
+        }
     }
 
     /// <summary>

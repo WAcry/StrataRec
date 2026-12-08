@@ -330,6 +330,14 @@ public sealed class WhereTests
         "all": { "order": 200, "op": "ParallelColumns@1", "where": "col.entity_id >= 3" },
         "one": { "role": "branch", "of": "all", "op": "ExpressionScorer@1", "config": { "output_col": "c", "expr": "1.0" } }
         """, "/nodes/all/where")]
+    [InlineData("""
+        "n": { "order": 200, "op": "ExpressionFilter@1", "where": "col.entity_id >= 3", "on_failure": "fallback", "fallback": "fb", "config": { "predicate": "true" } },
+        "fb": { "role": "fallback", "op": "ListSource@1", "config": { "ids": "[9]", "max_items": 1 } }
+        """, "/nodes/fb")]
+    [InlineData("""
+        "n": { "order": 200, "op": "ExpressionFilter@1", "where": "col.entity_id >= 3", "on_failure": "fallback", "fallback": "fb", "config": { "predicate": "true" } },
+        "fb": { "role": "fallback", "op": "TopK@1", "config": { "score_col": "item.weight", "k": 2 } }
+        """, "/nodes/fb")]
     public void Where_IsRefused_OnANodeThatDoesNotChooseAmongTheRows(string nodes, string pointer)
     {
         var compilation = TryCompile($"{Seed}, {nodes}", """ "w": "col.item.weight" """, columns: """ "c": { "type": "float64?" } """);
@@ -350,16 +358,80 @@ public sealed class WhereTests
         Assert.Equal(("COLUMN_NO_PRODUCER", "/nodes/ads"), (error.Code, error.Pointer));
     }
 
-    [Fact]
-    public void AWhereThatIsNotABoolean_IsRefused_AtWhere()
+    [Theory]
+    [InlineData("col.entity_id")]
+    [InlineData("(col.c@seed ?? 0.0) > 0.0")]
+    [InlineData("(col.c@ads ?? 0.0) > 0.0")]
+    public void AWhereThatCannotBeRead_IsRefused_AtWhere(string where)
     {
         var compilation = TryCompile($$"""
             {{Seed}},
-            "ads": { "order": 200, "op": "ExpressionScorer@1", "where": "col.entity_id", "config": { "output_col": "c", "expr": "1.0" } }
+            "ads": { "order": 200, "op": "ExpressionScorer@1", "where": "{{where}}", "config": { "output_col": "c", "expr": "1.0" } }
             """, """ "w": "col.item.weight" """, columns: """ "c": { "type": "float64?" } """);
 
         var error = Assert.Single(compilation.Diagnostics, d => d.IsError);
         Assert.Equal("/nodes/ads/where", error.Pointer);
+    }
+
+    [Fact]
+    public void AnArmThatAddsWhere_ToANodeWhoseFallbackOrdersRows_IsRefused()
+    {
+        var compilation = TryCompile($$"""
+            {{Seed}},
+            "n": { "order": 200, "op": "ExpressionFilter@1", "on_failure": "fallback", "fallback": "fb", "config": { "predicate": "true" } },
+            "fb": { "role": "fallback", "op": "TopK@1", "config": { "score_col": "item.weight", "k": 2 } }
+            """, """ "w": "col.item.weight" """, experiments: [("e", """ { "nodes": { "n": { "where": "col.entity_id >= 3" } } } """)]);
+
+        var error = Assert.Single(compilation.Diagnostics, d => d.IsError);
+        Assert.Equal(("WHERE_NOT_ALLOWED", "/nodes/fb"), (error.Code, error.Pointer));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(4)]
+    public void ATapOfAContextFeature_ThatOnlyScopedReadsFetch_IsCheckedInEveryCombination(int? maxChecks)
+    {
+        // Each arm keeps one scorer from reading item.adjusted, the only reader of user.factor: with all three on, the tap reads it unfetched.
+        string[] names = ["a", "b", "c"];
+        var nodes = new List<string> { Seed };
+        var experiments = new List<(string, string)>();
+        for (var i = 0; i < names.Length; i++)
+        {
+            nodes.Add($$"""
+                "{{names[i]}}": { "order": {{200 + i}}, "op": "ExpressionScorer@1", "where": "col.entity_id > 0",
+                                 "config": { "output_col": "{{names[i]}}", "expr": "col.item.adjusted * 1.0" } }
+                """);
+            experiments.Add((names[i], $$""" { "nodes": { "{{names[i]}}": { "config": { "expr": "1.0" } } } } """));
+        }
+
+        var compilation = TryCompile(string.Join(", ", nodes), """ "w": "col.item.weight" """,
+            columns: """ "a": { "type": "float64?" }, "b": { "type": "float64?" }, "c": { "type": "float64?" } """, experiments: [.. experiments],
+            taps: """ "t": { "group": "all", "attach": { "output": true }, "columns": { "f": "ctx.user.factor" } } """, maxChecks: maxChecks);
+
+        Assert.Contains(compilation.Diagnostics, d => d.IsError && d.Code == "TAP_FEATURE_NOT_FETCHED");
+    }
+
+    [Fact]
+    public async Task AnOperatorExplainingItself_SeesTheRanksAndRowsOfItsWhere()
+    {
+        var plan = Compile($$"""
+            {{Seed}},
+            "n": { "order": 200, "op": "Write@1", "where": "col.entity_id >= 3", "config": { "column": "c", "value": 1 } },
+            "after": { "order": 300, "op": "Write@1", "config": { "column": "d", "value": 2 } }
+            """, """ "w": "col.item.weight" """, columns: """ "c": { "type": "float64?" }, "d": { "type": "float64?" } """);
+
+        var result = await new PipelineExecutor().ExecuteAsync(plan, new PipelineRequest
+        {
+            RequestId = "r", Inputs = new RequestInputs(), Deadline = TimeSpan.FromSeconds(20), ExplainIds = [EntityKey.FromInt64(2), EntityKey.FromInt64(3)],
+        }, TestContext.Current.CancellationToken);
+
+        Assert.True(result.Succeeded, result.Error);
+        var outside = result.Explanation!.Candidates[0].Steps.Single(s => s.Node == "n");
+        var inside = result.Explanation.Candidates[1].Steps.Single(s => s.Node == "n");
+        Assert.Equal((ExplainStepKind.Skipped, (string?)null), (outside.Kind, outside.Reason));
+        Assert.Equal((ExplainStepKind.Ran, 3, "rank 2 of 2; 1 target seen"), (inside.Kind, inside.Rank, inside.Reason));
+        var next = result.Explanation.Candidates[0].Steps.Single(s => s.Node == "after");
+        Assert.Equal((ExplainStepKind.Ran, 4, "rank 4 of 4; 2 target seen"), (next.Kind, next.Rank, next.Reason));
     }
 
     private static async Task<CandidateExplanation> Explain(ExecutionPlan plan, long id)
@@ -398,12 +470,14 @@ public sealed class WhereTests
 
     private static PlanCompilation TryCompile(
         string nodes, string outputColumns, string? columns = null, string? requestColumns = null, string? values = null,
-        (string Id, string Patch)[]? experiments = null, KeyLog? connectors = null, string? taps = null)
+        (string Id, string Patch)[]? experiments = null, KeyLog? connectors = null, string? taps = null, int? maxChecks = null)
     {
         var root = Directory.CreateTempSubdirectory("stratarec-where-").FullName;
         Write(root, "catalog/c.jsonc", """
-            { "catalog_id": "c", "entities": { "item": { "key": "col.entity_id" } },
-              "features": { "item.weight": { "type": "int64", "source": "weights", "field": "weight", "default": 0 },
+            { "catalog_id": "c", "entities": { "item": { "key": "col.entity_id" }, "user": { "key": "ctx.request.uid" } },
+              "derived_features": { "item.adjusted": { "type": "int64", "expr": "col.entity_id + ctx.user.factor" } },
+              "features": { "user.factor": { "type": "int64", "source": "weights", "field": "weight", "default": 0 },
+                            "item.weight": { "type": "int64", "source": "weights", "field": "weight", "default": 0 },
                             "item.price": { "type": "int64", "source": "prices", "field": "price", "default": 0 },
                             "item.lost": { "type": "int64", "source": "broken", "field": "weight" } } }
             """);
@@ -416,7 +490,7 @@ public sealed class WhereTests
             { "1": { "weight": 10, "price": 100 }, "2": { "weight": 20, "price": 200 }, "3": { "weight": 30, "price": 300 }, "4": { "weight": 40, "price": 400 } }
             """);
         Write(root, "pipelines/p.jsonc", $$"""
-            { "pipeline_id": "p", "entity_key_type": "int64",
+            { "pipeline_id": "p", "entity_key_type": "int64", "request_schema": { "uid": { "type": "int64?" } },
               "columns": { {{columns}} },
               "request_columns": { {{requestColumns}} },
               "param_schema": { "k": { "type": "int64" }, "least": { "type": "int64" } },
@@ -443,6 +517,16 @@ public sealed class WhereTests
         var diagnostics = new DiagnosticBag();
         var request = ConfigWorkspace.Load(root, diagnostics).CreateCompileRequest("p", "local", diagnostics);
         Assert.False(diagnostics.HasErrors, string.Join("\n", diagnostics.Items));
+        if (maxChecks is { } most)
+        {
+            request = new PlanCompileRequest
+            {
+                Pipeline = request!.Pipeline, Catalog = request.Catalog, Bindings = request.Bindings, Tables = request.Tables, Pipelines = request.Pipelines,
+                Policy = request.Policy, Experiments = request.Experiments, ManifestId = request.ManifestId, ArtifactIds = request.ArtifactIds,
+                MaxCombinationsChecked = most,
+            };
+        }
+
         var environment = new PlanEnvironment { BaseDirectory = root, Operators = OperatorRegistry.CreateDefault().Add(new WriteFactory()) };
         if (connectors is not null)
         {
@@ -480,8 +564,22 @@ public sealed class WhereTests
                 ? new Write(config, output)
                 : null;
 
-        private sealed class Write(WriteConfig config, OutputColumn output) : Operator
+        private sealed class Write(WriteConfig config, OutputColumn output) : Operator, IExplainableOperator
         {
+            public void Explain(ExplainContext context)
+            {
+                var seen = 0;
+                for (var t = 0; t < context.Count; t++)
+                {
+                    seen += context.WasAlive(t) ? 1 : 0;
+                }
+
+                for (var t = 0; t < context.Count; t++)
+                {
+                    context.Reason(t, $"rank {context.Rank(t)} of {context.LiveRows.Length}; {seen} target seen");
+                }
+            }
+
             public override ValueTask ExecuteAsync(OperatorContext context)
             {
                 if (config.Fail)

@@ -16,7 +16,6 @@ internal sealed class WhereScope
     private readonly int[] _entered;
     private readonly bool[] _inside;
     private readonly int[] _rows;
-    private readonly ulong[] _bits;
 
     private WhereScope(string source, string failure, FeatureFillResult fill)
     {
@@ -25,10 +24,9 @@ internal sealed class WhereScope
         Fill = fill;
         _entered = _rows = [];
         _inside = [];
-        _bits = [];
     }
 
-    private WhereScope(string source, RequestMemory memory, ReadOnlySpan<int> entered, ScalarColumn<bool> holds, int capacity, FeatureFillResult fill)
+    private WhereScope(string source, RequestMemory memory, ReadOnlySpan<int> entered, ScalarColumn<bool> holds, FeatureFillResult fill)
     {
         Source = source;
         _memory = memory;
@@ -37,9 +35,6 @@ internal sealed class WhereScope
         _entered = memory.RentScratch<int>(Math.Max(1, Count));
         _inside = memory.RentScratch<bool>(Math.Max(1, Count));
         _rows = memory.RentScratch<int>(Math.Max(1, Count));
-        var words = Bits.WordCount(Math.Max(1, capacity));
-        _bits = memory.RentScratch<ulong>(words);
-        _bits.AsSpan(0, words).Clear();
         entered.CopyTo(_entered);
         for (var i = 0; i < Count; i++)
         {
@@ -47,15 +42,13 @@ internal sealed class WhereScope
             if (_inside[i] = holds[row])
             {
                 _rows[Inside++] = row;
-                Bits.Set(_bits, row);
             }
         }
     }
 
     /// <summary>A scope that holds for the rows of <paramref name="entered"/> where <paramref name="holds"/> is true.</summary>
-    public static WhereScope Of(
-        string source, RequestMemory memory, ReadOnlySpan<int> entered, ScalarColumn<bool> holds, int capacity, FeatureFillResult fill) =>
-        new(source, memory, entered, holds, capacity, fill);
+    public static WhereScope Of(string source, RequestMemory memory, ReadOnlySpan<int> entered, ScalarColumn<bool> holds, FeatureFillResult fill) =>
+        new(source, memory, entered, holds, fill);
 
     /// <summary>The predicate could not be evaluated: neither the node nor its fallback runs.</summary>
     public static WhereScope Undecided(string source, string failure, FeatureFillResult fill) => new(source, failure, fill);
@@ -77,8 +70,6 @@ internal sealed class WhereScope
 
     /// <summary>The rows the predicate holds for, in rank order.</summary>
     public ReadOnlySpan<int> Rows => _rows.AsSpan(0, Inside);
-
-    public bool Contains(int row) => Failure is null && (uint)row < (uint)(_bits.Length * 64) && Bits.Get(_bits, row);
 
     /// <summary>Leaves live only the rows the predicate holds for, in their order.</summary>
     public void Restrict(CandidateTable table)
@@ -135,6 +126,5 @@ internal sealed class WhereScope
         memory.ReturnScratch(_entered);
         memory.ReturnScratch(_inside);
         memory.ReturnScratch(_rows);
-        memory.ReturnScratch(_bits);
     }
 }

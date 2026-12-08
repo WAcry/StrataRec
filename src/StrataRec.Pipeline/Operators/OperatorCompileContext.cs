@@ -411,17 +411,22 @@ public sealed class OperatorCompileContext
     /// Compiles the node's <c>where</c> and records its reads as the node's. Called after the operator compiled: a column
     /// the operator declares first is one the predicate cannot read. Returns null after reporting errors.
     /// </summary>
-    internal CompiledExpression? CompileWhere(string source)
+    internal CompiledExpression? CompileWhere(string source) => Compile(source, Pointer + "/where", CompileOptions.Predicate, where: true);
+
+    /// <summary>Compiles a ColumnExpr and records its reads. Returns null after reporting errors.</summary>
+    public CompiledExpression? CompileExpression(string? source, string configKey, CompileOptions options) =>
+        Compile(source, Pointer + "/config" + configKey, options, where: false);
+
+    private CompiledExpression? Compile(string? source, string at, CompileOptions options, bool where)
     {
-        var at = Pointer + "/where";
         if (string.IsNullOrWhiteSpace(source))
         {
             HasErrors = true;
-            _diagnostics.Error("EXPR_EMPTY", Artifact, at, "Expression is empty.", "remove 'where' to work on every row");
+            _diagnostics.Error("EXPR_EMPTY", Artifact, at, "Expression is empty.", where ? "remove 'where' to work on every row" : null);
             return null;
         }
 
-        if (!ExpressionCompiler.TryCompile(source, _scope, CompileOptions.Predicate, out var expression, out var diagnostics))
+        if (!ExpressionCompiler.TryCompile(source, _scope, options, out var expression, out var diagnostics))
         {
             HasErrors = true;
             ExpressionErrors.Report(_diagnostics, diagnostics, Artifact, at, source);
@@ -440,41 +445,7 @@ public sealed class OperatorCompileContext
 
         foreach (var symbol in expression.Reads)
         {
-            RecordSymbol(symbol);
-        }
-
-        return expression;
-    }
-
-    /// <summary>Compiles a ColumnExpr and records its reads. Returns null after reporting errors.</summary>
-    public CompiledExpression? CompileExpression(string? source, string configKey, CompileOptions options)
-    {
-        if (string.IsNullOrWhiteSpace(source))
-        {
-            Error(configKey, "EXPR_EMPTY", "Expression is empty.");
-            return null;
-        }
-
-        if (!ExpressionCompiler.TryCompile(source, _scope, options, out var expression, out var diagnostics))
-        {
-            HasErrors = true;
-            ExpressionErrors.Report(_diagnostics, diagnostics, Artifact, Pointer + "/config" + configKey, source);
-            return null;
-        }
-
-        foreach (var symbol in expression.Names)
-        {
-            if (ReadsOwnOutput(symbol, configKey))
-            {
-                return null;
-            }
-
-            Require(symbol);
-        }
-
-        foreach (var symbol in expression.Reads)
-        {
-            RecordSymbol(symbol);
+            RecordSymbol(symbol, where ? at : null);
         }
 
         return expression;
@@ -991,7 +962,8 @@ public sealed class OperatorCompileContext
 
     private void Require(NameRef name) => _requires.Add(name);
 
-    internal void RecordSymbol(in Symbol symbol)
+    /// <param name="at">Where a read of the node's own version is reported; the node's config when null.</param>
+    internal void RecordSymbol(in Symbol symbol, string? at = null)
     {
         Require(symbol);
         switch (symbol.Kind)
@@ -1023,7 +995,7 @@ public sealed class OperatorCompileContext
                     else if (_selfReads.Add(symbol.Id))
                     {
                         HasErrors = true;
-                        _diagnostics.Error("VERSION_REF_SELF", Artifact, Pointer + "/config",
+                        _diagnostics.Error("VERSION_REF_SELF", Artifact, at ?? Pointer + "/config",
                             $"Node '{NodeId}' reads its own output '{symbol.Name}', which does not exist until the node has run.",
                             $"read 'col.{column.Name}' (the version before '{NodeId}') or a version pinned to an earlier node");
                     }

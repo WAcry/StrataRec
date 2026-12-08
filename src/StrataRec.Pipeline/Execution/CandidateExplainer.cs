@@ -30,6 +30,7 @@ internal sealed class CandidateExplainer
     private readonly int[] _pendingRanks;
     private readonly string?[] _reasons;
     private readonly List<ExplainValue>?[] _terms;
+    private readonly int[] _seen; // the rank among the rows the attempt worked on, before it: with 'where', among the rows it holds for
     private readonly bool[] _outside; // live, and not among the rows the attempt's 'where' holds for
     private bool _observed;
 
@@ -62,6 +63,7 @@ internal sealed class CandidateExplainer
         _droppedBy = new string?[n];
         _reasons = new string?[n];
         _terms = new List<ExplainValue>?[n];
+        _seen = new int[n];
         _outside = new bool[n];
     }
 
@@ -120,7 +122,8 @@ internal sealed class CandidateExplainer
 
     public EntityKey Key(int target) => _keys[target];
 
-    public int RankBefore(int target) => _ranks[target];
+    /// <summary>The target's rank among the rows the attempt worked on, before it; 0 when it was not among them.</summary>
+    public int SeenRank(int target) => _seen[target];
 
     public int PendingRow(int target) => _pendingRows[target];
 
@@ -153,12 +156,26 @@ internal sealed class CandidateExplainer
 
             _pendingRows[t] = row;
             _pendingRanks[t] = row >= 0 && rows.IsAlive(row) ? _ranks[t] : 0;
-            _outside[t] = scope is not null && row >= 0 && _ranks[t] > 0 && !scope.Contains(row);
         }
 
-        if (node.HasRowEffects)
+        if (scope is null)
         {
+            _ranks.CopyTo(_seen, 0);
+            Array.Clear(_outside);
+            if (node.HasRowEffects)
+            {
+                Rank(table);
+            }
+        }
+        else
+        {
+            // The operator worked on the rows of the scope: its ranks, before and after, are among them.
+            RankAmong(scope.Rows, _rows, _seen, table, live: false);
             Rank(table);
+            for (var t = 0; t < _keys.Length; t++)
+            {
+                _outside[t] = _ranks[t] > 0 && _seen[t] == 0;
+            }
         }
 
         _observed = true;
@@ -329,14 +346,18 @@ internal sealed class CandidateExplainer
         }
     }
 
-    private void Rank(CandidateTable table)
+    private void Rank(CandidateTable table) => RankAmong(table.Rows.Order, _pendingRows, _pendingRanks, table, live: true);
+
+    /// <summary>Each target's 1-based position in <paramref name="order"/>, by its row; 0 for one not in it.</summary>
+    /// <param name="live">Only a live row is in <paramref name="order"/>: the table's ranking, not one from before the node.</param>
+    private void RankAmong(ReadOnlySpan<int> order, int[] rows, int[] ranks, CandidateTable table, bool live)
     {
         var pending = 0;
         for (var t = 0; t < _keys.Length; t++)
         {
-            var row = _pendingRows[t];
-            _pendingRanks[t] = 0;
-            if (row >= 0 && table.Rows.IsAlive(row))
+            var row = rows[t];
+            ranks[t] = 0;
+            if (row >= 0 && (!live || table.Rows.IsAlive(row)))
             {
                 // Rented at the first use: the table's storage capacity never grows, so every later row fits.
                 Bits.Set(_marks ??= table.Memory.RentCleared<ulong>(Bits.WordCount(Math.Max(1, table.StorageCapacity))), row);
@@ -344,7 +365,6 @@ internal sealed class CandidateExplainer
             }
         }
 
-        var order = table.Rows.Order;
         for (var i = 0; i < order.Length && pending > 0; i++)
         {
             var row = order[i];
@@ -357,10 +377,19 @@ internal sealed class CandidateExplainer
             pending--;
             for (var t = 0; t < _keys.Length; t++)
             {
-                if (_pendingRows[t] == row)
+                if (rows[t] == row)
                 {
-                    _pendingRanks[t] = i + 1;
+                    ranks[t] = i + 1;
                 }
+            }
+        }
+
+        for (var t = 0; t < _keys.Length && pending > 0; t++)
+        {
+            if (rows[t] >= 0 && Bits.Get(_marks!, rows[t]))
+            {
+                Bits.Clear(_marks!, rows[t]);
+                pending--;
             }
         }
     }
@@ -369,7 +398,7 @@ internal sealed class CandidateExplainer
     {
         for (var t = 0; t < _keys.Length; t++)
         {
-            if (_ranks[t] > 0 || _pendingRanks[t] > 0)
+            if (_seen[t] > 0 || _pendingRanks[t] > 0)
             {
                 return true;
             }

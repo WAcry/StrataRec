@@ -901,7 +901,7 @@ internal sealed partial class PipelineExecutor
             node.Where!.Evaluate(state.Eval, rows, holds);
         }
 
-        return WhereScope.Of(node.Where!.Source, state.Memory, rows, holds, table.StorageCapacity, fill);
+        return WhereScope.Of(node.Where!.Source, state.Memory, rows, holds, fill);
     }
 
     private static FeatureFillResult Worst(in FeatureFillResult a, in FeatureFillResult b) => b.State > a.State ? b : a;

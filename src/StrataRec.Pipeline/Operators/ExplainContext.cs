@@ -47,7 +47,10 @@ public sealed class ExplainContext
     /// <summary>Number of targets.</summary>
     public int Count => _explainer.Count;
 
-    /// <summary>The table as the operator left it (read only).</summary>
+    /// <summary>
+    /// The table as the operator left it (read only). For a node with <c>where</c>, its live rows, ranks and liveness
+    /// (<see cref="LiveRows"/>, <see cref="WasAlive"/>, <see cref="Rank"/>) are those of the rows the node works on.
+    /// </summary>
     public CandidateTableView Table => new(_state.Table);
 
     /// <summary>Live physical rows in rank order, after the node.</summary>
@@ -59,7 +62,7 @@ public sealed class ExplainContext
     public int Row(int target) => _explainer.PendingRow(target);
 
     /// <summary>The target was live before the node.</summary>
-    public bool WasAlive(int target) => _explainer.RankBefore(target) > 0;
+    public bool WasAlive(int target) => _explainer.SeenRank(target) > 0;
 
     /// <summary>The target is live after the node.</summary>
     public bool IsAlive(int target) => _explainer.PendingRank(target) > 0;
