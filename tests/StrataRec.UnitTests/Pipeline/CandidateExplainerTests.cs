@@ -265,6 +265,27 @@ public sealed class CandidateExplainerTests
 
     private static EntityKey Key(string keyType, int n) => keyType == "string" ? EntityKey.FromString("i" + n) : EntityKey.FromInt64(n);
 
+    [Fact]
+    public async Task APinnedRead_IsExplainedUnderItsName_WithTheVersionTheNodeRead()
+    {
+        var plan = Compile("int64", more: """
+            "first":  { "order": 310, "op": "ExpressionScorer@1", "config": { "output_col": "w", "expr": "1.0" } },
+            "second": { "order": 320, "op": "ExpressionScorer@1", "config": { "output_col": "w", "expr": "col.w + 1.0" } },
+            "pinned": { "order": 330, "op": "ExpressionScorer@1", "config": { "output_col": "flag", "expr": "(col.w@first ?? 0.0) * 10.0" } },
+            "both":   { "order": 340, "op": "ExpressionScorer@1", "config": { "output_col": "w", "expr": "(col.w@first ?? 0.0) + col.w" } },
+            """);
+
+        var result = await Run(plan, [Key("int64", 2)]);
+
+        Assert.True(result.Succeeded, result.Error);
+        var steps = result.Explanation!.Candidates[0].Steps;
+        Assert.Equal([("w@first", 1.0), ("flag", 10.0)], Named(steps.Single(s => s.Node == "pinned")));
+        // What it read at the current version is shown after it, as every value of a step: here what it wrote.
+        Assert.Equal([("w", 3.0), ("w@first", 1.0)], Named(steps.Single(s => s.Node == "both")));
+
+        static (string, double)[] Named(ExplainStep step) => [.. step.Values.Select(v => (v.Name, v.Value.AsFloat64()))];
+    }
+
     private static ScalarValue Value(ExplainStep step, string name) => step.Values.Single(v => v.Name == name).Value;
 
     private static ScalarValue Term(ExplainStep step, string name) => step.Terms.Single(v => v.Name == name).Value;
@@ -282,7 +303,7 @@ public sealed class CandidateExplainerTests
     /// <param name="recallFails">The recall appends 1 and 2 and fails; its fallback <c>recall_backup</c> appends 2, 3 and 7.</param>
     private static ExecutionPlan Compile(
         string keyType, string baseExpr = "col.item.quality", string multiplier = "1.0 + col.item.boost", string? reorder = null,
-        string reorderPolicy = "skip", bool recallFails = false, string scoreType = "float64")
+        string reorderPolicy = "skip", bool recallFails = false, string scoreType = "float64", string more = "")
     {
         string Id(int n) => keyType == "string" ? $"\"i{n}\"" : n.ToString(System.Globalization.CultureInfo.InvariantCulture);
         string Ids(params int[] ns) => "[" + string.Join(", ", ns.Select(Id)) + "]";
@@ -324,7 +345,8 @@ public sealed class CandidateExplainerTests
         Write(root, "pipelines/p.jsonc", $$"""
             { "pipeline_id": "p", "entity_key_type": "{{keyType}}",
               "request_schema": { "surface": { "type": "string" } },
-              "columns": { "score.final": { "type": "{{scoreType}}", "default": 0.0 }, "flag": { "type": "float64", "default": 0.0 } },
+              "columns": { "score.final": { "type": "{{scoreType}}", "default": 0.0 }, "flag": { "type": "float64", "default": 0.0 },
+                           "w": { "type": "float64", "default": 0.0, "flow": true } },
               "param_schema": { "quotas": { "type": "map<string,int64>" }, "backup_quotas": { "type": "map<string,int64>" },
                                 "k": { "type": "int64" }, "top": { "type": "int64" } },
               "params": { "quotas": { "main": 10 }, "backup_quotas": { "backup": 10 }, "k": 2, "top": 3 },
@@ -337,6 +359,7 @@ public sealed class CandidateExplainerTests
                             "config": { "output_col": "score.final", "base_expr": "{{baseExpr}}",
                                         "multipliers": { "boost": "{{multiplier}}" }, "addends": { "bonus": "0.5" } } },
                 {{reorderNode}}
+                {{more}}
                 "top":    { "order": 400, "op": "TopK@1", "config": { "score_col": "score.final", "k_param": "top" } } },
               "output": { "limit_param": "k", "columns": { "score": "col.score.final" } } }
             """);

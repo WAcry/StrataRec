@@ -368,29 +368,37 @@ internal sealed class CandidateExplainer
     /// </summary>
     private static ExplainValue[] Values(RequestState state, CompiledNode node, int row)
     {
-        var columns = state.Plan.Schema.Columns;
+        var schema = state.Plan.Schema;
+        var columns = schema.Columns;
         var values = new List<ExplainValue>(node.ReadColumns.Length + node.Outputs.Length);
-        foreach (var logical in node.ReadColumns)
+        foreach (var logical in node.CurrentReads)
         {
             if (columns[logical].Kind != ColumnKind.EntityId)
             {
-                values.Add(new ExplainValue(columns[logical].Name, ValueOf(state, columns[logical], row)));
+                values.Add(new ExplainValue(columns[logical].Name, ValueAt(state, columns[logical].FixedSlot, logical, row)));
             }
+        }
+
+        foreach (var read in node.VersionReads)
+        {
+            var slot = schema.TryGetNodeSlot(read.Node, read.Logical, out var pinned) ? pinned : -1;
+            values.Add(new ExplainValue($"{columns[read.Logical].Name}@{read.Node}",
+                slot < 0 ? ScalarValue.Missing : ValueAt(state, slot, read.Logical, row)));
         }
 
         values.Sort(ByName);
 
         foreach (var output in node.Outputs)
         {
-            if (node.ReadColumns.IndexOf(output.LogicalId) < 0)
+            if (node.CurrentReads.IndexOf(output.LogicalId) < 0)
             {
-                values.Add(new ExplainValue(output.Name, ValueOf(state, columns[output.LogicalId], row)));
+                values.Add(new ExplainValue(output.Name, ValueAt(state, columns[output.LogicalId].FixedSlot, output.LogicalId, row)));
             }
         }
 
         return values.ToArray();
     }
 
-    private static ScalarValue ValueOf(RequestState state, LogicalColumn column, int row) =>
-        state.ReadColumn(column.FixedSlot, column.Id) is { } buffer && row < buffer.Capacity ? ColumnValues.Get(buffer, row) : ScalarValue.Missing;
+    private static ScalarValue ValueAt(RequestState state, int fixedSlot, int logical, int row) =>
+        state.ReadColumn(fixedSlot, logical) is { } buffer && row < buffer.Capacity ? ColumnValues.Get(buffer, row) : ScalarValue.Missing;
 }

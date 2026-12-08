@@ -92,8 +92,9 @@ public sealed class ExplainStep
 
     /// <summary>
     /// The candidate's values, after the node, of the columns the node read and wrote (the entity id left out), for a node
-    /// that ran and saw or produced the candidate; empty otherwise. Read from what the executor knows of every node, so a
-    /// custom operator is explained too.
+    /// that ran and saw or produced the candidate; empty otherwise. A version pinned to an earlier node is named as it is
+    /// read (<c>x@node</c>) and has that version's value. Read from what the executor knows of every node, so a custom
+    /// operator is explained too.
     /// </summary>
     public IReadOnlyList<ExplainValue> Values { get; init; } = Array.Empty<ExplainValue>();
 

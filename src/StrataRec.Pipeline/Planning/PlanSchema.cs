@@ -554,6 +554,9 @@ public sealed class PlanSchema
 
     internal void AddLookupTable(ILookupTable table) => _tables[table.Name] = table;
 
+    /// <summary>The slot of a version pinned to a node (<c>col.x@node</c>), as the plan compiled it; false for one nothing pins.</summary>
+    internal bool TryGetNodeSlot(string node, int logical, out int slot) => _nodeSlots.TryGetValue((node, logical), out slot);
+
     internal int GetNodeSlot(string node, LogicalColumn column)
     {
         if (!_nodeSlots.TryGetValue((node, column.Id), out var slot))
