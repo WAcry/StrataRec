@@ -152,7 +152,7 @@
         "type": "object",
         "properties": {
           "order": {
-            "description": "Semantic position; required unless role is fallback.",
+            "description": "Semantic position; required unless role is fallback or branch. On a branch it is optional and places it among the branches of its parent (then by node id): they run at the same time, and their parent takes their results in that order.",
             "type": [
               "integer",
               "null"
@@ -175,6 +175,9 @@
               "ModelScorer@1",
               "MultiSourceRecall@1",
               "PairwiseRanker@1",
+              "ParallelColumns@1",
+              "ParallelFilters@1",
+              "ParallelSources@1",
               "PipelineColumns@1",
               "PipelineSource@1",
               "RequestAggregate@1",
@@ -196,6 +199,9 @@
               "Scores rows with a model: named inputs from columns, named outputs to columns, batched.",
               "Concurrent multi-source retrieval with deterministic merge and entity_id dedup.",
               "Reranks the leading rows by a model's pairwise preferences, aggregated into expected wins.",
+              "Runs branch nodes that write columns at the same time, each on the rows as they are; every branch writes its own columns.",
+              "Runs branch nodes that drop rows at the same time, each on the rows as they are, and keeps the rows all of them kept.",
+              "Runs branch nodes that append rows at the same time and appends their rows in branch order, skipping keys already seen.",
               "Calls a pipeline for each row and writes what it returns into the row's columns: its rows as lists, its values as values.",
               "Calls another pipeline for the request and appends the rows it returns as candidates.",
               "Over the live candidates: count, sum, mean, min or max of an expression, written to request columns (req.*).",
@@ -232,7 +238,7 @@
             ]
           },
           "on_failure": {
-            "description": "What a failure of this node does: fail_request (default) fails the request, skip goes on without the node's writes, fallback runs the node named by fallback in its place.",
+            "description": "What a failure of this node does: fail_request (default) fails the request, skip goes on without the node's writes, fallback runs the node named by fallback in its place. On a branch, fail_request fails its parent, whose own on_failure then decides.",
             "type": [
               "string",
               "null"
@@ -259,14 +265,22 @@
             ]
           },
           "role": {
-            "description": "fallback for nodes that only run as another node's fallback.",
+            "description": "fallback for nodes that only run as another node's fallback; branch for nodes that the node named by of runs, at the same time as its other branches.",
             "type": [
               "string",
               "null"
             ],
             "enum": [
               "fallback",
+              "branch",
               null
+            ]
+          },
+          "of": {
+            "description": "With role branch: the node this one is a branch of. Its operator runs its branches at the same time, each on a view of its own, and decides what reaches the candidates (stratarec operators says which operators run branches). A branch sees neither its parent's writes nor another branch's.",
+            "type": [
+              "string",
+              "null"
             ]
           },
           "fetch_barrier": {
@@ -1082,6 +1096,94 @@
               "required": [
                 "config"
               ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "op": {
+                  "const": "ParallelColumns@1"
+                }
+              },
+              "required": [
+                "op"
+              ]
+            },
+            "then": {
+              "properties": {
+                "config": {
+                  "description": "Runs branch nodes that write columns at the same time, each on the rows as they are; every branch writes its own columns.",
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "op": {
+                  "const": "ParallelFilters@1"
+                }
+              },
+              "required": [
+                "op"
+              ]
+            },
+            "then": {
+              "properties": {
+                "config": {
+                  "description": "Runs branch nodes that drop rows at the same time, each on the rows as they are, and keeps the rows all of them kept.",
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "op": {
+                  "const": "ParallelSources@1"
+                }
+              },
+              "required": [
+                "op"
+              ]
+            },
+            "then": {
+              "properties": {
+                "config": {
+                  "description": "Runs branch nodes that append rows at the same time and appends their rows in branch order, skipping keys already seen.",
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "limit_param": {
+                      "description": "Parameter holding the most rows to take from all branches together. Default: every row they bring. A parameter without a value takes none.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "source_col": {
+                      "description": "A string column written on each row with the node id of the branch that brought it. Undeclared, it is declared string.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
             }
           },
           {

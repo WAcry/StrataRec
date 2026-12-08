@@ -249,27 +249,40 @@ internal sealed class RunRecorder : IFeatureCallHook
     /// <summary>The time left when the current position passed its <c>when</c>.</summary>
     public void Remaining(double milliseconds) => _remainingMs = double.IsFinite(milliseconds) ? Math.Round(milliseconds, 3) : null;
 
-    public void Attempt(string node, string timing, double budgetMs, int pipelineCalls = 0) =>
-        (_attempts ??= new List<ReplayAttemptRecord>()).Add(
-            new ReplayAttemptRecord { Node = node, Timing = timing, BudgetMs = Math.Round(budgetMs, 3), PipelineCalls = pipelineCalls });
+    /// <param name="into">The attempts of a branch, which is recorded whole once its parent's attempt is settled
+    /// (<see cref="Branch"/>); null for an attempt of the position the run is at.</param>
+    public void Attempt(List<ReplayAttemptRecord>? into, string node, string timing, double budgetMs, int pipelineCalls = 0) =>
+        (into ?? (_attempts ??= new List<ReplayAttemptRecord>())).Add(new ReplayAttemptRecord
+        {
+            Node = node,
+            Timing = timing,
+            BudgetMs = Math.Round(budgetMs, 3),
+            PipelineCalls = pipelineCalls,
+        });
 
     public void Position(in NodeOutcome outcome, string category)
     {
-        _nodes.Add(new ReplayNodeRecord
-        {
-            Node = outcome.NodeId,
-            Outcome = category,
-            Detail = outcome.Detail,
-            ProducedBy = outcome.ProducedBy,
-            DurationMs = outcome.DurationMs,
-            RowsIn = outcome.RowsIn,
-            RowsOut = outcome.RowsOut,
-            RemainingMs = _remainingMs,
-            Attempts = _attempts ?? new List<ReplayAttemptRecord>(),
-        });
+        _nodes.Add(Node(outcome, category, _remainingMs, _attempts));
         _attempts = null;
         _remainingMs = null;
     }
+
+    /// <summary>A branch's record, while the position of its parent is still open: that one's time and attempts stay as they are.</summary>
+    public void Branch(in NodeOutcome outcome, string category, double? remainingMs, List<ReplayAttemptRecord>? attempts) =>
+        _nodes.Add(Node(outcome, category, remainingMs is { } ms && double.IsFinite(ms) ? Math.Round(ms, 3) : null, attempts));
+
+    private static ReplayNodeRecord Node(in NodeOutcome outcome, string category, double? remainingMs, List<ReplayAttemptRecord>? attempts) => new()
+    {
+        Node = outcome.NodeId,
+        Outcome = category,
+        Detail = outcome.Detail,
+        ProducedBy = outcome.ProducedBy,
+        DurationMs = outcome.DurationMs,
+        RowsIn = outcome.RowsIn,
+        RowsOut = outcome.RowsOut,
+        RemainingMs = remainingMs,
+        Attempts = attempts ?? new List<ReplayAttemptRecord>(),
+    };
 
     public void Sampling(bool?[] sampled, CompiledTap?[] taps)
     {

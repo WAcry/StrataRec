@@ -60,7 +60,13 @@ public sealed class TimelineSlot
 
     public required string NodeId { get; init; }
 
-    /// <summary>Layers with at least one arm that modifies this node.</summary>
+    /// <summary>
+    /// For a branch, the node it is a branch of: the position is that node's order, right before it, and the node's
+    /// operator runs it, not the run's walk of the timeline. Null for any other node.
+    /// </summary>
+    public string? BranchOf { get; init; }
+
+    /// <summary>Layers with at least one arm that modifies this node, or for a branch its parent.</summary>
     public required ImmutableArray<int> TouchingLayers { get; init; }
 
     /// <summary>Per touching layer: global arm index → local index (0 = the layer does not modify the node).</summary>
@@ -76,6 +82,23 @@ public sealed class TimelineSlot
     public ImmutableArray<int> SiteExperiments { get; internal set; } = [];
 
     public CompiledNode? Select(in RequestArms arms) => Variants[IndexWith(arms, -1, -1)];
+
+    /// <summary>Timeline order of positions: by order, a node's branches right before it, positions that share an order by node id.</summary>
+    internal static int Compare(TimelineSlot a, TimelineSlot b)
+    {
+        if (a.Order != b.Order)
+        {
+            return a.Order.CompareTo(b.Order);
+        }
+
+        var group = string.CompareOrdinal(a.BranchOf ?? a.NodeId, b.BranchOf ?? b.NodeId);
+        if (group != 0)
+        {
+            return group;
+        }
+
+        return (a.BranchOf is null) != (b.BranchOf is null) ? (a.BranchOf is null ? 1 : -1) : string.CompareOrdinal(a.NodeId, b.NodeId);
+    }
 
     /// <summary>
     /// The variant <paramref name="arm"/> (of <paramref name="layer"/>) has here together with the request's arms in the
@@ -207,6 +230,40 @@ public sealed class ExecutionPlan
     public CompiledNode? SelectFallback(CompiledNode node, in RequestArms arms) =>
         node.FallbackNodeId is { } id && Fallbacks.TryGetValue(id, out var slot) ? slot.Select(arms) : null;
 
+    private FrozenDictionary<string, int[]>? _branchPositions;
+
+    /// <summary>The timeline positions of the branches a node has in some arm combination, in timeline order; empty for a node that has none.</summary>
+    internal int[] BranchPositionsOf(string nodeId)
+    {
+        var positions = _branchPositions ??= Build(Timeline);
+        return positions.TryGetValue(nodeId, out var found) ? found : [];
+
+        static FrozenDictionary<string, int[]> Build(ImmutableArray<TimelineSlot> timeline)
+        {
+            var byParent = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+            for (var i = 0; i < timeline.Length; i++)
+            {
+                if (timeline[i].BranchOf is { } parent)
+                {
+                    if (!byParent.TryGetValue(parent, out var list))
+                    {
+                        byParent[parent] = list = new List<int>();
+                    }
+
+                    list.Add(i);
+                }
+            }
+
+            var result = new Dictionary<string, int[]>(StringComparer.Ordinal);
+            foreach (var (parent, list) in byParent)
+            {
+                result[parent] = list.ToArray();
+            }
+
+            return result.ToFrozenDictionary(StringComparer.Ordinal);
+        }
+    }
+
     /// <summary>Every compiled node variant (including fallbacks), indexed by <see cref="CompiledNode.Index"/>.</summary>
     public required ImmutableArray<CompiledNode> Nodes { get; init; }
 
@@ -302,7 +359,8 @@ public sealed class ExecutionPlan
                 var info = Experiments[experiment];
                 if (HasUnconditionalArm(slot, arms, info))
                 {
-                    triggered[experiment] = true;
+                    // A branch is reached only when its parent runs it: its site settles nothing for the sites after it.
+                    triggered[experiment] = slot.BranchOf is null;
                     continue;
                 }
 

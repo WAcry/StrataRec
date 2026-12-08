@@ -195,6 +195,57 @@ public sealed class OperatorCompileContext
     }
 
     /// <summary>
+    /// Resolves a column name (without <c>col.</c>) the operator reads from its branches, with
+    /// <see cref="BranchResult.Read"/>: the version each branch wrote, not what the table held before the node. The
+    /// column is no input of the node, so its branches may write it; a branch that does not has no version of it.
+    /// </summary>
+    /// <param name="configKey">Pointer suffix under <c>/config</c> for diagnostics, e.g. <c>/score_col</c>.</param>
+    /// <param name="kinds">The types the operator takes: a column of another type is an error at <paramref name="configKey"/>.</param>
+    /// <exception cref="InvalidOperationException">The operator's descriptor gives no <see cref="OperatorDescriptor.Branches"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="kinds"/> names no type.</exception>
+    public bool TryReadBranchColumn(string name, string configKey, StorageKinds kinds, out ColumnRef column)
+    {
+        if (Descriptor.Branches is null)
+        {
+            throw new InvalidOperationException($"Operator '{Descriptor.Id}' reads column '{name}' from branches, but its descriptor gives no Branches.");
+        }
+
+        var taken = Some(kinds);
+        column = default;
+        if (!_scope.TryResolve("col." + name, out var symbol))
+        {
+            if (_schema.IsUnusable("col." + name))
+            {
+                HasErrors = true;
+                return false;
+            }
+
+            Error(configKey, "COLUMN_UNKNOWN", $"Column '{name}' is not declared or written by a branch of this node.",
+                NameSuggestions.DidYouMean(name, _schema.KnownColumnNames(taken)) ?? $"declare it under /columns, or write it in a branch of '{NodeId}'");
+            return false;
+        }
+
+        if (symbol.Kind != SymbolKind.Column || _schema.Columns[symbol.Id].Kind != ColumnKind.Output || symbol.FixedSlot >= 0)
+        {
+            Error(configKey, "COLUMN_NOT_WRITABLE", $"'{name}' is not a column a branch can write: {Descriptor.Id} reads here what its branches wrote.",
+                "name a column the branches write (under /columns, or one they declare)");
+            return false;
+        }
+
+        if (!symbol.Type.IsOneOf(taken))
+        {
+            Error(configKey, "COLUMN_TYPE_MISMATCH", $"Column '{name}' is {symbol.Type}, but {Descriptor.Id} reads {ColumnType.NamesOf(taken)} here.",
+                $"name a column of type {ColumnType.NamesOf(taken)}");
+            return false;
+        }
+
+        // Its name must be there in every arm combination; whether a branch writes it is each request's to find.
+        Require(symbol);
+        column = new ColumnRef(symbol.Id, symbol.FixedSlot, symbol.Type, name);
+        return true;
+    }
+
+    /// <summary>
     /// With <paramref name="implicitType"/>, a column nothing has declared is declared with that type, and a declared
     /// one keeps its declared type, which the caller checks it can write; without, the column must be declared. A node
     /// that writes a declared column as declared and declares an undeclared one passes its type either way, rather than

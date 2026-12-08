@@ -124,6 +124,54 @@ public sealed class CandidateTable
         _slots[TableSchema.EntityIdSlot] = ColumnBuffer.Create(schema.SlotTypes[0], capacity, memory);
     }
 
+    private CandidateTable(CandidateTable source)
+    {
+        Schema = source.Schema;
+        Capacity = source.Capacity;
+        Memory = source.Memory;
+        _slots = (ColumnBuffer?[])source._slots.Clone();
+        _filled = (ulong[]?[])source._filled.Clone();
+        _filledLeases = Memory.Rent<int>(Schema.SlotCount);
+        _created = Memory.Rent<int>(Schema.SlotCount);
+        _totalAppended = source._totalAppended;
+        _compactions = source._compactions;
+        _releasedInt64 = source._releasedInt64;
+        _releasedStrings = source._releasedStrings;
+        _released = source._released;
+        PhysicalRowCount = source.PhysicalRowCount;
+        Rows = new RowSelection(source.Rows, Memory);
+    }
+
+    /// <summary>
+    /// A table of the same rows over the same column buffers, for a node that runs beside others on what the table
+    /// holds now: it has its own ranking, so dropping and reordering rows there changes nothing here, and its own
+    /// slots from here on, so a buffer it creates (<see cref="GetOrCreateSlot"/>, <see cref="CreateDetached"/> and
+    /// <see cref="ReplaceSlot"/>) is only its own until <see cref="Adopt"/> gives it to this table.
+    /// </summary>
+    /// <remarks>
+    /// The buffers this table has now are shared, to read: nothing may write them, nor append to, compact or roll back
+    /// this table, while a fork is in use. A fork appends no rows and is never compacted. Several forks may be used at
+    /// the same time, each from one thread.
+    /// </remarks>
+    public CandidateTable Fork() => new(this);
+
+    /// <summary>
+    /// Makes a buffer a fork of this table created for <paramref name="slot"/> the slot's, as
+    /// <see cref="GetOrCreateSlot"/> or <see cref="ReplaceSlot"/> would: a <see cref="Rollback"/> to a checkpoint taken
+    /// before drops a slot that had no buffer, and keeps the new buffer of one that had.
+    /// </summary>
+    public void Adopt(int slot, ColumnBuffer buffer)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        if (_slots[slot] is null)
+        {
+            _created[_createdCount++] = slot;
+        }
+
+        _slots[slot] = buffer;
+        _filled[slot] = null;
+    }
+
     public TableSchema Schema { get; }
 
     /// <summary>

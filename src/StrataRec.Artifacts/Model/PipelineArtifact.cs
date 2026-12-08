@@ -88,7 +88,11 @@ public sealed class ParamSpec
 
 public sealed class NodeSpec
 {
-    /// <summary>Semantic position; required unless <see cref="Role"/> is <c>fallback</c>.</summary>
+    /// <summary>
+    /// Semantic position; required unless <see cref="Role"/> is <c>fallback</c> or <c>branch</c>. On a branch it is
+    /// optional and places it among the branches of its parent (then by node id): they run at the same time, and their
+    /// parent takes their results in that order.
+    /// </summary>
     public int? Order { get; init; }
 
     /// <summary>Operator type and version, e.g. <c>TopK@1</c>.</summary>
@@ -113,7 +117,8 @@ public sealed class NodeSpec
 
     /// <summary>
     /// What a failure of this node does: <c>fail_request</c> (default) fails the request, <c>skip</c> goes on
-    /// without the node's writes, <c>fallback</c> runs the node named by <c>fallback</c> in its place.
+    /// without the node's writes, <c>fallback</c> runs the node named by <c>fallback</c> in its place. On a branch,
+    /// <c>fail_request</c> fails its parent, whose own <c>on_failure</c> then decides.
     /// </summary>
     [AllowedValues("fail_request", "skip", "fallback")]
     public string? OnFailure { get; init; }
@@ -127,9 +132,19 @@ public sealed class NodeSpec
     /// </summary>
     public int? FallbackReserveMs { get; init; }
 
-    /// <summary><c>fallback</c> for nodes that only run as another node's fallback.</summary>
-    [AllowedValues("fallback")]
+    /// <summary>
+    /// <c>fallback</c> for nodes that only run as another node's fallback; <c>branch</c> for nodes that the node named
+    /// by <c>of</c> runs, at the same time as its other branches.
+    /// </summary>
+    [AllowedValues("fallback", "branch")]
     public string? Role { get; init; }
+
+    /// <summary>
+    /// With <c>role</c> <c>branch</c>: the node this one is a branch of. Its operator runs its branches at the same time,
+    /// each on a view of its own, and decides what reaches the candidates (<c>stratarec operators</c> says which
+    /// operators run branches). A branch sees neither its parent's writes nor another branch's.
+    /// </summary>
+    public string? Of { get; init; }
 
     public bool? FetchBarrier { get; init; }
 

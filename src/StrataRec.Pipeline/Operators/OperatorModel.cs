@@ -38,6 +38,15 @@ public sealed record OperatorDescriptor(string Name, int Version, Effects Effect
 {
     /// <summary><c>Name@Version</c>, as written in <c>"op"</c>.</summary>
     public string Id => $"{Name}@{Version}";
+
+    /// <summary>
+    /// The effects a branch of a node of this operator may have (<c>"role": "branch"</c>, <c>"of"</c>); null, the
+    /// default, for an operator that takes no branches, under which a branch is a compile error. The branches of a
+    /// node run before its operator, which finds how they ended in <see cref="OperatorContext.Branches"/>. With
+    /// <see cref="Effects.RowSource"/> in the set every branch is a row source, and the node appends only rows it takes
+    /// from them (<see cref="OperatorContext.AppendRows(BranchResult, ReadOnlySpan{int})"/>).
+    /// </summary>
+    public Effects? Branches { get; init; }
 }
 
 /// <summary>A candidate column read by an operator.</summary>
@@ -132,6 +141,9 @@ public sealed class OperatorRegistry
         .Add(new Standard.MultiSourceRecallFactory())
         .Add(new Standard.ListSourceFactory())
         .Add(new Standard.PipelineSourceFactory())
+        .Add(new Standard.ParallelSourcesFactory())
+        .Add(new Standard.ParallelColumnsFactory())
+        .Add(new Standard.ParallelFiltersFactory())
         .Add(new Standard.PipelineColumnsFactory())
         .Add(new Standard.ExpressionFilterFactory())
         .Add(new Standard.ExpressionScorerFactory())

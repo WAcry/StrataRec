@@ -256,6 +256,46 @@ internal sealed class RequestState
     /// </summary>
     public int? OutputBatchesFrom { get; set; }
 
+    /// <summary>
+    /// For the state a branch runs on (<see cref="View"/>): the run's own state, which counts the run's pipeline calls.
+    /// Null for the run's own state.
+    /// </summary>
+    public RequestState? Root { get; init; }
+
+    /// <summary>
+    /// The state one branch runs on: the run's request-level values, features, recording and calls, over a table and
+    /// bindings of its own. What it counts for itself (non-finite values, unanswered calls) the run takes when the
+    /// branch has ended; it has no taps and no explainer.
+    /// </summary>
+    public RequestState View(CandidateTable table, OutputBindings bindings) => new()
+    {
+        Plan = Plan,
+        RequestId = RequestId,
+        CallerCancellation = CallerCancellation,
+        Inputs = Inputs,
+        Seed = Seed,
+        Memory = Memory,
+        Table = table,
+        Bindings = bindings,
+        Context = Context,
+        Params = Params,
+        Features = Features,
+        Counters = Counters,
+        DeadlineTimestamp = DeadlineTimestamp,
+        Arms = Arms,
+        Variants = Variants,
+        Triggered = Triggered,
+        WhenResults = WhenResults,
+        Events = Events,
+        TraceNodes = TraceNodes,
+        Recorder = Recorder,
+        Replay = Replay,
+        Calls = Calls,
+        CalledBy = CalledBy,
+        Reads = Reads,
+        Root = Root ?? this,
+    };
+
     private Dictionary<string, int>? _pipelineCalls;
 
     /// <summary>
@@ -271,20 +311,22 @@ internal sealed class RequestState
     /// </summary>
     public int SkipPipelineCalls(string nodeId, int count)
     {
-        lock (this)
+        var run = Root ?? this;
+        lock (run)
         {
-            _pipelineCalls ??= new Dictionary<string, int>(StringComparer.Ordinal);
-            _pipelineCalls.TryGetValue(nodeId, out var next);
-            _pipelineCalls[nodeId] = next + count;
+            run._pipelineCalls ??= new Dictionary<string, int>(StringComparer.Ordinal);
+            run._pipelineCalls.TryGetValue(nodeId, out var next);
+            run._pipelineCalls[nodeId] = next + count;
             return next;
         }
     }
 
     public int PipelineCallsOf(string nodeId)
     {
-        lock (this)
+        var run = Root ?? this;
+        lock (run)
         {
-            return _pipelineCalls is not null && _pipelineCalls.TryGetValue(nodeId, out var made) ? made : 0;
+            return run._pipelineCalls is not null && run._pipelineCalls.TryGetValue(nodeId, out var made) ? made : 0;
         }
     }
 
@@ -304,7 +346,7 @@ internal sealed class RequestState
         (effects & Operators.Effects.RowSource) != 0 && Bindings.Resolve(output.LogicalId) is >= 0 and var current ? current : output.Slot;
 }
 
-internal sealed class PipelineExecutor
+internal sealed partial class PipelineExecutor
 {
     private readonly IBufferPool _pool;
     private readonly Logging.LogPipeline? _logs;
@@ -368,24 +410,34 @@ internal sealed class PipelineExecutor
             var variants = new CompiledNode?[plan.Timeline.Length];
             var rowLimits = memory.Rent<int>(Math.Max(1, variants.Length));
             long capacity = 0;
+            long brought = 0; // by the branches before the node at hand, which are its own
             for (var i = 0; i < variants.Length; i++)
             {
-                var node = plan.Timeline[i].Select(request.Arms);
+                var slot = plan.Timeline[i];
+                var node = slot.Select(request.Arms);
                 variants[i] = node;
                 rowLimits[i] = 0;
                 if (node is null)
                 {
+                    brought = slot.BranchOf is null ? 0 : brought;
                     continue;
                 }
 
                 // Only one of a position's primary and fallback appends rows that stay: a failed attempt gives its rows back
                 // (CandidateTable.Rollback), so the fallback reuses them.
-                var limit = RowLimit(node, parameters);
+                var limit = RowLimit(node, parameters, slot.BranchOf is null ? brought : 0);
                 if (node.OnFailure == FailurePolicy.Fallback && plan.SelectFallback(node, request.Arms) is { } fallback)
                 {
                     limit = Math.Max(limit, RowLimit(fallback, parameters));
                 }
 
+                if (slot.BranchOf is not null)
+                {
+                    brought += limit; // rows of a table of the branch's own: its parent's limit counts those it takes
+                    continue;
+                }
+
+                brought = 0;
                 rowLimits[i] = (int)Math.Min(limit, int.MaxValue);
                 capacity += limit;
             }
@@ -440,6 +492,11 @@ internal sealed class PipelineExecutor
                 // Before every node: nodes without I/O never look at the token, and a cancelled request must not log
                 // rows as served.
                 cancellationToken.ThrowIfCancellationRequested();
+                if (plan.Timeline[position].BranchOf is not null)
+                {
+                    continue; // its parent runs it (RunBranchesAsync)
+                }
+
                 var appended = table.AppendedRows;
                 var error = await RunPositionAsync(state, position, cancellationToken).ConfigureAwait(false);
                 if (rowLimits[position] > 0)
@@ -543,8 +600,18 @@ internal sealed class PipelineExecutor
         }
     }
 
-    private static long RowLimit(CompiledNode node, ReadOnlySpan<ScalarValue> parameters) =>
-        (node.Effects & Effects.RowSource) != 0 ? Math.Max(0, node.Operator.GetRowLimit(parameters)) : 0;
+    /// <param name="brought">What the node's branches may bring: an operator that takes branches appends only their
+    /// rows, so none where it has no branch (as a fallback, as a branch).</param>
+    private static long RowLimit(CompiledNode node, ReadOnlySpan<ScalarValue> parameters, long brought = 0)
+    {
+        if ((node.Effects & Effects.RowSource) == 0)
+        {
+            return 0;
+        }
+
+        var limit = Math.Max(0L, node.Operator.GetRowLimit(parameters));
+        return node.Descriptor.Branches is null ? limit : Math.Min(limit, brought);
+    }
 
     private static async ValueTask<string?> RunPositionAsync(RequestState state, int position, CancellationToken cancellationToken)
     {
@@ -663,10 +730,10 @@ internal sealed class PipelineExecutor
         }
     }
 
-    private readonly record struct Attempt(AttemptKind Kind, string? Detail);
+    internal readonly record struct Attempt(AttemptKind Kind, string? Detail);
 
     /// <summary>How one attempt of a node ended; the position's <see cref="NodeOutcomeKind"/> also says what was done about it.</summary>
-    private enum AttemptKind : byte
+    internal enum AttemptKind : byte
     {
         Succeeded = 1,
         Degraded,
@@ -701,35 +768,74 @@ internal sealed class PipelineExecutor
 
     private static async ValueTask<Attempt> AttemptAsync(RequestState state, CompiledNode node, int reserveMs, CancellationToken cancellationToken)
     {
+        var (unmet, fill) = await EnsureInputsAsync(state, node, cancellationToken).ConfigureAwait(false);
+        if (unmet is { } ended)
+        {
+            return ended;
+        }
+
+        // A node's branches end before its own attempt starts: its budget is its operator's, as any node's.
+        List<BranchResult>? branches = null;
+        if (node.Descriptor.Branches is not null)
+        {
+            (branches, var failed) = await RunBranchesAsync(state, node, cancellationToken).ConfigureAwait(false);
+            if (failed is not null)
+            {
+                EmitBranchOutcomes(state, node, branches, published: false);
+                return new Attempt(AttemptKind.Failed, failed);
+            }
+        }
+
+        var admitted = Admit(state, node, state.Remaining.TotalMilliseconds - reserveMs, null);
+        if (admitted.Ended is { } refused)
+        {
+            EmitBranchOutcomes(state, node, branches, published: false);
+            return refused;
+        }
+
+        var ran = await RunAttemptAsync(state, node, admitted.BudgetMs, Stopwatch.GetTimestamp(), branches, cancellationToken).ConfigureAwait(false);
+        EmitBranchOutcomes(state, node, branches, published: ran.Failure is null);
+        return Settle(state, node, ran, admitted.BudgetMs, fill, null);
+    }
+
+    /// <summary>What an attempt needs before it starts: the columns and request columns it cannot run without, and its features filled.</summary>
+    private static async ValueTask<(Attempt? Unmet, FeatureFillResult Fill)> EnsureInputsAsync(RequestState state, CompiledNode node, CancellationToken cancellationToken)
+    {
         foreach (var logical in node.RequiredOutputs)
         {
             if (!state.Bindings.IsProduced(logical))
             {
-                return new Attempt(AttemptKind.Skipped, $"input column '{state.Plan.Schema.Columns[logical].Name}' was not produced");
+                return (new Attempt(AttemptKind.Skipped, $"input column '{state.Plan.Schema.Columns[logical].Name}' was not produced"), default);
             }
         }
 
         if (MissingRequestColumn(state, node.RequestReads.AsSpan()) is { } unwritten)
         {
-            return new Attempt(AttemptKind.Skipped, $"input request column '{unwritten}' was not written");
+            return (new Attempt(AttemptKind.Skipped, $"input request column '{unwritten}' was not written"), default);
         }
 
         // What the node reads but waits for itself (a recall source's query) is not filled here.
         var fill = await state.Features.EnsureAsync(node.FilledFeatures.AsSpan(), cancellationToken).ConfigureAwait(false);
-        if (fill.Failed)
-        {
-            return new Attempt(AttemptKind.Failed, "feature fetch failed: " + fill.Error);
-        }
+        return fill.Failed ? (new Attempt(AttemptKind.Failed, "feature fetch failed: " + fill.Error), fill) : (null, fill);
+    }
 
-        var remainingMs = state.Remaining.TotalMilliseconds - reserveMs;
+    private readonly record struct Admission(Attempt? Ended, double BudgetMs);
+
+    /// <summary>
+    /// The attempt's budget out of <paramref name="remainingMs"/>, or how it ends without running: no time left, or a
+    /// replay of one recorded as cut off. An attempt that is about to run has read its parameters, as far as exposure goes.
+    /// </summary>
+    /// <param name="attempts">Where the attempt is recorded when it is a branch's; null for the position the run is at.</param>
+    private static Admission Admit(RequestState state, CompiledNode node, double remainingMs, List<ReplayAttemptRecord>? attempts)
+    {
         var budgetMs = node.TimeoutMs is { } timeout ? Math.Min(timeout, remainingMs) : remainingMs;
         if (state.Replay is { } replay)
         {
             var recorded = replay.NextAttempt(node.NodeId);
             if (recorded?.Timing == ReplayTiming.DeadlineExceeded)
             {
-                state.Recorder?.Attempt(node.NodeId, ReplayTiming.DeadlineExceeded, recorded.BudgetMs ?? budgetMs);
-                return new Attempt(AttemptKind.Failed, "deadline exceeded");
+                RecordAttempt(state, attempts, node.NodeId, ReplayTiming.DeadlineExceeded, recorded.BudgetMs ?? budgetMs);
+                return new Admission(new Attempt(AttemptKind.Failed, "deadline exceeded"), budgetMs);
             }
 
             if (recorded?.Timing == ReplayTiming.TimedOut)
@@ -740,16 +846,42 @@ internal sealed class PipelineExecutor
                     state.SkipPipelineCalls(node.NodeId, recorded.PipelineCalls);
                 }
 
-                state.Recorder?.Attempt(node.NodeId, ReplayTiming.TimedOut, recorded.BudgetMs ?? budgetMs, recorded.PipelineCalls);
-                return new Attempt(AttemptKind.Failed, $"timed out after {recorded.BudgetMs ?? budgetMs:0} ms");
+                RecordAttempt(state, attempts, node.NodeId, ReplayTiming.TimedOut, recorded.BudgetMs ?? budgetMs, recorded.PipelineCalls);
+                return new Admission(new Attempt(AttemptKind.Failed, $"timed out after {recorded.BudgetMs ?? budgetMs:0} ms"), budgetMs);
             }
         }
         else if (budgetMs <= 0)
         {
-            state.Recorder?.Attempt(node.NodeId, ReplayTiming.DeadlineExceeded, budgetMs);
-            return new Attempt(AttemptKind.Failed, "deadline exceeded");
+            RecordAttempt(state, attempts, node.NodeId, ReplayTiming.DeadlineExceeded, budgetMs);
+            return new Admission(new Attempt(AttemptKind.Failed, "deadline exceeded"), budgetMs);
         }
 
+        // The operator is about to read its parameters: that is exposure, whether it then succeeds or fails.
+        MarkParamTriggers(state, node);
+        return new Admission(null, budgetMs);
+    }
+
+    private static void RecordAttempt(RequestState state, List<ReplayAttemptRecord>? attempts, string node, string timing, double budgetMs, int pipelineCalls = 0)
+    {
+        if (state.Recorder is { } recorder)
+        {
+            recorder.Attempt(attempts, node, timing, budgetMs, pipelineCalls);
+        }
+    }
+
+    /// <param name="Ended">When the operator returned, for a branch's duration.</param>
+    /// <param name="Context">The attempt's context, which holds the request values a branch staged; null when it failed.</param>
+    internal readonly record struct RanAttempt(string? Failure, bool TimedOut, int Calls, int CallsAnswered, string? Degraded, long Ended, OperatorContext? Context);
+
+    /// <summary>
+    /// Runs the operator on <paramref name="state"/>'s table and commits or rolls back there: the run's own, or the
+    /// view of a branch, on the branch's flow. It changes nothing else of the run.
+    /// </summary>
+    /// <param name="started">When the budget started: for a branch, before it was queued.</param>
+    /// <param name="branches">The node's branches, which ended before this; null for a node that takes none.</param>
+    private static async Task<RanAttempt> RunAttemptAsync(
+        RequestState state, CompiledNode node, double budgetMs, long started, List<BranchResult>? branches, CancellationToken cancellationToken)
+    {
         // A failed attempt leaves the table exactly as it was: the ranking, no rows and no slots of its own, so nothing
         // that runs or reads later (the fallback, a pinned col.x@node, the output) sees what it wrote.
         var checkpoint = state.Table.Checkpoint();
@@ -759,10 +891,10 @@ internal sealed class PipelineExecutor
             // The attempt's absolute deadline. The context hands the operator a token cancelled at it and bounds every
             // external wait by it, whether or not the client honours the token.
             var deadline = state.Replay is null
-                ? Stopwatch.GetTimestamp() + (long)(Math.Min(budgetMs, AttemptBudget.MaxWaitMs) * Stopwatch.Frequency / 1000)
+                ? started + (long)(Math.Min(budgetMs, AttemptBudget.MaxWaitMs) * Stopwatch.Frequency / 1000)
                 : long.MaxValue;
             var budget = new AttemptBudget(cancellationToken, deadline, state.Events, state.RequestId);
-            var context = new OperatorContext(state, node.NodeId, node.Effects, budget, node.RequestOutputs);
+            var context = new OperatorContext(state, node, budget, branches);
             if ((node.Effects & Operators.Effects.RowSource) == 0)
             {
                 // A node that already ran in this request (a fallback node shared by several nodes) has a version in its
@@ -782,8 +914,6 @@ internal sealed class PipelineExecutor
             var timedOut = false;
             try
             {
-                // The operator is about to read its parameters: that is exposure, whether it then succeeds or fails.
-                MarkParamTriggers(state, node);
                 await node.Operator.ExecuteAsync(context).ConfigureAwait(false);
                 if (budget.RanOut)
                 {
@@ -812,28 +942,40 @@ internal sealed class PipelineExecutor
                 budget.Release();
             }
 
+            var ended = Stopwatch.GetTimestamp();
             var calls = node.Calls.IsEmpty ? 0 : state.PipelineCallsOf(node.NodeId) - callsBefore;
-            state.Recorder?.Attempt(node.NodeId, timedOut ? ReplayTiming.TimedOut : ReplayTiming.Ran, budgetMs, calls);
-            if (calls > context.CallsAnswered)
-            {
-                // Judged here, when the node ends, whatever became of the call and whatever the operator did about it:
-                // a failed result it went on without, an exception it caught, a call it did not wait for.
-                state.CallsUnanswered = true;
-            }
-
             if (failure is not null)
             {
                 state.Table.Rollback(checkpoint);
-                return new Attempt(AttemptKind.Failed, failure);
             }
 
-            var degraded = context.DegradedReason ?? (fill.State == FeatureState.Degraded ? "degraded features: " + fill.Error : null);
-            return new Attempt(degraded is null ? AttemptKind.Succeeded : AttemptKind.Degraded, degraded);
+            return new RanAttempt(failure, timedOut, calls, context.CallsAnswered, context.DegradedReason, ended, failure is null ? context : null);
         }
         finally
         {
             state.Table.Discard(checkpoint);
         }
+    }
+
+    /// <param name="attempts">As for <see cref="Admit"/>.</param>
+    private static Attempt Settle(
+        RequestState state, CompiledNode node, in RanAttempt ran, double budgetMs, in FeatureFillResult fill, List<ReplayAttemptRecord>? attempts)
+    {
+        RecordAttempt(state, attempts, node.NodeId, ran.TimedOut ? ReplayTiming.TimedOut : ReplayTiming.Ran, budgetMs, ran.Calls);
+        if (ran.Calls > ran.CallsAnswered)
+        {
+            // Judged here, when the node ends, whatever became of the call and whatever the operator did about it:
+            // a failed result it went on without, an exception it caught, a call it did not wait for.
+            state.CallsUnanswered = true;
+        }
+
+        if (ran.Failure is not null)
+        {
+            return new Attempt(AttemptKind.Failed, ran.Failure);
+        }
+
+        var degraded = ran.Degraded ?? (fill.State == FeatureState.Degraded ? "degraded features: " + fill.Error : null);
+        return new Attempt(degraded is null ? AttemptKind.Succeeded : AttemptKind.Degraded, degraded);
     }
 
     private static string ExceptionName(Exception ex) => ex.GetType().Name;
@@ -875,6 +1017,16 @@ internal sealed class PipelineExecutor
             return failure;
         }
 
+        if (context.BranchList is { Count: > 0 } branches)
+        {
+            if (UncoveredBranchColumn(state, branches) is { } uncovered)
+            {
+                return uncovered;
+            }
+
+            PublishBranches(state, node, branches);
+        }
+
         context.PublishRewrites();
         foreach (var output in node.Outputs)
         {
@@ -882,6 +1034,11 @@ internal sealed class PipelineExecutor
             {
                 state.Bindings.Commit(output.LogicalId, output.Slot, node.Index);
             }
+        }
+
+        if (state.Root is not null)
+        {
+            return null; // a branch: its parent publishes what it staged, when it commits
         }
 
         // Published last, with nothing left to fail: a later node, tap and the output read them from here.
@@ -996,6 +1153,11 @@ internal sealed class PipelineExecutor
         {
             var next = state.Variants[i];
             if (next is null)
+            {
+                continue;
+            }
+
+            if (next.BranchOf is not null && !await ParentMayRunAsync(state, i, cancellationToken).ConfigureAwait(false))
             {
                 continue;
             }
@@ -1181,24 +1343,7 @@ internal sealed class PipelineExecutor
             return;
         }
 
-        var telemetry = state.Plan.Telemetry.Nodes[node.Index];
-        StrataRecMetrics.NodeOutcomes.Add(1, telemetry.Outcomes[(int)category]);
-        if (!NodeOutcomeNames.IsSkipped(category))
-        {
-            StrataRecMetrics.NodeDuration.Record(elapsed.TotalSeconds, telemetry.Tags);
-            StrataRecMetrics.NodeRowsIn.Record(rowsIn, telemetry.Tags);
-            StrataRecMetrics.NodeRowsOut.Record(rowsOut, telemetry.Tags);
-        }
-
-        if (category == NodeOutcomeKind.Fallback)
-        {
-            state.Events?.Report(RequestEvent.NodeFallback, telemetry.Subject, state.RequestId, detail);
-        }
-        else if (category == NodeOutcomeKind.Failed)
-        {
-            state.Events?.Report(RequestEvent.NodeFailed, telemetry.Subject, state.RequestId, detail);
-        }
-
+        Measure(state, node, outcome, elapsed);
         if (state.NodeSpan is { IsAllDataRequested: true } span)
         {
             span.SetTag(StrataRecTags.Outcome, NodeOutcomeNames.Name(category));
@@ -1218,6 +1363,34 @@ internal sealed class PipelineExecutor
             {
                 span.SetStatus(ActivityStatusCode.Error, detail);
             }
+        }
+    }
+
+    /// <summary>The metrics and failure summaries of one outcome; none for a replay, which is not traffic.</summary>
+    private static void Measure(RequestState state, CompiledNode node, in NodeOutcome outcome, TimeSpan elapsed)
+    {
+        if (state.Replay is not null)
+        {
+            return;
+        }
+
+        var category = outcome.Kind;
+        var telemetry = state.Plan.Telemetry.Nodes[node.Index];
+        StrataRecMetrics.NodeOutcomes.Add(1, telemetry.Outcomes[(int)category]);
+        if (!NodeOutcomeNames.IsSkipped(category))
+        {
+            StrataRecMetrics.NodeDuration.Record(elapsed.TotalSeconds, telemetry.Tags);
+            StrataRecMetrics.NodeRowsIn.Record(outcome.RowsIn, telemetry.Tags);
+            StrataRecMetrics.NodeRowsOut.Record(outcome.RowsOut, telemetry.Tags);
+        }
+
+        if (category == NodeOutcomeKind.Fallback)
+        {
+            state.Events?.Report(RequestEvent.NodeFallback, telemetry.Subject, state.RequestId, outcome.Detail);
+        }
+        else if (category == NodeOutcomeKind.Failed)
+        {
+            state.Events?.Report(RequestEvent.NodeFailed, telemetry.Subject, state.RequestId, outcome.Detail);
         }
     }
 

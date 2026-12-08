@@ -26,6 +26,15 @@ public sealed class RowSelection
         _seen = memory.Rent<ulong>(Bits.WordCount(capacity));
     }
 
+    /// <summary>A selection of the same rows in the same ranking that changes apart from <paramref name="source"/>.</summary>
+    internal RowSelection(RowSelection source, RequestMemory memory)
+        : this(source._capacity, memory)
+    {
+        source.Order.CopyTo(_order);
+        source.AliveBits.CopyTo(_alive);
+        Count = source.Count;
+    }
+
     /// <summary>Number of live rows.</summary>
     public int Count { get; private set; }
 

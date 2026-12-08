@@ -26,6 +26,17 @@ public sealed class OutputBindings
         _producers.AsSpan(0, logicalColumnCount).Fill(NotProduced);
     }
 
+    /// <summary>The same bindings, which change apart from <paramref name="source"/>.</summary>
+    public OutputBindings(OutputBindings source, RequestMemory memory)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        LogicalColumnCount = source.LogicalColumnCount;
+        _slots = memory.Rent<int>(Math.Max(1, LogicalColumnCount));
+        _producers = memory.Rent<int>(Math.Max(1, LogicalColumnCount));
+        source._slots.AsSpan(0, LogicalColumnCount).CopyTo(_slots);
+        source._producers.AsSpan(0, LogicalColumnCount).CopyTo(_producers);
+    }
+
     public int LogicalColumnCount { get; }
 
     /// <summary>The committed physical slot of a logical column, or <see cref="NotProduced"/>.</summary>

@@ -1023,6 +1023,11 @@ internal sealed partial class UnifiedCompilation
         public required bool[] Failed { get; init; }
 
         public bool IsFallback { get; set; }
+
+        public bool IsBranch { get; set; }
+
+        /// <summary>For a branch, per combination: the node it is a branch of and that node's order there; null where it has none.</summary>
+        public (string Id, int Order)?[]? Parents { get; set; }
     }
 
     /// <summary>Variants of one log tap; taps vary independently of the node they attach to.</summary>
@@ -1130,9 +1135,9 @@ internal sealed partial class UnifiedCompilation
             }
         }
 
-        // Each distinct definition compiles at its own place on the timeline (its order; fallbacks after it; ties by
-        // id), so a reader knows the columns an earlier writer declares implicitly (recall.*, GroupAggregate@1's) in
-        // every combination.
+        // Each distinct definition compiles at its own place on the timeline (CompiledNode.CompareTimeline: its order,
+        // a branch at its parent's and before it; fallbacks after the timeline; ties by id), so a reader knows the
+        // columns an earlier writer declares implicitly (GroupAggregate@1's) in every combination.
         var timeline = new List<NodeDefinition>();
         foreach (var id in ids)
         {
@@ -1144,6 +1149,9 @@ internal sealed partial class UnifiedCompilation
 
         timeline.Sort(static (a, b) =>
             a.Order != b.Order ? a.Order.CompareTo(b.Order)
+            : !string.Equals(a.Group, b.Group, StringComparison.Ordinal) ? string.CompareOrdinal(a.Group, b.Group)
+            : a.Variants.IsBranch != b.Variants.IsBranch ? (a.Variants.IsBranch ? -1 : 1)
+            : a.BranchOrder != b.BranchOrder ? a.BranchOrder.CompareTo(b.BranchOrder)
             : a.Variants != b.Variants ? string.CompareOrdinal(a.Variants.NodeId, b.Variants.NodeId)
             : a.Combinations[0].CompareTo(b.Combinations[0]));
         foreach (var definition in timeline)
@@ -1151,7 +1159,7 @@ internal sealed partial class UnifiedCompilation
             var variants = definition.Variants;
             var first = definition.Combinations[0];
             var start = _diagnostics.Count;
-            var compiled = _builder.CompileNode(variants.NodeId, variants.Definitions[first]!, _pipelineLabel);
+            var compiled = _builder.CompileNode(variants.NodeId, variants.Definitions[first]!, _pipelineLabel, variants.Parents?[first]?.Order);
             foreach (var c in definition.Combinations)
             {
                 variants.Variants[c] = compiled;
@@ -1173,7 +1181,10 @@ internal sealed partial class UnifiedCompilation
             : null
             : null;
 
-    private sealed record NodeDefinition(NodeVariants Variants, long Order, List<int> Combinations);
+    /// <param name="Order">Where it compiles: its order, its parent's for a branch, after every order for a fallback.</param>
+    /// <param name="Group">The node whose position it compiles at: its parent for a branch, itself otherwise.</param>
+    /// <param name="BranchOrder">A branch's place among its parent's branches.</param>
+    private sealed record NodeDefinition(NodeVariants Variants, long Order, string Group, int BranchOrder, List<int> Combinations);
 
     private static void AddDistinctDefinitions(NodeVariants variants, List<NodeDefinition> timeline)
     {
@@ -1185,11 +1196,14 @@ internal sealed partial class UnifiedCompilation
                 continue;
             }
 
-            var hash = ContentHash.Compute(node);
+            // A branch compiles once for each order its parent has: its place on the timeline is its parent's.
+            var parent = variants.Parents?[c];
+            var hash = parent is { } at ? ContentHash.Compute(node) + "@" + at.Order.ToString(CultureInfo.InvariantCulture) : ContentHash.Compute(node);
             if (!byHash.TryGetValue(hash, out var definition))
             {
-                var order = OrderOf(node) ?? long.MaxValue;
-                definition = new NodeDefinition(variants, order, new List<int>());
+                definition = variants.IsBranch
+                    ? new NodeDefinition(variants, parent?.Order ?? long.MaxValue, parent?.Id ?? variants.NodeId, OrderOf(node) ?? 0, new List<int>())
+                    : new NodeDefinition(variants, OrderOf(node) ?? long.MaxValue, variants.NodeId, 0, new List<int>());
                 byHash[hash] = definition;
                 timeline.Add(definition);
             }
@@ -1198,10 +1212,68 @@ internal sealed partial class UnifiedCompilation
         }
     }
 
+    /// <summary>
+    /// The nodes <paramref name="nodeId"/> may be a branch of: what its baseline definition and every arm's patch of it
+    /// name in <c>"of"</c>. Its place on the timeline is its parent's, so an arm that touches one of them is an arm that
+    /// may move it.
+    /// </summary>
+    private SortedSet<string> ParentsNamed(string nodeId)
+    {
+        var parents = new SortedSet<string>(StringComparer.Ordinal);
+        Add(_view.Nodes[nodeId]);
+        foreach (var arm in _arms)
+        {
+            if (arm.Valid && arm.Patch["nodes"] is JsonObject entries && entries.TryGetPropertyValue(nodeId, out var part))
+            {
+                Add(part);
+            }
+        }
+
+        return parents;
+
+        void Add(JsonNode? definition)
+        {
+            if (ParentOf(definition) is { } parent)
+            {
+                parents.Add(parent);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether the arm may change where one of <paramref name="parents"/> is: it adds or removes the node, or patches
+    /// its <c>order</c> or <c>role</c>. Any other patch of a parent leaves its branches where they are.
+    /// </summary>
+    private static bool MayMove(ArmPatch arm, SortedSet<string> parents)
+    {
+        if (parents.Count == 0 || arm.Patch["nodes"] is not JsonObject entries)
+        {
+            return false;
+        }
+
+        foreach (var parent in parents)
+        {
+            if (entries.TryGetPropertyValue(parent, out var part)
+                && (part is not JsonObject patch || patch.ContainsKey("order") || patch.ContainsKey("role") || arm.AddedNodes.Contains(parent)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string? ParentOf(JsonNode? definition) =>
+        definition is JsonObject node && node["of"] is JsonValue of && of.TryGetValue<string>(out var parent) ? parent : null;
+
+    private static string? RoleOf(JsonNode? definition) =>
+        definition is JsonObject node && node["role"] is JsonValue role && role.TryGetValue<string>(out var r) ? r : null;
+
     private NodeVariants? DefineNodeVariants(string nodeId)
     {
         var pointer = "/nodes/" + JsonPointer.Escape(nodeId);
-        if (BuildSpace(arm => arm.TouchedNodes.Contains(nodeId), $"Node '{nodeId}'", pointer) is not { } space)
+        var parents = ParentsNamed(nodeId);
+        if (BuildSpace(arm => arm.TouchedNodes.Contains(nodeId) || MayMove(arm, parents), $"Node '{nodeId}'", pointer) is not { } space)
         {
             return null;
         }
@@ -1220,7 +1292,8 @@ internal sealed partial class UnifiedCompilation
         _variants[nodeId] = variants;
 
         var baseline = _view.Nodes[nodeId]?.DeepClone();
-        bool? fallbackRole = null;
+        string? role = null;
+        var first = true;
         for (var c = 0; c < space.Count; c++)
         {
             var armsInCombination = Running(ArmPatches(variants.ArmsOf(c)));
@@ -1240,21 +1313,64 @@ internal sealed partial class UnifiedCompilation
             }
 
             variants.Definitions[c] = node;
-            var isFallback = node["role"] is JsonValue role && role.TryGetValue<string>(out var r) && r == "fallback";
-            if (fallbackRole is { } expected && expected != isFallback)
+            var here = RoleOf(node) is "fallback" or "branch" ? RoleOf(node) : null;
+            if (!first && !string.Equals(role, here, StringComparison.Ordinal))
             {
                 _diagnostics.Error("NODE_ROLE_CHANGED", _pipelineLabel, pointer + "/role",
-                    $"Experiments cannot turn '{nodeId}' between a timeline node and a fallback.", "add a new node id instead");
+                    $"Experiments cannot turn '{nodeId}' between a timeline node, a fallback and a branch.", "add a new node id instead");
                 variants.Failed[c] = true;
                 Settle(start, armsInCombination);
                 continue;
             }
 
-            fallbackRole = isFallback;
+            role = here;
+            first = false;
+            if (here == "branch" && ParentOf(node) is { } parent)
+            {
+                PlaceBranch(variants, c, nodeId, parent, pointer, armsInCombination);
+                Settle(start, armsInCombination);
+            }
         }
 
-        variants.IsFallback = fallbackRole == true;
+        variants.IsFallback = role == "fallback";
+        variants.IsBranch = role == "branch";
         return variants;
+    }
+
+    /// <summary>
+    /// A branch has its parent's place in each combination: the parent must be a timeline node there. A parent whose
+    /// own definition does not compile reports that itself, and the branch is left out with it.
+    /// </summary>
+    private void PlaceBranch(NodeVariants variants, int combination, string nodeId, string parent, string pointer, List<ArmPatch> arms)
+    {
+        var definition = Merge(_view.Nodes[parent]?.DeepClone(), arms, "nodes", parent);
+        if (definition is null)
+        {
+            var ids = new List<string>();
+            foreach (var (id, _) in _view.Nodes)
+            {
+                ids.Add(id);
+            }
+
+            _diagnostics.Error("BRANCH_PARENT_UNKNOWN", _pipelineLabel, pointer + "/of", $"Node '{nodeId}' is a branch of '{parent}', which does not exist.",
+                NameSuggestions.DidYouMean(parent, ids) ?? "name a node of this pipeline in 'of'; an arm that removes a node removes its branches too");
+            variants.Failed[combination] = true;
+        }
+        else if (RoleOf(definition) is "fallback" or "branch")
+        {
+            _diagnostics.Error("BRANCH_PARENT_ROLE", _pipelineLabel, pointer + "/of",
+                $"Node '{nodeId}' is a branch of '{parent}', which is itself a {RoleOf(definition)}: branches have one level.",
+                "name a node that has an 'order'; to group branches further, call a pipeline from a branch (PipelineSource@1)");
+            variants.Failed[combination] = true;
+        }
+        else if (OrderOf(definition) is { } order)
+        {
+            (variants.Parents ??= new (string, int)?[variants.Definitions.Length])[combination] = (parent, order);
+        }
+        else
+        {
+            variants.Failed[combination] = true;
+        }
     }
 
     /// <summary>Runs after the nodes: <c>columns_from</c> needs them.</summary>
@@ -1422,35 +1538,37 @@ internal sealed partial class UnifiedCompilation
                 continue;
             }
 
-            var orders = new SortedSet<int>();
+            // One position for each place the node has in some combination: its order, and for a branch its parent too.
+            var places = new SortedSet<(int Order, string? BranchOf)>();
             foreach (var node in v.Variants)
             {
                 if (node?.Order is { } order)
                 {
-                    orders.Add(order);
+                    places.Add((order, node.BranchOf));
                 }
             }
 
-            foreach (var order in orders)
+            foreach (var (order, branchOf) in places)
             {
                 var selected = new CompiledNode?[v.Variants.Length];
                 for (var i = 0; i < selected.Length; i++)
                 {
-                    selected[i] = v.Variants[i]?.Order == order ? v.Variants[i] : null;
+                    selected[i] = v.Variants[i] is { } node && node.Order == order && string.Equals(node.BranchOf, branchOf, StringComparison.Ordinal) ? node : null;
                 }
 
-                timeline.Add(NewSlot(v, order, ImmutableCollectionsMarshal.AsImmutableArray(selected)));
+                timeline.Add(NewSlot(v, order, ImmutableCollectionsMarshal.AsImmutableArray(selected), branchOf));
             }
         }
 
-        timeline.Sort(static (a, b) => a.Order != b.Order ? a.Order.CompareTo(b.Order) : string.CompareOrdinal(a.NodeId, b.NodeId));
+        timeline.Sort(TimelineSlot.Compare);
         return ([.. timeline], fallbacks);
     }
 
-    private static TimelineSlot NewSlot(NodeVariants v, int order, ImmutableArray<CompiledNode?> variants) => new()
+    private static TimelineSlot NewSlot(NodeVariants v, int order, ImmutableArray<CompiledNode?> variants, string? branchOf = null) => new()
     {
         Order = order,
         NodeId = v.NodeId,
+        BranchOf = branchOf,
         TouchingLayers = v.Layers,
         LocalIndex = v.LocalIndex,
         Radix = v.Radix,
@@ -1514,12 +1632,16 @@ internal sealed partial class UnifiedCompilation
     /// </summary>
     private void AssignSite(TimelineSlot slot)
     {
+        // A branch's variants also follow the arms that touch its parent; those are the parent's site.
         var experiments = new SortedSet<int>();
         foreach (var arms in _variants[slot.NodeId].LocalArms)
         {
             foreach (var arm in arms)
             {
-                experiments.Add(_arms[arm].ExperimentIndex);
+                if (_arms[arm].TouchedNodes.Contains(slot.NodeId))
+                {
+                    experiments.Add(_arms[arm].ExperimentIndex);
+                }
             }
         }
 

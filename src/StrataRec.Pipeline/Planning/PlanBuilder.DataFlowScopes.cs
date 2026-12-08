@@ -40,6 +40,7 @@ public sealed partial class PlanBuilder
         var rowSources = new SortedSet<string>(StringComparer.Ordinal);
         var fallbacksOf = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
         var referrers = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
+        var parentsOf = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal); // branch → the nodes it is a branch of in some combination
         var orders = new SortedDictionary<string, (HashSet<int> Orders, string Pointer)>(StringComparer.Ordinal);
         var bindsOther = new SortedSet<string>(StringComparer.Ordinal);
         var requestProducers = new SortedDictionary<int, SortedSet<string>>(); // by context id
@@ -105,6 +106,11 @@ public sealed partial class PlanBuilder
                 if (IsRowSource(node))
                 {
                     rowSources.Add(id);
+                }
+
+                if (node.BranchOf is { } parent)
+                {
+                    Add(parentsOf, id, parent);
                 }
 
                 if (node.OnFailure == FailurePolicy.Fallback && node.FallbackNodeId is { } fallback)
@@ -278,6 +284,17 @@ public sealed partial class PlanBuilder
                 closed.UnionWith(referrers.GetValueOrDefault(id) ?? none);
             }
 
+            // What a branch leaves, and whether it does, is its parent's to decide too, as for a branch's fallback.
+            foreach (var id in new List<string>(closed))
+            {
+                if (alone)
+                {
+                    break;
+                }
+
+                closed.UnionWith(parentsOf.GetValueOrDefault(id) ?? none);
+            }
+
             var scopeTaps = new SortedSet<string>(moreTaps ?? Array.Empty<string>(), StringComparer.Ordinal);
             if (tap is not null)
             {
@@ -346,9 +363,24 @@ public sealed partial class PlanBuilder
 
         // The chosen variant writes at an order before `before` and can neither be skipped nor fail without the request
         // failing (Unskippable), so whatever reads from `before` on finds what it wrote.
-        static bool Guarantees(IVariantChoice choice, CompiledNode variant, Func<CompiledNode, bool> writes, long before)
+        // What a branch wrote is published by its parent: only one chosen that runs in every request and cannot fail
+        // without the request failing leaves it there.
+        static bool Published(IVariantChoice choice, CompiledNode variant) =>
+            variant.BranchOf is not { } id || (choice.TryNode(id, out var parent) && parent is not null && Certain(parent));
+
+        static bool Guarantees(IVariantChoice choice, CompiledNode variant, Func<CompiledNode, bool> writes, long before, bool request = false)
         {
-            if (variant.Order is not { } order || order >= before || !writes(variant) || MaySkip(variant))
+            if (variant.Order is not { } order || order >= before || !writes(variant) || !Published(choice, variant))
+            {
+                return false;
+            }
+
+            if (!request && variant.BranchOf is not null && IsRowSource(variant))
+            {
+                return true; // the parent binds the columns of the rows it takes, whichever branch brought any
+            }
+
+            if (MaySkip(variant))
             {
                 return false;
             }
@@ -361,7 +393,8 @@ public sealed partial class PlanBuilder
         // As Guarantees, at an order between the two, by a position that appends no row: it writes every live row again.
         static bool Rewrites(IVariantChoice choice, CompiledNode variant, Func<CompiledNode, bool> writes, long after, long before)
         {
-            if (variant.Order is not { } order || order <= after || order >= before || !writes(variant) || MaySkip(variant) || IsRowSource(variant))
+            if (variant.Order is not { } order || order <= after || order >= before || !writes(variant) || MaySkip(variant) || IsRowSource(variant)
+                || !Published(choice, variant))
             {
                 return false;
             }
@@ -695,7 +728,7 @@ public sealed partial class PlanBuilder
             if (produced is not null && outputRequestReads.Contains(contextId))
             {
                 Scope($"the output reading request column '{field.Name}'", field.Pointer!, produced,
-                    mayBreak: choice => NoneRulesOut(choice, produced, (c, v) => Guarantees(c, v, Writer, long.MaxValue)));
+                    mayBreak: choice => NoneRulesOut(choice, produced, (c, v) => Guarantees(c, v, Writer, long.MaxValue, request: true)));
             }
 
             foreach (var reader in requestReaders.GetValueOrDefault(contextId) ?? none)
@@ -703,7 +736,7 @@ public sealed partial class PlanBuilder
                 var reads = RunsAt(reader, v => v.RequestReads.IndexOf(contextId) >= 0).Earliest;
                 Scope($"request column '{field.Name}' read by '{reader}'", field.Pointer!, With(produced, new[] { reader }),
                     mayBreak: choice => NodeMay(choice, reader, v => v.RequestReads.IndexOf(contextId) >= 0)
-                        && NoneRulesOut(choice, produced, (c, v) => Guarantees(c, v, Writer, reads)));
+                        && NoneRulesOut(choice, produced, (c, v) => Guarantees(c, v, Writer, reads, request: true)));
             }
         }
 
@@ -891,7 +924,7 @@ public sealed partial class PlanBuilder
                             return tap.Scope != TapScope.Survived || !MayAppend(c, v);
                         }
 
-                        return order < capturedFrom && !MaySkip(v) && !MayAppendBetween(c, order, appendsUntil);
+                        return order < capturedFrom && !MaySkip(v) && Published(c, v) && !MayAppendBetween(c, order, appendsUntil);
                     });
                 Scope($"tap '{tapId}' reading feature '{name}'", pointer, deciding, tapId, mayBreak: mayBreak);
 
