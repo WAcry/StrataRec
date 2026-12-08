@@ -243,13 +243,16 @@ public sealed class ReplayAttemptRecord
 {
     public required string Node { get; init; }
 
-    [Description("ran (finished within its budget, successfully or not), deadline_exceeded (no budget left to start) or timed_out (ran out of its budget: cut off at it, or returned only after it).")]
+    [Description("ran (finished within its budget, successfully or not), deadline_exceeded (no budget left to start) or timed_out (ran out of its budget: cut off at it, or ended only after it).")]
     public required string Timing { get; init; }
 
     public double? BudgetMs { get; init; }
 
     [Description("How many calls of other pipelines the attempt made: a replay that skips the attempt (timed_out) skips as many of the node's recorded calls.")]
     public int PipelineCalls { get; init; }
+
+    [Description("How many service calls the attempt made: a replay that skips the attempt (timed_out) skips as many of the node's recorded answers, its earliest not yet taken.")]
+    public int ServiceCalls { get; init; }
 }
 
 /// <summary>One feature connector call (one max_batch chunk).</summary>

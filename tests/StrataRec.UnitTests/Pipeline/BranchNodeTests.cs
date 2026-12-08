@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
 using StrataRec.Artifacts.Model;
+using StrataRec.Core.Diagnostics;
 using StrataRec.Core.Keys;
 using StrataRec.Core.Memory;
+using StrataRec.Core.Services;
 using StrataRec.Core.Types;
 using StrataRec.Core.Values;
 using StrataRec.Experiments.Compilation;
@@ -338,6 +340,31 @@ public sealed class BranchNodeTests
         Assert.Equal(Told(recorded), Told(replayed));
         Assert.Equal([7.0, 7.0, 7.0, 7.0], Column(replayed, "a"));
         Assert.Equal([2.0, 2.0, 2.0, 2.0], Column(replayed, "b"));
+    }
+
+    [Theory]
+    [InlineData(2, 1, new[] { ReplayTiming.TimedOut, ReplayTiming.Ran })]
+    // The attempt before the one skipped took its answer: the one skipped passes over its own.
+    [InlineData(3, 2, new[] { ReplayTiming.Ran, ReplayTiming.TimedOut, ReplayTiming.Ran })]
+    public async Task AReplayThatSkipsATimedOutAttempt_SkipsTheServiceAnswersItGot(int nodes, int unanswered, string[] timings)
+    {
+        // One fallback for several nodes, each attempt asking the same thing: only which attempt got an answer tells
+        // them apart. The one whose call is cut off at its budget times out.
+        var failing = string.Join(", ", Enumerable.Range(1, nodes).Select(i =>
+            $$""" "n{{i}}": { "order": {{i + 1}}00, "op": "Drop@1", "on_failure": "fallback", "fallback": "asks", "config": { "ids": [], "fail": true } } """));
+        var plan = Compile($$"""
+            {{Seed}}, {{failing}},
+            "asks": { "role": "fallback", "op": "Asks@1", "timeout_ms": 100, "on_failure": "skip", "config": { "unanswered": {{unanswered}} } }
+            """, """ "id": "col.entity_id" """);
+        var recorded = await Run(plan, record: true);
+        Assert.Equal(timings, recorded.Recording!.Nodes.SelectMany(n => n.Attempts).Where(a => a.Node == "asks").Select(a => a.Timing));
+
+        var replay = RunReplay.Create(recorded.Recording, "/runs/0");
+        var replayed = await Run(plan, replay: replay);
+
+        Assert.Equal([1L], Ids(recorded));
+        Assert.Equal(Told(recorded), Told(replayed));
+        Assert.Empty(replay.Gaps);
     }
 
     [Fact]
@@ -1248,7 +1275,7 @@ public sealed class BranchNodeTests
 
         var operators = OperatorRegistry.CreateDefault()
             .Add(new MeetFactory()).Add(new DropFactory()).Add(new NoteFactory()).Add(new BringFactory()).Add(new StuckFactory()).Add(new BestOfFactory())
-            .Add(new SumOfFactory()).Add(new HeldFactory()).Add(new TurnsFactory()).Add(new AwaitsFactory());
+            .Add(new SumOfFactory()).Add(new HeldFactory()).Add(new TurnsFactory()).Add(new AwaitsFactory()).Add(new AsksFactory());
         return PlanCompiler.Compile(request!, new PlanEnvironment { BaseDirectory = root, Operators = operators });
     }
 
@@ -1493,6 +1520,52 @@ public sealed class BranchNodeTests
                 {
                     context.CancellationToken.ThrowIfCancellationRequested();
                 }
+            }
+        }
+    }
+
+    private sealed class AsksConfig
+    {
+        public int Unanswered { get; init; }
+    }
+
+    /// <summary>
+    /// <c>Asks@1</c>: calls a service that never answers its call number <c>unanswered</c> (cut off at the node's budget)
+    /// and answers the others; once answered, keeps the first row.
+    /// </summary>
+    private sealed class AsksFactory : IOperatorFactory
+    {
+        public OperatorDescriptor Descriptor { get; } = new("Asks", 1, Effects.RowFilter, typeof(AsksConfig), "Asks a service, then keeps one row.");
+
+        public Operator? Compile(OperatorCompileContext context) =>
+            context.BindConfig<AsksConfig>() is { } config ? new Asks(new BoundService("s", new AllBut(config.Unanswered), IoRoles.Model, null)) : null;
+
+        private sealed class Asks(BoundService service) : Operator
+        {
+            public override async ValueTask ExecuteAsync(OperatorContext context)
+            {
+                await context.CallAsync(service, new ServiceCall { Service = "s" }, new ServiceResponse(context.Memory));
+                context.Truncate(1);
+            }
+        }
+
+        private sealed class AllBut(int unanswered) : IServiceClient
+        {
+            private int _calls;
+
+            public ValueTask<ServiceStatus> CallAsync(ServiceCall call, IServiceResponse response, CancellationToken cancellationToken) =>
+                Interlocked.Increment(ref _calls) == unanswered ? new(Unanswered(cancellationToken)) : new(ServiceStatus.Ok);
+
+            private static async Task<ServiceStatus> Unanswered(CancellationToken cancellationToken)
+            {
+                var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                await using (cancellationToken.Register(() => cancelled.TrySetResult()))
+                {
+                    await cancelled.Task;
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+                return ServiceStatus.Ok;
             }
         }
     }

@@ -28,6 +28,7 @@ internal sealed class RunRecorder : IFeatureCallHook
     private readonly List<ReplayPipelineCall> _pipelines = new();
 
     private readonly Dictionary<int, ReplayServiceCall> _pendingServices = new();
+    private readonly Dictionary<string, int> _servicesByNode = new(StringComparer.Ordinal);
     private readonly Dictionary<int, ReplayFeatureCall> _pendingFeatures = new();
 
     private readonly List<ReplayNodeRecord> _nodes = new();
@@ -158,9 +159,23 @@ internal sealed class RunRecorder : IFeatureCallHook
             {
                 _pendingServices[sequence] = begun;
             }
+
+            if (caller.Source is null && caller.Node is { } node)
+            {
+                _servicesByNode[node] = _servicesByNode.GetValueOrDefault(node) + 1;
+            }
         }
 
         return sequence;
+    }
+
+    /// <summary>How many service calls the node has begun in this run, over all its attempts.</summary>
+    public int ServiceCallsOf(string node)
+    {
+        lock (_gate)
+        {
+            return _servicesByNode.GetValueOrDefault(node);
+        }
     }
 
     /// <param name="cutOff">The node's budget or the caller cut the call off: the operator was thrown cancellation, which a replay throws too.</param>
@@ -251,13 +266,14 @@ internal sealed class RunRecorder : IFeatureCallHook
 
     /// <param name="into">The attempts of a branch, which is recorded whole once its parent's attempt is settled
     /// (<see cref="Branch"/>); null for an attempt of the position the run is at.</param>
-    public void Attempt(List<ReplayAttemptRecord>? into, string node, string timing, double budgetMs, int pipelineCalls = 0) =>
+    public void Attempt(List<ReplayAttemptRecord>? into, string node, string timing, double budgetMs, int pipelineCalls = 0, int serviceCalls = 0) =>
         (into ?? (_attempts ??= new List<ReplayAttemptRecord>())).Add(new ReplayAttemptRecord
         {
             Node = node,
             Timing = timing,
             BudgetMs = Math.Round(budgetMs, 3),
             PipelineCalls = pipelineCalls,
+            ServiceCalls = serviceCalls,
         });
 
     public void Position(in NodeOutcome outcome, string category)

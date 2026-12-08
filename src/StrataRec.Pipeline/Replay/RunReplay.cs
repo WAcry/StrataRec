@@ -421,6 +421,34 @@ internal sealed class RunReplay : IFeatureCallHook
     internal ReplayAttemptRecord? NextAttempt(string node) =>
         _attempts.TryGetValue(node, out var attempts) && attempts.Count > 0 ? attempts.Dequeue() : null;
 
+    /// <summary>
+    /// Takes the node's <paramref name="count"/> earliest recorded service answers not yet taken: those of an attempt the
+    /// replay does not run (one recorded as timed out), so the node's next attempt finds its own.
+    /// </summary>
+    internal void SkipServiceCalls(string node, int count)
+    {
+        lock (_gate)
+        {
+            var own = new List<ServiceEntry>();
+            foreach (var calls in _serviceCalls.Values)
+            {
+                foreach (var entry in calls)
+                {
+                    if (!entry.Consumed && entry.Is(node, source: false))
+                    {
+                        own.Add(entry);
+                    }
+                }
+            }
+
+            own.Sort(static (a, b) => a.Seq.CompareTo(b.Seq));
+            for (var i = 0; i < count && i < own.Count; i++)
+            {
+                own[i].Consumed = true;
+            }
+        }
+    }
+
     private FetchStatus ReplayExact(FeatureEntry entry, in EntityKeyBatch batch, ImmutableArray<CompiledFieldBinding> fields, IFeatureBatchWriter writer)
     {
         var source = entry.Source;

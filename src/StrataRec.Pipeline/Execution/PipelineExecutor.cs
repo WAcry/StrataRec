@@ -853,7 +853,12 @@ internal sealed partial class PipelineExecutor
                     state.SkipPipelineCalls(node.NodeId, recorded.PipelineCalls);
                 }
 
-                RecordAttempt(state, attempts, node.NodeId, ReplayTiming.TimedOut, recorded.BudgetMs ?? budgetMs, recorded.PipelineCalls);
+                if (recorded.ServiceCalls > 0)
+                {
+                    replay.SkipServiceCalls(node.NodeId, recorded.ServiceCalls);
+                }
+
+                RecordAttempt(state, attempts, node.NodeId, ReplayTiming.TimedOut, recorded.BudgetMs ?? budgetMs, recorded.PipelineCalls, recorded.ServiceCalls);
                 return new Admission(new Attempt(AttemptKind.Failed, $"timed out after {recorded.BudgetMs ?? budgetMs:0} ms"), budgetMs);
             }
         }
@@ -866,17 +871,19 @@ internal sealed partial class PipelineExecutor
         return new Admission(null, budgetMs);
     }
 
-    private static void RecordAttempt(RequestState state, List<ReplayAttemptRecord>? attempts, string node, string timing, double budgetMs, int pipelineCalls = 0)
+    private static void RecordAttempt(
+        RequestState state, List<ReplayAttemptRecord>? attempts, string node, string timing, double budgetMs, int pipelineCalls = 0, int serviceCalls = 0)
     {
         if (state.Recorder is { } recorder)
         {
-            recorder.Attempt(attempts, node, timing, budgetMs, pipelineCalls);
+            recorder.Attempt(attempts, node, timing, budgetMs, pipelineCalls, serviceCalls);
         }
     }
 
     /// <param name="Ended">When the operator returned, for a branch's duration.</param>
     /// <param name="Context">The attempt's context, which holds the request values a branch staged; null when it failed.</param>
-    internal readonly record struct RanAttempt(string? Failure, bool TimedOut, int Calls, int CallsAnswered, string? Degraded, long Ended, OperatorContext? Context);
+    internal readonly record struct RanAttempt(
+        string? Failure, bool TimedOut, int Calls, int CallsAnswered, string? Degraded, long Ended, OperatorContext? Context, int ServiceCalls);
 
     /// <summary>
     /// Runs the operator on <paramref name="state"/>'s table and commits or rolls back there: the run's own, or the
@@ -922,6 +929,7 @@ internal sealed partial class PipelineExecutor
             }
 
             var callsBefore = node.Calls.IsEmpty ? 0 : state.PipelineCallsOf(node.NodeId);
+            var servicesBefore = state.Recorder?.ServiceCallsOf(node.NodeId) ?? 0;
             string? failure = null;
             bool timedOut;
             try
@@ -966,7 +974,8 @@ internal sealed partial class PipelineExecutor
                 state.Table.Rollback(checkpoint);
             }
 
-            return new RanAttempt(failure, timedOut, calls, context.CallsAnswered, context.DegradedReason, ended, failure is null ? context : null);
+            var services = state.Recorder is { } recorder ? recorder.ServiceCallsOf(node.NodeId) - servicesBefore : 0;
+            return new RanAttempt(failure, timedOut, calls, context.CallsAnswered, context.DegradedReason, ended, failure is null ? context : null, services);
         }
         catch
         {
@@ -984,7 +993,7 @@ internal sealed partial class PipelineExecutor
     private static Attempt Settle(
         RequestState state, CompiledNode node, in RanAttempt ran, double budgetMs, in FeatureFillResult fill, List<ReplayAttemptRecord>? attempts)
     {
-        RecordAttempt(state, attempts, node.NodeId, ran.TimedOut ? ReplayTiming.TimedOut : ReplayTiming.Ran, budgetMs, ran.Calls);
+        RecordAttempt(state, attempts, node.NodeId, ran.TimedOut ? ReplayTiming.TimedOut : ReplayTiming.Ran, budgetMs, ran.Calls, ran.ServiceCalls);
         if (ran.Calls > ran.CallsAnswered)
         {
             // Judged here, when the node ends, whatever became of the call and whatever the operator did about it:
