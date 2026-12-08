@@ -32,7 +32,7 @@ public sealed class GeneratedDataFlowTests
         AcceptsWhatEveryCombinationAccepts(request, Combinations(layers), environment, description);
     }
 
-    private static readonly string[] FlowNodes = ["w1", "w2", "w3", "w4", "s1", "s2", "r1", "r2", "n1", "n2", "n3", "q1", "f1", "f2", "f3"];
+    private static readonly string[] FlowNodes = ["p1", "p2", "p3", "w1", "w2", "w3", "w4", "s1", "s2", "r1", "r2", "n1", "n2", "n3", "q1", "f1", "f2", "f3"];
 
     private static readonly string[] FlowFallbacks = ["fb_w", "fb_wk", "fb_s", "fb_e", "fb_n", "fb_nk"];
 
@@ -41,7 +41,7 @@ public sealed class GeneratedDataFlowTests
     private const string ReadsFeature = "(col.item.category ?? '') != 'none'";
 
     /// <summary>Only its own nodes: writers of a flow column, a request column and a candidate feature (w, n, f), row
-    /// sources (s), readers (r, q), fallbacks (fb) and taps; an experiment patches nodes of its own. Two seeds in three
+    /// sources (s), readers (r, q), parents a writer may be a branch of (p), fallbacks (fb) and taps; an experiment patches nodes of its own. Two seeds in three
     /// plant what random arms seldom make (<see cref="Plant"/>): a rule only the arms of three or four layers break
     /// together, or all but one of them, which every combination accepts.</summary>
     private static (PlanCompileRequest Request, List<List<string>> Layers, string Description) Generate(
@@ -57,7 +57,7 @@ public sealed class GeneratedDataFlowTests
         pipeline.RequestColumns["g.n"] = new ColumnSpec { Type = "int64", Flow = true };
         var described = new List<string>();
         var baseline = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
-        var kind = random.Next(3) == 0 ? '-' : "wnofabcqtd"[random.Next(10)];
+        var kind = random.Next(3) == 0 ? '-' : "wnofabcqtdpmu"[random.Next(13)];
         Plant? plant;
         for (var tries = 0; ; tries++)
         {
@@ -266,6 +266,26 @@ public sealed class GeneratedDataFlowTests
                 case 'o': // the output needs one anywhere
                     Three("w123", i => Scorer(600 + (10 * i) + random.Next(8)), "gone", "when", "skip", "weak");
                     return new Plant(nodes, taps, steps, Mend, OutputReadsColumn: true) { Without = ["r1", "r2"] };
+                case 'p': // a reader needs a column a branch wrote: the branch and its parent cannot be skipped
+                case 'm': // the same of a request column
+                    foreach (var i in "123")
+                    {
+                        var (parent, branch) = ($"p{i}", $"{(kind == 'p' ? 'w' : 'n')}{i}");
+                        nodes[parent] = Parent(600 + (10 * (i - '0')) + random.Next(8));
+                        nodes[branch] = BranchOf(parent, kind == 'p' ? Scorer(600) : Count(600));
+                        steps.Add(r => r.Next(2) == 0
+                            ? Patch("nodes", branch, Weakened(r, branch, new[] { "gone", "when", "skip", "weak" }[r.Next(4)]))
+                            : Patch("nodes", parent, Weakened(r, parent, new[] { "when", "skip", "late", "weak" }[r.Next(4)])));
+                    }
+
+                    nodes[kind == 'p' ? "r1" : "q1"] = Later(kind == 'p' ? "col.g.x >= 0.0" : "req.g.n >= 0");
+                    return new Plant(nodes, taps, steps, kind == 'p' ? Mend : null);
+                case 'u': // a branch brings rows and writes the column: something wrote it before, for the rows already there
+                    nodes["s1"] = Rows(605, writes: false);
+                    nodes["p1"] = Parent(650, "ParallelSources@1");
+                    nodes["s2"] = BranchOf("p1", Rows(600, writes: true));
+                    Three("w123", i => Strength(random, Scorer(600 + (10 * i) + random.Next(8))), "gone", "late");
+                    return new Plant(nodes, taps, steps) { Without = ["p2", "p3", "w4", "r1"] };
                 case 'f': // a tap logs a feature a node that cannot be skipped read before it
                     Three("f123", i => Filter(600 + (10 * i) + random.Next(8), ReadsFeature), "gone", "when", "late", "appends", "blind");
                     nodes["r2"] = Later("true");
@@ -394,9 +414,21 @@ public sealed class GeneratedDataFlowTests
     private static JsonObject Plain(JsonObject node, int order)
     {
         node["order"] = order;
+        node.Remove("role");
+        node.Remove("of");
         node.Remove("when");
         node.Remove("on_failure");
         node.Remove("fallback");
+        return node;
+    }
+
+    private static JsonObject Parent(int order, string op = "ParallelColumns@1") => new() { ["op"] = op, ["order"] = order };
+
+    /// <summary>The node as a branch: its order is then its place among the branches.</summary>
+    private static JsonObject BranchOf(string parent, JsonObject node)
+    {
+        node["role"] = "branch";
+        node["of"] = parent;
         return node;
     }
 
@@ -471,6 +503,13 @@ public sealed class GeneratedDataFlowTests
         var order = FlowOrder(random, id);
         var node = id[0] switch
         {
+            'p' => Parent(order, random.Next(4) == 0 ? "ParallelSources@1" : "ParallelColumns@1"),
+            'w' or 'n' or 's' when random.Next(5) == 0 => BranchOf($"p{1 + random.Next(3)}", id[0] switch
+            {
+                'w' => Scorer(order),
+                'n' => Count(order),
+                _ => Rows(order, writes: random.Next(3) == 0),
+            }),
             'w' => Scorer(order),
             's' => Rows(order, writes: random.Next(3) == 0),
             'r' => Filter(order, random.Next(4) == 0 ? "true" : "col.g.x >= 0.0"),

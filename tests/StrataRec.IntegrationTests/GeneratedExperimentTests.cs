@@ -142,6 +142,14 @@ public sealed class GeneratedExperimentTests
             described.Add($"baseline node base_writer: {writer.ToJsonString()}");
         }
 
+        // A node that takes branches: arms add branches to it, move it, gate it and delete it.
+        var parent = random.Next(3) == 0;
+        if (parent)
+        {
+            pipeline.Nodes["par"] = new NodeSpec { Order = Order(random), Op = "ParallelColumns@1" };
+            described.Add($"baseline node par: ParallelColumns@1 at {pipeline.Nodes["par"].Order}");
+        }
+
         var alone = random.Next(3) != 0;
         var limit = many ? 8 + (4 * random.Next(3)) : random.Next(3) == 0 ? random.Next(1, 8) : sample.MaxCombinationsChecked;
         described.Add($"arms validated alone: {alone}; combinations checked in full: up to {limit}; three layers planted: {triple}");
@@ -185,7 +193,7 @@ public sealed class GeneratedExperimentTests
                         var atoms = random.Next(1, 3);
                         for (var a = 0; a < atoms; a++)
                         {
-                            Merge(patch, Atom(random, $"{id}_{t}_{a}", baseWriter));
+                            Merge(patch, Atom(random, $"{id}_{t}_{a}", baseWriter, parent));
                         }
                     }
                     while (!keepInvalid && ++tries < 10 && !ValidAlone(sample, pipeline, patch, environment));
@@ -241,10 +249,28 @@ public sealed class GeneratedExperimentTests
         ExperimentId = id, PipelineId = "home_feed", Owner = "t", Description = "d", ExpiresAt = "2099-01-01", Arms = arms,
     };
 
-    private static JsonObject Atom(Random random, string suffix, bool baseWriter)
+    private static JsonObject Atom(Random random, string suffix, bool baseWriter, bool parent)
     {
-        switch (random.Next(16))
+        switch (random.Next(19))
         {
+            case 16:
+            {
+                var branch = Producer(random, Stat(random));
+                branch["role"] = "branch";
+                branch["of"] = "par";
+                var nodes = new JsonObject { ["agg_" + suffix] = branch };
+                if (!parent)
+                {
+                    nodes["par"] = new JsonObject { ["order"] = Order(random), ["op"] = "ParallelColumns@1" };
+                }
+
+                return new JsonObject { ["nodes"] = nodes };
+            }
+
+            case 17 when parent:
+                return Patch("nodes", "par", random.Next(3) == 0 ? null : new JsonObject { ["order"] = Order(random) });
+            case 18 when parent:
+                return Patch("nodes", "par", random.Next(2) == 0 ? new JsonObject { ["when"] = "ctx.request.surface == 'home'" } : new JsonObject { ["on_failure"] = "skip" });
             case 0 or 1:
                 return random.Next(2) == 0
                     ? Patch("params", "quality_weight", JsonValue.Create(0.9))
