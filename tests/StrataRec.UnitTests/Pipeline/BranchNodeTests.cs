@@ -801,33 +801,39 @@ public sealed class BranchNodeTests
     [Theory]
     // The parent's operator.
     [InlineData("""
-        "scores": { "order": 200, "op": "Stuck@1", "config": { "group": "{1}" } },
+        "scores": { "order": 200, "op": "Stuck@1", "config": { "group": "{1}", "param": "take" } },
         "a": { "role": "branch", "of": "scores", "op": "Meet@1", "config": { "column": "s.a" } }
         """, "a succeeded")]
     // The fallback of the branch.
     [InlineData("""
         "scores": { "order": 200, "op": "ParallelColumns@1" },
         "a": { "role": "branch", "of": "scores", "op": "Meet@1", "on_failure": "fallback", "fallback": "back", "config": { "column": "s.a", "fail": true } },
-        "back": { "role": "fallback", "op": "Meet@1", "config": { "column": "s.a", "group": "{1}" } }
+        "back": { "role": "fallback", "op": "Meet@1", "config": { "column": "s.a", "group": "{1}", "param": "take" } }
         """, "a aborted")]
     public async Task ACallerWhoGivesUpAsTheLastBranchEnds_StartsNothingAfterIt(string nodes, string a)
     {
         var after = Meeting.Of(1);
-        var plan = Compile($"{Seed}, {nodes.Replace("{1}", after, StringComparison.Ordinal)}", """ "id": "col.entity_id" """, columns: Nullable);
+        var compilation = TryCompile($"{Seed}, {nodes.Replace("{1}", after, StringComparison.Ordinal)}", """ "id": "col.entity_id" """, columns: Nullable,
+            experiments: [("trial", """ { "params": { "take": 2 } } """)]);
+        Assert.True(compilation.Succeeded, string.Join("\n", compilation.Diagnostics));
         using var caller = new CancellationTokenSource();
         ReplayRunRecord? recording = null;
 
         // The span of 'a' stops once its attempt has ended, before the run goes on.
         using (new TracedFlow(stopped: span => { if (span == "a") caller.Cancel(); }))
         {
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new PipelineExecutor().ExecuteAsync(plan, new PipelineRequest
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new PipelineExecutor().ExecuteAsync(compilation.Plan!, new PipelineRequest
             {
-                RequestId = "r", Inputs = new RequestInputs(), Deadline = TimeSpan.FromSeconds(20), Record = true, OnRecording = r => recording = r,
+                RequestId = "r", Inputs = new RequestInputs(), Deadline = TimeSpan.FromSeconds(20), Arms = Arms(compilation.Plan!, "trial/on"),
+                Record = true, OnRecording = r => recording = r,
             }, caller.Token).AsTask());
         }
 
         Assert.False(Meeting.Everyone(after).IsCompleted, "an attempt started after the caller gave up");
         Assert.Equal(["seed succeeded", a, "scores aborted"], recording!.Nodes.Select(n => $"{n.Node} {n.Outcome}"));
+
+        // Only the attempt that did not start reads the parameter the arm sets.
+        Assert.Empty(recording.Result.TriggeredExperiments);
     }
 
     [Theory]
@@ -836,6 +842,10 @@ public sealed class BranchNodeTests
     [InlineData(""", "ends_once_cancelled": true, "fail": true """, "timed out after 20 ms", ReplayTiming.TimedOut)]
     // It gives up on its own within its budget: a failure like any other.
     [InlineData(""", "cancels": true """, "OperationCanceledException: gave up", ReplayTiming.Ran)]
+    // Its exception cannot tell its message.
+    [InlineData(""", "unreadable": true """,
+        "UnreadableException: StrataRec.UnitTests.Pipeline.BranchNodeTests+UnreadableException (reading its message threw)", ReplayTiming.Ran)]
+    [InlineData(""", "ends_once_cancelled": true, "unreadable": true """, "timed out after 20 ms", ReplayTiming.TimedOut)]
     public async Task AnAttempt_TimesOut_OnlyWhenItsBudgetRunsOut(string config, string detail, string timing)
     {
         var plan = Compile($$"""
@@ -932,6 +942,29 @@ public sealed class BranchNodeTests
 
         Assert.True(result.Succeeded, result.Error);
         Assert.Equal(new long[] { 10, 20, 30, 40 }, (long[])Assert.Single(Assert.Single(result.LogBatches).Columns).Values);
+    }
+
+    [Theory]
+    [InlineData("entered", new long[] { 10, 20, 30, 40 })]
+    [InlineData("dropped", new long[0])]
+    public async Task ATapOfTheRowsThatEnteredAParent_LogsWhatWasFilledBeforeItsBranchesBroughtRows(string scope, long[] logged)
+    {
+        var compilation = TryCompile($$"""
+            {{Seed}}, "weigh": { "order": 150, "op": "ExpressionScorer@1", "config": { "output_col": "s.a", "expr": "col.item.weight * 1.0" } },
+            "recall": { "order": 200, "op": "ParallelSources@1" },
+            "more": { "role": "branch", "of": "recall", "op": "ListSource@1", "config": { "ids": "[9]", "max_items": 1 } }
+            """, """ "id": "col.entity_id" """, columns: Nullable, taps: $$"""
+            "t": { "attach": { "after": "recall" }, "rows": { "scope": "{{scope}}", "max_rows": 10 }, "group": "all", "columns": { "w": "col.item.weight" } }
+            """);
+        Assert.True(compilation.Succeeded, string.Join("\n", compilation.Diagnostics));
+
+        var result = await new PipelineExecutor().ExecuteAsync(compilation.Plan!, new PipelineRequest
+        {
+            RequestId = "r", Inputs = new RequestInputs(), Deadline = TimeSpan.FromSeconds(20), CaptureLogs = true,
+        }, TestContext.Current.CancellationToken);
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Equal(logged, (long[])Assert.Single(Assert.Single(result.LogBatches).Columns).Values);
     }
 
     [Theory]
@@ -1280,6 +1313,15 @@ public sealed class BranchNodeTests
         public bool EndsOnceCancelled { get; init; }
 
         public bool Cancels { get; init; }
+
+        public bool Unreadable { get; init; }
+
+        public string? Param { get; init; }
+    }
+
+    private sealed class UnreadableException : OperationCanceledException
+    {
+        public override string Message => throw new OperationCanceledException("its message");
     }
 
     /// <summary><c>Meet@1</c>: writes one value on every live row, after the operators of its group have all started.</summary>
@@ -1294,7 +1336,9 @@ public sealed class BranchNodeTests
                 return null;
             }
 
-            return config.Reads is null || context.TryReadColumn(config.Reads, "/reads", out _) ? new Meet(config, output) : null;
+            return (config.Reads is null || context.TryReadColumn(config.Reads, "/reads", out _)) && (config.Param is null || context.TryParam(config.Param, "/param", out _))
+                ? new Meet(config, output)
+                : null;
         }
 
         private sealed class Meet(MeetConfig config, OutputColumn output) : Operator
@@ -1322,6 +1366,11 @@ public sealed class BranchNodeTests
                 if (config.Cancels)
                 {
                     throw new OperationCanceledException("gave up");
+                }
+
+                if (config.Unreadable)
+                {
+                    throw new UnreadableException();
                 }
 
                 var rows = context.LiveRows.ToArray();
@@ -1407,6 +1456,8 @@ public sealed class BranchNodeTests
         public string? Group { get; init; }
 
         public string? Then { get; init; }
+
+        public string? Param { get; init; }
     }
 
     /// <summary>
@@ -1420,7 +1471,8 @@ public sealed class BranchNodeTests
             Branches = Effects.ColumnWriter,
         };
 
-        public Operator? Compile(OperatorCompileContext context) => context.BindConfig<StuckConfig>() is { } config ? new Stuck(config) : null;
+        public Operator? Compile(OperatorCompileContext context) =>
+            context.BindConfig<StuckConfig>() is { } config && (config.Param is null || context.TryParam(config.Param, "/param", out _)) ? new Stuck(config) : null;
 
         private sealed class Stuck(StuckConfig config) : Operator
         {

@@ -686,6 +686,24 @@ public sealed class BoundedCallTests
     }
 
     [Fact]
+    public async Task ABudgetThatCutACallOff_HasRunOut_ThoughTheClockMayNotHaveReachedItsDeadline()
+    {
+        // With under a millisecond left the timed wait may end at once: what it decided is what the attempt is judged by.
+        for (var i = 0; i < 20; i++)
+        {
+            var memory = new RequestMemory();
+            var budget = new AttemptBudget(CancellationToken.None, Stopwatch.GetTimestamp() + (Stopwatch.Frequency / 2_000));
+            var client = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            var result = await Run(new Site(memory).With(_ => new ValueTask<int>(client.Task)), budget, memory, timeoutMs: null);
+
+            Assert.Equal((CallEnd.BudgetRanOut, true), (result.End, budget.RanOut));
+            client.SetResult(1);
+            budget.Release();
+        }
+    }
+
+    [Fact]
     public void RanOut_CountsTheBudgetsTimer_AndNeverHoldsForAnUntimedAttempt()
     {
         var timed = new AttemptBudget(CancellationToken.None, Deadline(20));

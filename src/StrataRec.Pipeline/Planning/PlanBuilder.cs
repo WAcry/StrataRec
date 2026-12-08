@@ -1291,7 +1291,14 @@ public sealed partial class PlanBuilder
             }
 
             HashSet<int>? here = fetched;
-            if (appender is not null || IsRowSource(node))
+            if (node.BranchOf is not null && IsRowSource(node))
+            {
+                // Its parent appends the rows it brings, and is a row source: the parent forgets what they lack, after
+                // the rows that entered it.
+                MarkContextFetched(fetched, node.ReadFeatures);
+                here = null;
+            }
+            else if (appender is not null || IsRowSource(node))
             {
                 ForgetCandidateFeatures(fetched);
                 MarkContextFetched(fetched, node.ReadFeatures);

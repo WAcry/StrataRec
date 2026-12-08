@@ -418,6 +418,7 @@ public sealed class OperatorContext : IServiceCallScope
             }
             catch (TimeoutException)
             {
+                Budget.CutOff();
                 throw BudgetRanOut();
             }
         }

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using StrataRec.Core.Threading;
 
 namespace StrataRec.UnitTests.Core;
@@ -294,6 +295,23 @@ public class RequestReadsTests
         var answer = await reads.Join(Table, 7, 0, out _).WaitAsync(bound, how.EndsWith("own time", StringComparison.Ordinal) ? CallDeadline.After(0) : CallDeadline.None);
 
         Assert.Equal(new SharedAnswer(how == "own time" ? SharedEnd.TimedOut : SharedEnd.CutOff, null), answer);
+    }
+
+    [Fact]
+    public async Task ABoundThatCutAWaitOff_HasPassed_ThoughTheClockMayNotHaveReachedItsDeadline()
+    {
+        // With under a millisecond left the timed wait may end at once: what it decided is what its scope is judged by.
+        for (var i = 0; i < 20; i++)
+        {
+            var reads = new RequestReads();
+            var read = reads.Join(Table, 7, 0, out _);
+            using var bound = new CallBound(CancellationSite.Call, CancellationToken.None, Stopwatch.GetTimestamp() + (Stopwatch.Frequency / 2_000));
+
+            var answer = await reads.Join(Table, 7, 0, out _).WaitAsync(bound, CallDeadline.None);
+
+            Assert.Equal((SharedEnd.CutOff, true), (answer.End, bound.RanOut));
+            read.Complete("record");
+        }
     }
 
     private static CallBound Bound() => Under(TestContext.Current.CancellationToken);

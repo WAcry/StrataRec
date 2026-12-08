@@ -172,6 +172,11 @@ internal sealed class RequestReads
             }
             catch (TimeoutException)
             {
+                if (!own)
+                {
+                    bound.CutOff();
+                }
+
                 return new SharedAnswer(own ? SharedEnd.TimedOut : SharedEnd.CutOff, null);
             }
             catch (OperationCanceledException)

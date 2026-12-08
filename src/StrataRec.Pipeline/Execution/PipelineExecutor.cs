@@ -863,8 +863,6 @@ internal sealed partial class PipelineExecutor
             return new Admission(new Attempt(AttemptKind.Failed, "deadline exceeded"), budgetMs);
         }
 
-        // The operator is about to read its parameters: that is exposure, whether it then succeeds or fails.
-        MarkParamTriggers(state, node);
         return new Admission(null, budgetMs);
     }
 
@@ -892,6 +890,9 @@ internal sealed partial class PipelineExecutor
         // Whatever ended before this (the attempt it falls back from, the last branch of a parent), nothing starts
         // once the caller gave up.
         cancellationToken.ThrowIfCancellationRequested();
+
+        // The operator is about to read its parameters: that is exposure, whether it then succeeds or fails.
+        MarkParamTriggers(state, node);
 
         // A failed attempt leaves the table exactly as it was: the ranking, no rows and no slots of its own, so nothing
         // that runs or reads later (the fallback, a pinned col.x@node, the output) sees what it wrote.
@@ -941,7 +942,10 @@ internal sealed partial class PipelineExecutor
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 timedOut = budget.RanOut;
-                failure = $"{ExceptionName(ex)}: {ex.Message}";
+                if (!timedOut)
+                {
+                    failure = $"{ExceptionName(ex)}: {ExceptionText.Of(ex)}";
+                }
             }
             finally
             {
