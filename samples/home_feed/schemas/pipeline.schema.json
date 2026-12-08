@@ -179,7 +179,7 @@
               "ParallelFilters@1",
               "ParallelSources@1",
               "PipelineColumns@1",
-              "PipelineScorer@1",
+              "PipelineJoin@1",
               "PipelineSource@1",
               "RequestAggregate@1",
               "ServiceSource@1",
@@ -203,7 +203,7 @@
               "Runs branch nodes that drop rows at the same time, each on the rows as they are, and keeps the rows all of them kept.",
               "Runs branch nodes that append rows at the same time and appends their rows in branch order, one row for each key.",
               "Calls a pipeline for each row and writes what it returns into the row's columns: its rows as lists, its values as values.",
-              "Passes the rows to another pipeline in one call and writes back, by key, the columns it returns for them.",
+              "Passes the rows to another pipeline in one call and writes back, by key, the columns it returns for them; adds no rows.",
               "Calls another pipeline for the request and appends the rows it returns as candidates.",
               "Over the live candidates: count, sum, mean, min or max of an expression, written to request columns (req.*).",
               "Calls a service and appends a row for each id it answers, in its order.",
@@ -1499,7 +1499,7 @@
             "if": {
               "properties": {
                 "op": {
-                  "const": "PipelineScorer@1"
+                  "const": "PipelineJoin@1"
                 }
               },
               "required": [
@@ -1509,7 +1509,7 @@
             "then": {
               "properties": {
                 "config": {
-                  "description": "Passes the rows to another pipeline in one call and writes back, by key, the columns it returns for them.",
+                  "description": "Passes the rows to another pipeline in one call and writes back, by key, the columns it returns for them; adds no rows.",
                   "type": "object",
                   "properties": {
                     "pipeline": {

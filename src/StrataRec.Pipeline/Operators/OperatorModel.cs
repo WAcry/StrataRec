@@ -146,7 +146,7 @@ public sealed class OperatorRegistry
         .Add(new Standard.ParallelColumnsFactory())
         .Add(new Standard.ParallelFiltersFactory())
         .Add(new Standard.PipelineColumnsFactory())
-        .Add(new Standard.PipelineScorerFactory())
+        .Add(new Standard.PipelineJoinFactory())
         .Add(new Standard.ExpressionFilterFactory())
         .Add(new Standard.ExpressionScorerFactory())
         .Add(new Standard.CompositeMultiplierScorerFactory())

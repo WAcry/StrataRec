@@ -9,11 +9,11 @@ using StrataRec.Pipeline.Planning;
 namespace StrataRec.IntegrationTests;
 
 /// <summary>
-/// <c>PipelineScorer@1</c>: pipeline <c>page</c> has three rows (the popular list's first: 5, 8, 11), each with a bid of
+/// <c>PipelineJoin@1</c>: pipeline <c>page</c> has three rows (the popular list's first: 5, 8, 11), each with a bid of
 /// half its key, and passes the rows its <c>where</c> holds for to <c>ad_scoring</c>, which appends them with
 /// <c>ListSource@1</c>, scores each twice its bid, and drops 5.
 /// </summary>
-public sealed class PipelineScorerEndToEndTests
+public sealed class PipelineJoinEndToEndTests
 {
     private const string AdScoring = """
         {
@@ -52,7 +52,7 @@ public sealed class PipelineScorerEndToEndTests
           "nodes": {
             "recall": { "order": 100, "op": "ServiceSource@1", "config": { "service": "popular", "limit_param": "recall_quotas.popular" } },
             "bid": { "order": 200, "op": "ExpressionScorer@1", "config": { "output_col": "bid", "expr": "col.entity_id / 2.0" } },
-            "ads": { "order": 300, "op": "PipelineScorer@1", "where": "WHERE", "on_failure": "ON_FAILURE", "config": { CONFIG } }
+            "ads": { "order": 300, "op": "PipelineJoin@1", "where": "WHERE", "on_failure": "ON_FAILURE", "config": { CONFIG } }
           },
           "output": { "limit_param": "top_k",
                       "columns": { "score": "col.ad_score ?? -1.0", "position": "col.ad_position ?? -1", "slot": "col.ad_slot ?? ''", "kind": "col.ad_kind ?? ''",
@@ -177,7 +177,7 @@ public sealed class PipelineScorerEndToEndTests
     [InlineData("\"ad_score\": \"score\"", "\"ad_score\": \"scores\"", "PIPELINE_CALL_OUTPUT", "/nodes/ads/config/columns/ad_score")]
     [InlineData("\"ad_score\": \"score\"", "\"ad_score\": \"slot\"", "PIPELINE_CALL_OUTPUT", "/nodes/ads/config/columns/ad_score")]
     [InlineData("\"pipeline\": \"ad_scoring\"", "\"pipeline\": \"ad_score\"", "PIPELINE_CALL_UNKNOWN", "/nodes/ads/config/pipeline")]
-    [InlineData("\"columns\": { \"ad_score\": \"score\", \"ad_position\": \"position\", \"ad_slot\": \"slot\", \"ad_kind\": \"kind\", \"ad_sent\": \"sent\" }", "\"columns\": { }", "PIPELINE_SCORER_CONFIG",
+    [InlineData("\"columns\": { \"ad_score\": \"score\", \"ad_position\": \"position\", \"ad_slot\": \"slot\", \"ad_kind\": \"kind\", \"ad_sent\": \"sent\" }", "\"columns\": { }", "PIPELINE_JOIN_CONFIG",
         "/nodes/ads/config/columns")]
     public void ACallThatDoesNotFit_IsRefusedWhereItIsWritten(string from, string to, string code, string pointer)
     {
@@ -239,7 +239,7 @@ public sealed class PipelineScorerEndToEndTests
 
 /// <summary>Measured with the process's meter: not beside tests that run requests of their own.</summary>
 [Collection(ProcessWideListenersCollection.Name)]
-public sealed class PipelineScorerMemoryTests
+public sealed class PipelineJoinMemoryTests
 {
     private const string Given = "\"ad_ids\": \"[5, 11]\", \"ad_bids\": \"[1.0, 2.0]\", \"ad_kinds\": \"['a', 'b']\", \"slot\": \"'feed'\"";
 
@@ -254,11 +254,11 @@ public sealed class PipelineScorerMemoryTests
     private static async Task<double> Rented(string inputs)
     {
         const string rowInputs = "\"ad_ids\": \"col.entity_id\", \"ad_bids\": \"col.bid\", \"ad_kinds\": \"col.item.category\", \"slot\": \"'feed'\"";
-        Assert.Contains(rowInputs, PipelineScorerEndToEndTests.Config, StringComparison.Ordinal);
-        var config = PipelineScorerEndToEndTests.Config.Replace(rowInputs, Given + inputs, StringComparison.Ordinal);
-        var engine = PipelineScorerEndToEndTests.Engine(PipelineScorerEndToEndTests.Host(config));
+        Assert.Contains(rowInputs, PipelineJoinEndToEndTests.Config, StringComparison.Ordinal);
+        var config = PipelineJoinEndToEndTests.Config.Replace(rowInputs, Given + inputs, StringComparison.Ordinal);
+        var engine = PipelineJoinEndToEndTests.Engine(PipelineJoinEndToEndTests.Host(config));
         using var capture = new MetricCapture();
-        var page = await engine.ExecuteAsync(PipelineScorerEndToEndTests.Request(), TestContext.Current.CancellationToken);
+        var page = await engine.ExecuteAsync(PipelineJoinEndToEndTests.Request(), TestContext.Current.CancellationToken);
         Assert.True(page.Succeeded, page.Error);
 
         return Assert.Single(capture.Of(StrataRec.Core.Diagnostics.StrataRecMetrics.Names.RequestMemoryRented),

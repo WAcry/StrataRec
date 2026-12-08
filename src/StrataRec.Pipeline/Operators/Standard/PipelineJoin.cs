@@ -8,8 +8,8 @@ using StrataRec.Expressions;
 
 namespace StrataRec.Pipeline.Operators.Standard;
 
-/// <summary>Config of <c>PipelineScorer@1</c>.</summary>
-public sealed class PipelineScorerConfig
+/// <summary>Config of <c>PipelineJoin@1</c>.</summary>
+public sealed class PipelineJoinConfig
 {
     /// <summary>The pipeline to call: one the engine serves, of this pipeline's <c>entity_key_type</c>.</summary>
     public required string Pipeline { get; init; }
@@ -33,18 +33,19 @@ public sealed class PipelineScorerConfig
 }
 
 /// <summary>
-/// <c>PipelineScorer@1</c> (ColumnWriter): calls another pipeline once for the rows the node works on, passing them as
+/// <c>PipelineJoin@1</c> (ColumnWriter): calls another pipeline once for the rows the node works on, passing them as
 /// list inputs (the called pipeline appends them, as <c>ListSource@1</c> does), and writes the output columns of the rows
-/// it returns into the rows of the same keys. No rows, no call. Fails when the call fails, so <c>on_failure</c> decides.
+/// it returns into the rows of the same keys. It adds no rows: a returned row of a key the node does not have is
+/// ignored. No rows, no call. Fails when the call fails, so <c>on_failure</c> decides.
 /// </summary>
-public sealed class PipelineScorerFactory : IOperatorFactory
+public sealed class PipelineJoinFactory : IOperatorFactory
 {
-    public OperatorDescriptor Descriptor { get; } = new("PipelineScorer", 1, Effects.ColumnWriter, typeof(PipelineScorerConfig),
-        "Passes the rows to another pipeline in one call and writes back, by key, the columns it returns for them.");
+    public OperatorDescriptor Descriptor { get; } = new("PipelineJoin", 1, Effects.ColumnWriter, typeof(PipelineJoinConfig),
+        "Passes the rows to another pipeline in one call and writes back, by key, the columns it returns for them; adds no rows.");
 
     public Operator? Compile(OperatorCompileContext context)
     {
-        var config = context.BindConfig<PipelineScorerConfig>();
+        var config = context.BindConfig<PipelineJoinConfig>();
         if (config is null || !context.TryCallPipeline(config.Pipeline, "/pipeline", out var call))
         {
             return null;
@@ -112,11 +113,11 @@ public sealed class PipelineScorerFactory : IOperatorFactory
 
         if (ok && columns.Count == 0)
         {
-            context.Error("/columns", "PIPELINE_SCORER_CONFIG", "PipelineScorer@1 writes no column.", "map a column of this pipeline to an output column of the called one");
+            context.Error("/columns", "PIPELINE_JOIN_CONFIG", "PipelineJoin@1 writes no column.", "map a column of this pipeline to an output column of the called one");
             ok = false;
         }
 
-        return ok ? new PipelineScorer(call, [.. inputs], [.. columns]) : null;
+        return ok ? new PipelineJoin(call, [.. inputs], [.. columns]) : null;
     }
 
     private static string Repair(ColumnType type) => type.Kind switch
@@ -149,7 +150,7 @@ public sealed class PipelineScorerFactory : IOperatorFactory
     /// <param name="Column">The column an input that reads the row is, read from its storage.</param>
     private readonly record struct Input(string Name, CompiledExpression Expression, ColumnType Element, ColumnRef? Column);
 
-    private sealed class PipelineScorer(PipelineCall call, Input[] inputs, (OutputColumn Into, string From)[] columns) : Operator
+    private sealed class PipelineJoin(PipelineCall call, Input[] inputs, (OutputColumn Into, string From)[] columns) : Operator
     {
         public override async ValueTask ExecuteAsync(OperatorContext context)
         {
