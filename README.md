@@ -111,6 +111,11 @@ samples/home_feed/
 "promoted": { "order": 130, "op": "PipelineSource@1", "on_failure": "skip",
   "config": { "pipeline": "promoted", "limit_param": "promoted_k", "columns": { "promo.bid": "bid" }, "mark": "is_promoted" } },
 
+// 只对一部分候选做一步（只给推广的物品跑一个模型、只为它们拉特征、只在它们里面过滤）：节点的 where 选出算子处理的行，
+// 其余行的位置和值原样留下
+"promo_boost": { "order": 466, "op": "ExpressionScorer@1", "where": "col.is_promoted ?? false",
+  "config": { "output_col": "score.final", "expr": "col.score.final * param.promo_boost" } },
+
 // 确定性的探索扰动：ctx.request.seed 是内置字段，同一请求给同样的结果，可以回放
 // （score.final 声明为 "flow": true，才能被几个节点依次改写）
 "explore": { "order": 468, "op": "ExpressionScorer@1",
@@ -118,6 +123,8 @@ samples/home_feed/
 ```
 
 一个页面由几条流水线组成时，页面本身也是一条流水线：它的算子调用别的流水线（`OperatorContext.CallPipelineAsync`），怎么把结果拼起来由算子决定，所以页面结构的变化是配置里的补丁，受实验控制。宿主示例的首页（`samples/StrataRec.Samples.Host/config/pipelines/home.jsonc` 和 `Components/SlotBlend.cs`）并发调用两条流水线，把赞助内容按间隔放进主列表。
+
+一部分行要由另一条流水线算分时（广告交给广告流水线），`PipelineScorer@1` 把节点的 `where` 选出的行一次传过去（读行的输入按行组成列表，被调用方用 `ListSource@1` 把它们追加成行），按键把返回的列写回这些行。
 
 页面有几个栏目时，页面流水线的行是栏目，栏目的内容是这一行的列表：`PipelineColumns@1` 对每一行调用一条流水线（不同的行可以调用不同的流水线），把返回的 id 和输出列写进这一行的列表列。栏目因此和任何一行一样被打分、排序、过滤、记日志和做实验，同一个物品可以出现在几个栏目里。
 
