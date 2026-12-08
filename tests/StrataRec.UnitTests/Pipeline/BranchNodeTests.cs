@@ -786,7 +786,69 @@ public sealed class BranchNodeTests
         Assert.False(Meeting.Everyone(after).IsCompleted, "an attempt started after the caller gave up");
     }
 
-    private static async Task<IEnumerable<string>> RecordedUntilTheCallerGaveUp(ExecutionPlan plan, string started)
+    [Fact]
+    public async Task ANodeTheCallerGaveUpOn_IsRecordedWithTheRowsItWasGiven()
+    {
+        // It dropped every row before it returned: none of that was committed.
+        var started = Meeting.Of(1);
+        var plan = Compile($$"""
+            {{Seed}}, "pos": { "order": 200, "op": "Drop@1", "config": { "ids": [1, 2, 3, 4], "group": "{{started}}", "ends_once_cancelled": true } }
+            """, """ "id": "col.entity_id" """);
+
+        Assert.Equal(["seed succeeded 0>4", "pos aborted 4>4"], await RecordedUntilTheCallerGaveUp(plan, started, n => $" {n.RowsIn}>{n.RowsOut}"));
+    }
+
+    [Theory]
+    // The parent's operator.
+    [InlineData("""
+        "scores": { "order": 200, "op": "Stuck@1", "config": { "group": "{1}" } },
+        "a": { "role": "branch", "of": "scores", "op": "Meet@1", "config": { "column": "s.a" } }
+        """, "a succeeded")]
+    // The fallback of the branch.
+    [InlineData("""
+        "scores": { "order": 200, "op": "ParallelColumns@1" },
+        "a": { "role": "branch", "of": "scores", "op": "Meet@1", "on_failure": "fallback", "fallback": "back", "config": { "column": "s.a", "fail": true } },
+        "back": { "role": "fallback", "op": "Meet@1", "config": { "column": "s.a", "group": "{1}" } }
+        """, "a aborted")]
+    public async Task ACallerWhoGivesUpAsTheLastBranchEnds_StartsNothingAfterIt(string nodes, string a)
+    {
+        var after = Meeting.Of(1);
+        var plan = Compile($"{Seed}, {nodes.Replace("{1}", after, StringComparison.Ordinal)}", """ "id": "col.entity_id" """, columns: Nullable);
+        using var caller = new CancellationTokenSource();
+        ReplayRunRecord? recording = null;
+
+        // The span of 'a' stops once its attempt has ended, before the run goes on.
+        using (new TracedFlow(stopped: span => { if (span == "a") caller.Cancel(); }))
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new PipelineExecutor().ExecuteAsync(plan, new PipelineRequest
+            {
+                RequestId = "r", Inputs = new RequestInputs(), Deadline = TimeSpan.FromSeconds(20), Record = true, OnRecording = r => recording = r,
+            }, caller.Token).AsTask());
+        }
+
+        Assert.False(Meeting.Everyone(after).IsCompleted, "an attempt started after the caller gave up");
+        Assert.Equal(["seed succeeded", a, "scores aborted"], recording!.Nodes.Select(n => $"{n.Node} {n.Outcome}"));
+    }
+
+    [Theory]
+    // It ends once its budget ran out, whatever it does then: a replay does not run it again.
+    [InlineData(""", "ends_once_cancelled": true """, "timed out after 20 ms", ReplayTiming.TimedOut)]
+    [InlineData(""", "ends_once_cancelled": true, "fail": true """, "timed out after 20 ms", ReplayTiming.TimedOut)]
+    // It gives up on its own within its budget: a failure like any other.
+    [InlineData(""", "cancels": true """, "OperationCanceledException: gave up", ReplayTiming.Ran)]
+    public async Task AnAttempt_TimesOut_OnlyWhenItsBudgetRunsOut(string config, string detail, string timing)
+    {
+        var plan = Compile($$"""
+            {{Seed}}, "pos": { "order": 200, "op": "Meet@1", "timeout_ms": 20, "on_failure": "skip", "config": { "column": "s.a" {{config}} } }
+            """, """ "id": "col.entity_id" """, columns: Nullable);
+
+        var result = await Run(plan, record: true);
+
+        Assert.Equal($"{detail} (skipped)", Outcome(result, "pos").Detail);
+        Assert.Equal(timing, Assert.Single(result.Recording!.Nodes.Single(n => n.Node == "pos").Attempts).Timing);
+    }
+
+    private static async Task<IEnumerable<string>> RecordedUntilTheCallerGaveUp(ExecutionPlan plan, string started, Func<ReplayNodeRecord, string>? more = null)
     {
         ReplayRunRecord? recording = null;
         using var caller = new CancellationTokenSource();
@@ -799,7 +861,7 @@ public sealed class BranchNodeTests
         caller.Cancel();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
-        return recording!.Nodes.Select(n => $"{n.Node} {n.Outcome}");
+        return recording!.Nodes.Select(n => $"{n.Node} {n.Outcome}{more?.Invoke(n)}");
     }
 
     [Fact]
@@ -885,6 +947,8 @@ public sealed class BranchNodeTests
     // The fallback of the parent appends rows the branch never saw.
     [InlineData(""" "op": "ParallelColumns@1", "on_failure": "fallback", "fallback": "more" """, "", """ "after": "seed" """,
         "attach the tap after a node after 'scores' that reads 'item.weight'")]
+    // One that takes its rows from branches appends none of its own.
+    [InlineData(""" "op": "ParallelColumns@1", "on_failure": "fallback", "fallback": "takes" """, "", """ "after": "seed" """, "attach the tap after 'scores'")]
     public void ATap_IsRefusedAFeatureABranchRead_WhereTheBranchMayNotHaveRun(string scores, string branch, string attach, string hint)
     {
         var compilation = TryCompile(TapOfABranchFeature(scores, branch), """ "id": "col.entity_id" """, columns: Nullable, taps: $$"""
@@ -900,7 +964,8 @@ public sealed class BranchNodeTests
         {{Seed}}, "scores": { "order": 200, {{scores}} },
         "a": { "role": "branch", "of": "scores", "op": "ExpressionScorer@1", "config": { "output_col": "s.a", "expr": "col.item.weight * 1.0" } {{branch}} },
         "nothing": { "role": "fallback", "op": "ParallelColumns@1" },
-        "more": { "role": "fallback", "op": "ListSource@1", "config": { "ids": "[8]", "max_items": 1 } }
+        "more": { "role": "fallback", "op": "ListSource@1", "config": { "ids": "[8]", "max_items": 1 } },
+        "takes": { "role": "fallback", "op": "ParallelSources@1" }
         """;
 
     [Theory]
@@ -908,6 +973,9 @@ public sealed class BranchNodeTests
     [InlineData(Columns + """, "on_failure": "skip" """, """ "output": true """)]
     // The parents may be skipped: the branch of the last one filled it where the tap after it is captured.
     [InlineData(Columns + """, "when": "(ctx.request.user ?? '') == ''" """, """ "after": "p4" """)]
+    // A fallback that takes its rows from branches appends none of its own.
+    [InlineData(Columns + """, "on_failure": "fallback", "fallback": "takes{i}" """, """ "output": true """)]
+    [InlineData(Columns + """, "when": "(ctx.request.user ?? '') == ''", "on_failure": "fallback", "fallback": "takes{i}" """, """ "after": "p4" """)]
     public void ArmsThatChangeOnlyHowBranchesScore_LeaveTheFeatureATapLogsFilled_WithoutCheckingEveryCombination(string parent, string attach)
     {
         var compilation = TryCompile(ThreeScoringParents(parent), """ "id": "col.entity_id" """, columns: ThreeScores, taps: $$"""
@@ -952,7 +1020,8 @@ public sealed class BranchNodeTests
 
     private static string Scoring(int i, string parent) => $$"""
         "p{{i}}": { "order": {{i}}00, {{parent.Replace("{i}", $"{i}", StringComparison.Ordinal)}} },
-        "r{{i}}": { "role": "branch", "of": "p{{i}}", "op": "ExpressionScorer@1", "config": { "output_col": "s{{i}}", "expr": "col.item.weight * 1.0" } }
+        "r{{i}}": { "role": "branch", "of": "p{{i}}", "op": "ExpressionScorer@1", "config": { "output_col": "s{{i}}", "expr": "col.item.weight * 1.0" } },
+        "takes{{i}}": { "role": "fallback", "op": "ParallelSources@1" }
         """;
 
     [Fact]
@@ -1209,6 +1278,8 @@ public sealed class BranchNodeTests
         public bool Hang { get; init; }
 
         public bool EndsOnceCancelled { get; init; }
+
+        public bool Cancels { get; init; }
     }
 
     /// <summary><c>Meet@1</c>: writes one value on every live row, after the operators of its group have all started.</summary>
@@ -1248,6 +1319,11 @@ public sealed class BranchNodeTests
                     throw new InvalidOperationException("told to fail");
                 }
 
+                if (config.Cancels)
+                {
+                    throw new OperationCanceledException("gave up");
+                }
+
                 var rows = context.LiveRows.ToArray();
                 var values = new double[rows.Length];
                 Array.Fill(values, config.Value);
@@ -1263,6 +1339,8 @@ public sealed class BranchNodeTests
         public string? Group { get; init; }
 
         public bool Fail { get; init; }
+
+        public bool EndsOnceCancelled { get; init; }
     }
 
     /// <summary><c>Drop@1</c>: drops the rows of the given ids.</summary>
@@ -1280,6 +1358,15 @@ public sealed class BranchNodeTests
                 var rows = context.LiveRows.ToArray();
                 var keep = rows.Select(row => !config.Ids.Contains(context.Table.GetKey(row).Int64Value)).ToArray();
                 context.Retain(keep);
+                if (config.EndsOnceCancelled)
+                {
+                    var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    await using (context.CancellationToken.Register(() => cancelled.TrySetResult()))
+                    {
+                        await cancelled.Task;
+                    }
+                }
+
                 if (config.Fail)
                 {
                     throw new InvalidOperationException("told to fail");

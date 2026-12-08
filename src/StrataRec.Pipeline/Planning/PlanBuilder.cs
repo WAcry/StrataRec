@@ -2246,7 +2246,7 @@ public sealed partial class PlanBuilder
         }
 
         bool AddsRows(CompiledNode node) => IsRowSource(node) || (node.OnFailure == FailurePolicy.Fallback && node.FallbackNodeId is { } id
-            && fallbacks.TryGetValue(id, out var fallback) && IsRowSource(fallback));
+            && fallbacks.TryGetValue(id, out var fallback) && Appends(fallback));
     }
 
     private void MarkSymbols(HashSet<int> fetched, CompiledExpression? expression)

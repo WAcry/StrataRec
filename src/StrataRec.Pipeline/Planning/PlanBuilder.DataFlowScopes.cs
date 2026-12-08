@@ -404,13 +404,14 @@ public sealed partial class PlanBuilder
                     && fallback is { IsFallbackRole: true, OnFailure: FailurePolicy.FailRequest } && !IsRowSource(fallback));
         }
 
-        // The position of the chosen variant may append rows: its node, or a fallback not known to append none.
+        // The position of the chosen variant may append rows: its node, or a fallback not known to append none (one that
+        // takes its rows from branches has none of its own).
         static bool MayAppend(IVariantChoice choice, CompiledNode variant) =>
             IsRowSource(variant) || (variant.OnFailure == FailurePolicy.Fallback
-                && !(variant.FallbackNodeId is { } id && choice.TryNode(id, out var fallback) && (fallback is null || !IsRowSource(fallback))));
+                && !(variant.FallbackNodeId is { } id && choice.TryNode(id, out var fallback) && (fallback is null || !Appends(fallback))));
 
         // Whether a position at an order from `from` to `until` may append rows, for the variants chosen so far: a row
-        // source of the timeline at its own order, one that is a fallback where a node falling back to it runs.
+        // source of the timeline at its own order, a fallback that appends rows of its own where a node falling back to it runs.
         bool MayAppendBetween(IVariantChoice choice, long from, long until)
         {
             bool FallsBackAt(CompiledNode caller, string id) =>
@@ -435,7 +436,7 @@ public sealed partial class PlanBuilder
                         return true;
                     }
                 }
-                else if (chosen is not null && IsRowSource(chosen))
+                else if (chosen is not null && Appends(chosen))
                 {
                     foreach (var referrer in referrers.GetValueOrDefault(id) ?? none)
                     {

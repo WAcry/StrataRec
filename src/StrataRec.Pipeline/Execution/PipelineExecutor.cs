@@ -889,6 +889,10 @@ internal sealed partial class PipelineExecutor
     private static async ValueTask<RanAttempt> RunAttemptAsync(
         RequestState state, CompiledNode node, double budgetMs, long started, List<BranchResult>? branches, CancellationToken cancellationToken)
     {
+        // Whatever ended before this (the attempt it falls back from, the last branch of a parent), nothing starts
+        // once the caller gave up.
+        cancellationToken.ThrowIfCancellationRequested();
+
         // A failed attempt leaves the table exactly as it was: the ranking, no rows and no slots of its own, so nothing
         // that runs or reads later (the fallback, a pinned col.x@node, the output) sees what it wrote.
         var checkpoint = state.Table.Checkpoint();
@@ -917,8 +921,8 @@ internal sealed partial class PipelineExecutor
             }
 
             var callsBefore = node.Calls.IsEmpty ? 0 : state.PipelineCallsOf(node.NodeId);
-            string? failure;
-            var timedOut = false;
+            string? failure = null;
+            bool timedOut;
             try
             {
                 await node.Operator.ExecuteAsync(context).ConfigureAwait(false);
@@ -926,32 +930,29 @@ internal sealed partial class PipelineExecutor
                 // An operator may see the caller give up and return, or fail, as if it had not: an attempt that ends
                 // after that commits nothing, and nothing starts after it.
                 cancellationToken.ThrowIfCancellationRequested();
-                if (budget.RanOut)
-                {
-                    // The operator itself is awaited, never abandoned: it changes the table the fallback works on.
-                    timedOut = true;
-                    failure = $"timed out after {budgetMs:0} ms";
-                }
-                else if ((failure = context.FailureReason) is null)
+                timedOut = budget.RanOut;
+                if (!timedOut && (failure = context.FailureReason) is null)
                 {
                     state.Explainer?.Observe(state, node);
                     failure = Commit(state, node, context);
                 }
             }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-                timedOut = true;
-                failure = $"timed out after {budgetMs:0} ms";
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                timedOut = budget.RanOut;
                 failure = $"{ExceptionName(ex)}: {ex.Message}";
             }
             finally
             {
                 // The node token's source lives on while a client the context abandoned still holds its token.
                 budget.Release();
+            }
+
+            if (timedOut)
+            {
+                // The operator itself is awaited, never abandoned: it changes the table the fallback works on.
+                failure = $"timed out after {budgetMs:0} ms";
             }
 
             var ended = Stopwatch.GetTimestamp();
@@ -962,6 +963,12 @@ internal sealed partial class PipelineExecutor
             }
 
             return new RanAttempt(failure, timedOut, calls, context.CallsAnswered, context.DegradedReason, ended, failure is null ? context : null);
+        }
+        catch
+        {
+            // Aborted here: what the run records and counts of the node is the table as the attempt found it.
+            state.Table.Rollback(checkpoint);
+            throw;
         }
         finally
         {
