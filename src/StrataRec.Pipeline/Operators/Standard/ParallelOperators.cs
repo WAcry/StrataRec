@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using StrataRec.Core.Columns;
 using StrataRec.Core.Types;
 using StrataRec.Core.Values;
@@ -217,13 +218,13 @@ public sealed class ParallelFiltersFactory : IOperatorFactory
 internal static class ParallelBranches
 {
     /// <summary>The node went on without a branch that failed (<c>on_failure: skip</c>): its output is not whole.</summary>
-    public static void ReportFailed(OperatorContext context, IReadOnlyList<BranchResult> branches)
+    public static void ReportFailed(OperatorContext context, ImmutableArray<BranchResult> branches)
     {
-        for (var i = 0; i < branches.Count; i++)
+        foreach (var branch in branches)
         {
-            if (branches[i].Outcome is Execution.NodeOutcomeKind.Failed or Execution.NodeOutcomeKind.Degraded)
+            if (branch.Outcome is Execution.NodeOutcomeKind.Failed or Execution.NodeOutcomeKind.Degraded)
             {
-                context.ReportDegraded($"branch '{branches[i].NodeId}': {branches[i].Detail}");
+                context.ReportDegraded($"branch '{branch.NodeId}': {branch.Detail}");
                 return;
             }
         }

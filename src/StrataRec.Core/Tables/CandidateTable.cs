@@ -139,7 +139,7 @@ public sealed class CandidateTable
         _releasedStrings = source._releasedStrings;
         _released = source._released;
         PhysicalRowCount = source.PhysicalRowCount;
-        Rows = new RowSelection(source.Rows, Memory);
+        Rows = new RowSelection(source.Rows, PhysicalRowCount, Memory);
     }
 
     /// <summary>
@@ -379,6 +379,36 @@ public sealed class CandidateTable
         }
 
         PublishAppended(first, keys.Count);
+        return first;
+    }
+
+    /// <summary>
+    /// Appends the keys <paramref name="from"/> holds at <paramref name="rows"/>, at the end of the ranking, in that
+    /// order. Returns the first new physical row. A key is appended only while it is not live (see the int64 overload).
+    /// </summary>
+    public int AppendRows(CandidateTable from, ReadOnlySpan<int> rows)
+    {
+        ArgumentNullException.ThrowIfNull(from);
+        RequireKeyType(from.KeyType);
+        var first = ReserveRows(rows.Length);
+        if (KeyType == EntityKeyType.Int64)
+        {
+            var (ids, source) = (Int64Ids, from.Int64Ids);
+            for (var i = 0; i < rows.Length; i++)
+            {
+                ids[first + i] = source[rows[i]];
+            }
+        }
+        else
+        {
+            var (ids, source) = (StringIds, from.StringIds);
+            for (var i = 0; i < rows.Length; i++)
+            {
+                ids.Set(first + i, source.Get(rows[i]));
+            }
+        }
+
+        PublishAppended(first, rows.Length);
         return first;
     }
 

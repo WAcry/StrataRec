@@ -26,12 +26,15 @@ public sealed class RowSelection
         _seen = memory.Rent<ulong>(Bits.WordCount(capacity));
     }
 
-    /// <summary>A selection of the same rows in the same ranking that changes apart from <paramref name="source"/>.</summary>
-    internal RowSelection(RowSelection source, RequestMemory memory)
-        : this(source._capacity, memory)
+    /// <summary>
+    /// A selection of the same rows in the same ranking that changes apart from <paramref name="source"/>, with room
+    /// for the first <paramref name="rows"/> physical rows: all the source has, and none to append.
+    /// </summary>
+    internal RowSelection(RowSelection source, int rows, RequestMemory memory)
+        : this(rows, memory)
     {
         source.Order.CopyTo(_order);
-        source.AliveBits.CopyTo(_alive);
+        source._alive.AsSpan(0, Bits.WordCount(rows)).CopyTo(_alive);
         Count = source.Count;
     }
 

@@ -53,16 +53,31 @@ public sealed class BranchResult
     public ReadOnlySpan<int> LiveRows => Ran is null ? default : View!.Table.Rows.Order;
 
     /// <summary>
-    /// A column as the branch left it, indexed by the rows of <see cref="Table"/>: the version it wrote, or for a column
-    /// it did not write the one it read. Null when the column has no version there.
+    /// The version of a column the branch wrote (or the fallback that ran in its place), indexed by the rows of
+    /// <see cref="Table"/>. Null when it wrote none: what the table held before the node is the node's own to read.
     /// </summary>
     /// <exception cref="InvalidOperationException">The branch did not succeed.</exception>
-    public ColumnBuffer? Read(in ColumnRef column) => (Ran is null ? throw NotSucceeded() : View!).ReadColumn(column.FixedSlot, column.LogicalId);
+    public ColumnBuffer? Read(in ColumnRef column)
+    {
+        var wrote = Ran ?? throw NotSucceeded();
+        if (column.FixedSlot < 0)
+        {
+            foreach (var output in wrote.Outputs)
+            {
+                if (output.LogicalId == column.LogicalId)
+                {
+                    return View!.ReadColumn(column.FixedSlot, column.LogicalId);
+                }
+            }
+        }
+
+        return null;
+    }
 
     /// <summary>
-    /// The values of a numeric column as the branch left it, at <paramref name="rows"/> of <see cref="Table"/>, as
-    /// float64. A row without a value reads as NaN with its flag false, as does every row of a column the branch has
-    /// no version of.
+    /// The values of a numeric column the branch wrote, at <paramref name="rows"/> of <see cref="Table"/>, as float64.
+    /// A row without a value reads as NaN with its flag false, as does every row of a column the branch did not
+    /// write.
     /// </summary>
     /// <param name="values">At least one per row.</param>
     /// <param name="present">One flag per row: whether the row has a value.</param>

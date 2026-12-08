@@ -338,6 +338,20 @@ internal sealed class CandidateExplainer
             }
         }
 
+        // What its branches wrote is in the table from this node on: their columns are shown here, as they are now.
+        foreach (var position in state.Plan.BranchPositionsOf(node.NodeId))
+        {
+            if (state.Variants[position] is not { } branch || branch.Order != node.Order)
+            {
+                continue;
+            }
+
+            foreach (var output in branch.Outputs)
+            {
+                values.Add(new ExplainValue(output.Name, ValueOf(state, columns[output.LogicalId], row)));
+            }
+        }
+
         return values.ToArray();
     }
 

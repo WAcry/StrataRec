@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using StrataRec.Artifacts.Model;
@@ -16,8 +17,9 @@ internal sealed partial class PipelineExecutor
     /// their order once all ended, with the failure that fails the node. Triggers, conditions, fills, the replay's
     /// decisions and every fallback stay on the caller's flow: only it touches the request's table.
     /// </summary>
+    /// <param name="keptMs">The time the node keeps for its own fallback: no branch counts on it.</param>
     private static async ValueTask<(List<BranchResult> Runs, string? Failure)> RunBranchesAsync(
-        RequestState state, CompiledNode parent, CancellationToken cancellationToken)
+        RequestState state, CompiledNode parent, int keptMs, CancellationToken cancellationToken)
     {
         var plan = state.Plan;
         var runs = new List<BranchResult>();
@@ -77,28 +79,37 @@ internal sealed partial class PipelineExecutor
 
         // Every fill is in the table before the first view of it is made, and no branch starts before that: a fill
         // creates the feature's slot. The time kept for a fallback is kept by all of them: it runs after the last ended.
-        foreach (var run in runs)
+        Exception? aborted = null;
+        try
         {
-            if (run.Ended || run.Attempt is not null)
+            foreach (var run in runs)
             {
-                continue;
-            }
+                if (run.Ended || run.Attempt is not null)
+                {
+                    continue;
+                }
 
-            var node = run.Node;
-            var admitted = Admit(state, node, state.Remaining.TotalMilliseconds - reserve, Attempts(state, run));
-            run.BudgetMs = admitted.BudgetMs;
-            if (admitted.Ended is { } refused)
-            {
-                run.Stop(refused);
-                continue;
-            }
+                var node = run.Node;
+                var admitted = Admit(state, node, state.Remaining.TotalMilliseconds - keptMs - reserve, Attempts(state, run));
+                run.BudgetMs = admitted.BudgetMs;
+                if (admitted.Ended is { } refused)
+                {
+                    run.Stop(refused);
+                    continue;
+                }
 
-            var view = run.View = NewView(state, node);
-            var started = Stopwatch.GetTimestamp();
-            run.Running = Task.Run(() => RunBranchAsync(view, node, admitted.BudgetMs, started, cancellationToken), CancellationToken.None);
+                var view = run.View = NewView(state, node);
+                var started = Stopwatch.GetTimestamp();
+                run.Running = Task.Run(() => RunBranchAsync(view, node, admitted.BudgetMs, started, cancellationToken), CancellationToken.None);
+            }
+        }
+        catch (Exception ex)
+        {
+            // A defect (a view that could not be made): thrown, as when the caller gives up, once every branch that
+            // started has ended and what each did is recorded.
+            aborted = ex;
         }
 
-        Exception? aborted = null;
         foreach (var run in runs)
         {
             if (run.Running is not { } running)
@@ -113,20 +124,21 @@ internal sealed partial class PipelineExecutor
             }
             catch (Exception ex)
             {
-                aborted ??= ex; // the caller gave up, or a defect: thrown once every branch has ended
+                aborted ??= ex;
             }
-        }
-
-        if (aborted is not null)
-        {
-            ExceptionDispatchInfo.Throw(aborted);
         }
 
         string? failure = null;
         foreach (var run in runs)
         {
-            if (run.Ended || run.Attempt is not { } attempt)
+            if (run.Ended)
             {
+                continue;
+            }
+
+            if (run.Attempt is not { } attempt)
+            {
+                run.End(NodeOutcomeKind.Aborted, AbortReason(aborted!));
                 continue;
             }
 
@@ -145,8 +157,8 @@ internal sealed partial class PipelineExecutor
                 case AttemptKind.Failed when node.OnFailure == FailurePolicy.Skip:
                     run.End(NodeOutcomeKind.Failed, attempt.Detail + " (skipped)");
                     break;
-                case AttemptKind.Failed when node.OnFailure == FailurePolicy.Fallback && plan.SelectFallback(node, state.Arms) is { } fallback:
-                    var served = await FallBackAsync(state, run, fallback, cancellationToken).ConfigureAwait(false);
+                case AttemptKind.Failed when aborted is null && node.OnFailure == FailurePolicy.Fallback && plan.SelectFallback(node, state.Arms) is { } fallback:
+                    var served = await FallBackAsync(state, run, fallback, keptMs, cancellationToken).ConfigureAwait(false);
                     if (served.Kind is AttemptKind.Succeeded or AttemptKind.Degraded)
                     {
                         run.End(NodeOutcomeKind.Fallback, $"{attempt.Detail}; served by fallback '{fallback.NodeId}'", fallback);
@@ -167,6 +179,12 @@ internal sealed partial class PipelineExecutor
                     failure ??= $"branch '{node.NodeId}' failed: {attempt.Detail}";
                     break;
             }
+        }
+
+        if (aborted is not null)
+        {
+            EmitBranchOutcomes(state, parent, runs, published: false);
+            ExceptionDispatchInfo.Throw(aborted);
         }
 
         return (runs, failure);
@@ -218,7 +236,7 @@ internal sealed partial class PipelineExecutor
     /// Runs the fallback of a branch that failed, on the caller's flow: no branch is running, so its features are
     /// filled in the request's table first, and its view is made after that.
     /// </summary>
-    private static async ValueTask<Attempt> FallBackAsync(RequestState state, BranchResult run, CompiledNode fallback, CancellationToken cancellationToken)
+    private static async ValueTask<Attempt> FallBackAsync(RequestState state, BranchResult run, CompiledNode fallback, int keptMs, CancellationToken cancellationToken)
     {
         if (state.Plan.Fallbacks.TryGetValue(fallback.NodeId, out var slot))
         {
@@ -231,7 +249,7 @@ internal sealed partial class PipelineExecutor
             return ended;
         }
 
-        var admitted = Admit(state, fallback, state.Remaining.TotalMilliseconds, Attempts(state, run));
+        var admitted = Admit(state, fallback, state.Remaining.TotalMilliseconds - keptMs, Attempts(state, run));
         if (admitted.Ended is { } refused)
         {
             return refused;
@@ -256,7 +274,7 @@ internal sealed partial class PipelineExecutor
     /// row its parent took from another branch. Null when every one is covered. A branch that appends none was checked
     /// on its own view, whose rows the request's are among.
     /// </summary>
-    private static string? UncoveredBranchColumn(RequestState state, List<BranchResult> branches)
+    private static string? UncoveredBranchColumn(RequestState state, ImmutableArray<BranchResult> branches)
     {
         var table = state.Table;
         foreach (var run in branches)
@@ -283,7 +301,7 @@ internal sealed partial class PipelineExecutor
     /// buffers of every other branch that succeeded become the request's, as the version of the node that wrote them
     /// (the branch, or the fallback that ran in its place); and the request values they staged are published.
     /// </summary>
-    private static void PublishBranches(RequestState state, CompiledNode parent, List<BranchResult> branches)
+    private static void PublishBranches(RequestState state, CompiledNode parent, ImmutableArray<BranchResult> branches)
     {
         var table = state.Table;
         foreach (var run in branches)

@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using StrataRec.Artifacts.Model;
+using StrataRec.Core.Keys;
+using StrataRec.Core.Memory;
 using StrataRec.Core.Types;
 using StrataRec.Core.Values;
 using StrataRec.Experiments.Compilation;
@@ -414,18 +416,92 @@ public sealed class BranchNodeTests
         Assert.Equal(("BRANCH_READS_ROWS", pointer), (error.Code, error.Pointer));
     }
 
-    [Fact]
-    public void ANonNullableColumnOneBranchBrings_MustBeBroughtByEveryBranch()
+    [Theory]
+    [InlineData("Bring@1", """{ "ids": [7], "column": "w" }""")]
+    [InlineData("ParallelSources@1", """{ "source_col": "w" }""")]
+    public void ANonNullableColumnOneBranchBrings_MustBeBroughtByEveryBranch_AndIsToldOnce(string op, string config)
     {
-        var compilation = TryCompile("""
+        // The second 'x' takes branches and has none: it brings no rows, and its column is still one of the rows 'y'
+        // brings. 'later' writes the column for its own rows: the rows of 'y' are not reported for it again.
+        var compilation = TryCompile($$"""
             "recall": { "order": 200, "op": "ParallelSources@1" },
-            "x": { "role": "branch", "of": "recall", "op": "Bring@1", "config": { "ids": [7], "column": "w" } },
-            "y": { "role": "branch", "of": "recall", "op": "Bring@1", "config": { "ids": [9] } }
+            "x": { "role": "branch", "of": "recall", "op": "{{op}}", "config": {{config}} },
+            "y": { "role": "branch", "of": "recall", "op": "Bring@1", "config": { "ids": [9] } },
+            "later": { "order": 300, "op": "{{op}}", "config": {{config}} }
             """, """ "id": "col.entity_id" """);
 
         var error = Assert.Single(compilation.Diagnostics, d => d.IsError);
         Assert.Equal("BRANCH_COLUMN_MISSING", error.Code);
         Assert.Equal("/nodes/y", error.Pointer);
+    }
+
+    [Theory]
+    [InlineData("""
+        "p": { "order": 200, "op": "ParallelColumns@1", "on_failure": "fallback", "fallback": "f" },
+        "b": { "role": "branch", "of": "p", "op": "Meet@1", "config": { "column": "x" } },
+        "f": { "role": "fallback", "op": "Bring@1", "config": { "ids": [9] } }
+        """, "/nodes/f")]
+    [InlineData("""
+        "seed": { "order": 100, "op": "Bring@1", "config": { "ids": [1] } },
+        "n": { "order": 200, "op": "Meet@1", "on_failure": "skip", "config": { "column": "x" } }
+        """, "/nodes/seed")]
+    public void ARowSourceThatWritesAColumn_NeedsItInTheRowsBeforeIt_WhenItsWriterThereMayNotHaveRun(string nodes, string pointer)
+    {
+        var compilation = TryCompile($$"""
+            {{nodes}}, "q": { "order": 300, "op": "Bring@1", "config": { "ids": [10], "column": "x" } }
+            """, """ "id": "col.entity_id" """, columns: """ "x": { "type": "float64", "default": 0.0, "flow": true } """);
+
+        var error = Assert.Single(compilation.Diagnostics, d => d.IsError);
+        Assert.Equal(("ROW_SOURCE_BEFORE_COLUMN", pointer), (error.Code, error.Pointer));
+    }
+
+    [Theory]
+    [InlineData(""" "n": { "order": 200, "op": "Meet@1", "config": { "column": "x", "value": 3 } } """)]
+    [InlineData("""
+        "p": { "order": 200, "op": "ParallelColumns@1" },
+        "b": { "role": "branch", "of": "p", "op": "Meet@1", "config": { "column": "x", "value": 3 } }
+        """)]
+    public async Task ARowSourceThatWritesAColumn_FindsItInTheRowsBeforeIt_WhenItsWriterThereRunsInEveryRequest(string writer)
+    {
+        var plan = Compile($$"""
+            "seed": { "order": 100, "op": "Bring@1", "config": { "ids": [1] } }, {{writer}},
+            "q": { "order": 300, "op": "Bring@1", "config": { "ids": [10], "column": "x" } }
+            """, """ "x": "col.x" """, columns: """ "x": { "type": "float64", "default": 0.0, "flow": true } """);
+
+        var result = await Run(plan);
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Equal([3.0, 10.0], Column(result, "x"));
+    }
+
+    [Fact]
+    public void ARowSourceBetweenTwoThatWriteAColumn_IsToldOnce_ThatItsRowsLackIt()
+    {
+        var compilation = TryCompile("""
+            "first": { "order": 100, "op": "Bring@1", "config": { "ids": [1], "column": "x" } },
+            "between": { "order": 200, "op": "Bring@1", "config": { "ids": [2] } },
+            "last": { "order": 300, "op": "Bring@1", "config": { "ids": [3], "column": "x" } }
+            """, """ "id": "col.entity_id" """);
+
+        var error = Assert.Single(compilation.Diagnostics, d => d.IsError);
+        Assert.Equal(("ROW_SOURCE_AFTER_COLUMN", "/nodes/between"), (error.Code, error.Pointer));
+    }
+
+    [Theory]
+    [InlineData(false, 7L)]
+    [InlineData(true, 8L)]
+    public async Task TheFallbackOfAParent_NeedNotWriteWhatItsBranchesWrite_WhenNothingAfterNeedsIt(bool fail, long id)
+    {
+        var plan = Compile($$"""
+            "recall": { "order": 200, "op": "ParallelSources@1", "on_failure": "fallback", "fallback": "plain" },
+            "x": { "role": "branch", "of": "recall", "op": "Bring@1", "config": { "ids": [7], "column": "w", "fail": {{(fail ? "true" : "false")}} } },
+            "plain": { "role": "fallback", "op": "Bring@1", "config": { "ids": [8] } }
+            """, """ "id": "col.entity_id" """);
+
+        var result = await Run(plan);
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Equal([id], Ids(result));
     }
 
     [Theory]
@@ -524,6 +600,23 @@ public sealed class BranchNodeTests
     }
 
     [Fact]
+    public void ThreeArmsThatEachGateOneWriter_AreRefusedTogether_ForTheRowsALaterRowSourceFindsWithoutAValue()
+    {
+        // A writer that runs in every request gives the row of 'seed' a value before 'q' writes its own: all three gated, none does.
+        string Writer(int i) => $$""" "n{{i}}": { "order": {{i}}00, "op": "Meet@1", "config": { "column": "x", "value": {{i}} } } """;
+        (string, string) Gate(int i) => ($"gate{i}", $$""" { "nodes": { "n{{i}}": { "min_remaining_ms": 1 } } } """);
+
+        var compilation = TryCompile($$"""
+            "seed": { "order": 100, "op": "Bring@1", "config": { "ids": [1] } }, {{Writer(2)}}, {{Writer(3)}}, {{Writer(4)}},
+            "q": { "order": 500, "op": "Bring@1", "config": { "ids": [10], "column": "x" } }
+            """, """ "id": "col.entity_id" """, columns: """ "x": { "type": "float64", "default": 0.0, "flow": true } """,
+            experiments: [Gate(2), Gate(3), Gate(4)], maxCombinationsChecked: 4);
+
+        var error = Assert.Single(compilation.Diagnostics, d => d.IsError);
+        Assert.Equal(("ROW_SOURCE_BEFORE_COLUMN", "/nodes/seed"), (error.Code, error.Pointer));
+    }
+
+    [Fact]
     public void ThreeArmsThatEachGateOneBranchThatAppendsRows_AreRefusedTogether_ForTheRequestColumnTheyWrite()
     {
         // The columns of the rows a parent takes are there whichever branch brought any; a request column is its writer's.
@@ -538,6 +631,127 @@ public sealed class BranchNodeTests
             experiments: [Gate(1), Gate(2), Gate(3)], maxCombinationsChecked: 4);
 
         Assert.Equal("COLUMN_NO_PRODUCER", Assert.Single(compilation.Diagnostics, d => d.IsError).Code);
+    }
+
+    [Fact]
+    public async Task ABranchThatCannotStart_IsThrown_OnceTheBranchesThatStartedHaveEnded()
+    {
+        var hold = new Hold(rows: 333);
+        var plan = Compile($$"""
+            "recall": { "order": 200, "op": "ParallelSources@1" },
+            "a": { "role": "branch", "of": "recall", "op": "Held@1", "config": { "hold": "{{hold.Name}}" } },
+            "b": { "role": "branch", "of": "recall", "op": "ListSource@1", "config": { "ids": "[7]", "max_items": 333 } }
+            """, """ "id": "col.entity_id" """);
+        ReplayRunRecord? recording = null;
+
+        // The pool refuses the buffer of the second view once the first branch is in its operator.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => new PipelineExecutor(pool: hold).ExecuteAsync(plan, new PipelineRequest
+        {
+            RequestId = "r", Inputs = new RequestInputs(), Deadline = TimeSpan.FromSeconds(20), OnEnd = hold, Record = true, OnRecording = r => recording = r,
+        }, TestContext.Current.CancellationToken).AsTask());
+
+        Assert.Equal(1, hold.ExitedWhenTheRequestEnded);
+        Assert.Equal(["a succeeded", "b aborted", "recall aborted"], recording!.Nodes.Select(n => $"{n.Node} {n.Outcome}"));
+    }
+
+    [Theory]
+    [InlineData(""", "hang": true """, "a aborted")]
+    [InlineData(""", "fail": true """, "a failed")]
+    public async Task BranchesTheCallerGaveUpOn_AreRecordedAsTheyEnded_AndNoFallbackRuns(string aConfig, string a)
+    {
+        var started = Meeting.Of(1);
+        var plan = Compile($$"""
+            {{Seed}}, "scores": { "order": 200, "op": "ParallelColumns@1" },
+            {{Branch("a", "s.a", 1, node: """, "on_failure": "fallback", "fallback": "a_backup" """, config: aConfig)}},
+            {{Branch("b", "s.b", 2, config: """, "hang": true """, group: started)}},
+            "a_backup": { "role": "fallback", "op": "Meet@1", "config": { "column": "s.a", "value": 7.0 } }
+            """, """ "id": "col.entity_id" """, columns: Nullable);
+        ReplayRunRecord? recording = null;
+        using var caller = new CancellationTokenSource();
+        var run = new PipelineExecutor().ExecuteAsync(plan, new PipelineRequest
+        {
+            RequestId = "r", Inputs = new RequestInputs(), Deadline = TimeSpan.FromSeconds(20), Record = true, OnRecording = r => recording = r,
+        }, caller.Token).AsTask();
+        await Meeting.Everyone(started);
+
+        caller.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+        Assert.Equal(["seed succeeded", a, "b aborted", "scores aborted"], recording!.Nodes.Select(n => $"{n.Node} {n.Outcome}"));
+    }
+
+    [Fact]
+    public async Task TheTimeAParentKeepsForItsFallback_IsKeptFromItsBranchesToo()
+    {
+        var plan = Compile(
+            Scores(parent: """, "on_failure": "fallback", "fallback": "nothing", "fallback_reserve_ms": 5000 """,
+                a: """, "on_failure": "fallback", "fallback": "a_backup" """, aConfig: """, "fail": true """) + """
+            , "nothing": { "role": "fallback", "op": "ParallelColumns@1" },
+            "a_backup": { "role": "fallback", "op": "Meet@1", "config": { "column": "s.a", "value": 7.0 } }
+            """, """ "a": "col.s.a ?? -1.0" """, columns: Nullable);
+
+        var result = await Run(plan, record: true);
+
+        // The request has 20 s: no attempt of a branch may count on the 5 s kept for 'nothing'.
+        var attempts = result.Recording!.Nodes.Where(n => n.Node is "a" or "b").SelectMany(n => n.Attempts).ToArray();
+        Assert.Equal(["a", "a_backup", "b"], attempts.Select(a => a.Node));
+        Assert.All(attempts, a => Assert.InRange(a.BudgetMs ?? double.MaxValue, 0, 15_000));
+    }
+
+    [Fact]
+    public async Task AParentReadsFromABranch_OnlyWhatThatBranchWrote()
+    {
+        var plan = Compile($$"""
+            {{Seed}}, "before": { "order": 150, "op": "Meet@1", "config": { "column": "x", "value": 40 } },
+            "sum": { "order": 200, "op": "SumOf@1", "config": { "column": "x", "into": "sum" } },
+            "writes": { "role": "branch", "of": "sum", "op": "Meet@1", "config": { "column": "x", "value": 2 } },
+            "other": { "role": "branch", "of": "sum", "op": "Meet@1", "config": { "column": "y", "value": 7 } }
+            """, """ "sum": "col.sum" """, columns: """ "x": { "type": "float64", "default": 0.0, "flow": true } """);
+
+        var result = await Run(plan);
+
+        // 'other' ran on the 40 an earlier node wrote, and wrote no x of its own.
+        Assert.Equal([2.0, 2.0, 2.0, 2.0], Column(result, "sum"));
+    }
+
+    [Fact]
+    public void AnArmThatRemovesAParent_IsToldToRemoveItsBranches()
+    {
+        var compilation = TryCompile(Scores(), """ "id": "col.entity_id" """, columns: Nullable, experiments: [("trial", """{ "nodes": { "scores": null } }""")]);
+
+        var errors = compilation.Diagnostics.Where(d => d.IsError).ToArray();
+        Assert.Equal(["BRANCH_PARENT_UNKNOWN", "BRANCH_PARENT_UNKNOWN"], errors.Select(e => e.Code));
+        Assert.All(errors, e => Assert.DoesNotContain("did you mean", e.Hint));
+        Assert.Contains("\"a\": null", errors[0].Hint);
+    }
+
+    [Fact]
+    public void ATapOfAFeatureOnlyABranchReads_IsToldToAttachAfterTheParent()
+    {
+        var compilation = TryCompile($$"""
+            {{Seed}}, "scores": { "order": 200, "op": "ParallelColumns@1" },
+            "a": { "role": "branch", "of": "scores", "op": "ExpressionScorer@1", "config": { "output_col": "s.a", "expr": "col.item.weight * 1.0" } }
+            """, """ "id": "col.entity_id" """, columns: Nullable, taps: """
+            "t": { "attach": { "after": "seed" }, "group": "all", "columns": { "w": "col.item.weight" } }
+            """);
+
+        var error = Assert.Single(compilation.Diagnostics, d => d.IsError);
+        Assert.Equal("TAP_FEATURE_NOT_FETCHED", error.Code);
+        Assert.StartsWith("attach the tap after 'scores'", error.Hint);
+    }
+
+    [Fact]
+    public async Task ACandidatesExplanation_ShowsAtTheParent_WhatItsBranchesWrote()
+    {
+        var plan = Compile(Scores(), """ "a": "col.s.a", "b": "col.s.b" """);
+
+        var result = await new PipelineExecutor().ExecuteAsync(plan, new PipelineRequest
+        {
+            RequestId = "r", Inputs = new RequestInputs(), Deadline = TimeSpan.FromSeconds(20), ExplainIds = [EntityKey.FromInt64(1)],
+        }, TestContext.Current.CancellationToken);
+
+        var step = result.Explanation!.Candidates[0].Steps.Single(s => s.Node == "scores");
+        Assert.Equal([("s.a", 1.0), ("s.b", 2.0)], step.Values.Select(v => (v.Name, v.Value.AsFloat64())));
     }
 
     private static double[] Column(PipelineResult result, string name) => result.Items.Select(i => i.Columns[name].AsFloat64()).ToArray();
@@ -622,7 +836,8 @@ public sealed class BranchNodeTests
         }
 
         var operators = OperatorRegistry.CreateDefault()
-            .Add(new MeetFactory()).Add(new DropFactory()).Add(new NoteFactory()).Add(new BringFactory()).Add(new StuckFactory()).Add(new BestOfFactory());
+            .Add(new MeetFactory()).Add(new DropFactory()).Add(new NoteFactory()).Add(new BringFactory()).Add(new StuckFactory()).Add(new BestOfFactory())
+            .Add(new SumOfFactory()).Add(new HeldFactory()).Add(new TurnsFactory());
         return PlanCompiler.Compile(request!, new PlanEnvironment { BaseDirectory = root, Operators = operators });
     }
 
@@ -650,6 +865,8 @@ public sealed class BranchNodeTests
             All[name] = new Meeting(parties);
             return Last = name;
         }
+
+        public static Task Everyone(string name) => All[name]._everyone.Task;
 
         public static Task Join(string? name, CancellationToken cancellationToken)
         {
@@ -864,6 +1081,8 @@ public sealed class BranchNodeTests
         public string? Reads { get; init; }
 
         public string? Note { get; init; }
+
+        public bool Fail { get; init; }
     }
 
     /// <summary><c>Bring@1</c>: a row source that appends the given ids, with a value in a non-nullable column for each, and notes its ids in a request column.</summary>
@@ -909,16 +1128,196 @@ public sealed class BranchNodeTests
                     context.SetRequestValue(told, ScalarValue.FromString(string.Join(",", config.Ids)));
                 }
 
-                var first = context.Table.PhysicalRowCount;
-                var count = context.AppendRows(config.Ids);
+                if (config.Fail)
+                {
+                    throw new InvalidOperationException("told to fail");
+                }
+
+                var first = context.AppendRows(config.Ids);
                 if (output is { } column)
                 {
-                    var rows = Enumerable.Range(first, count).ToArray();
-                    context.WriteFloats(column, rows, rows.Select(row => (double)context.Table.GetKey(row).Int64Value).ToArray());
+                    context.WriteFloats(column, Enumerable.Range(first, config.Ids.Length).ToArray(), config.Ids.Select(id => (double)id).ToArray());
                 }
 
                 return ValueTask.CompletedTask;
             }
+        }
+    }
+
+    private sealed class SumOfConfig
+    {
+        public required string Column { get; init; }
+
+        public required string Into { get; init; }
+    }
+
+    /// <summary><c>SumOf@1</c>: writes, for every row, the sum of a column over the branches that wrote it.</summary>
+    private sealed class SumOfFactory : IOperatorFactory
+    {
+        public OperatorDescriptor Descriptor { get; } = new("SumOf", 1, Effects.ColumnWriter, typeof(SumOfConfig), "Sums a column its branches wrote.")
+        {
+            Branches = Effects.ColumnWriter,
+        };
+
+        public Operator? Compile(OperatorCompileContext context) =>
+            context.BindConfig<SumOfConfig>() is { } config && context.TryReadBranchColumn(config.Column, "/column", StorageKinds.Number, out var read)
+            && context.TryWriteColumn(config.Into, "/into", ColumnType.Float64, out var output)
+                ? new SumOf(read, output)
+                : null;
+
+        private sealed class SumOf(ColumnRef read, OutputColumn output) : Operator
+        {
+            public override ValueTask ExecuteAsync(OperatorContext context)
+            {
+                var rows = context.LiveRows.ToArray();
+                var sums = new double[rows.Length];
+                var values = new double[rows.Length];
+                var present = new bool[rows.Length];
+                foreach (var branch in context.Branches)
+                {
+                    if (!branch.Succeeded)
+                    {
+                        continue;
+                    }
+
+                    branch.ReadFloats(read, rows, values, present);
+                    for (var i = 0; i < rows.Length; i++)
+                    {
+                        sums[i] += present[i] ? values[i] : 0;
+                    }
+                }
+
+                context.WriteFloats(output, rows, sums);
+                return ValueTask.CompletedTask;
+            }
+        }
+    }
+
+    /// <summary><c>Turns@1</c>: takes one row of each branch in turn, a row at a time.</summary>
+    private sealed class TurnsFactory : IOperatorFactory
+    {
+        public OperatorDescriptor Descriptor { get; } = new("Turns", 1, Effects.RowSource, typeof(NoConfig), "Takes a row of each branch in turn.")
+        {
+            Branches = Effects.RowSource,
+        };
+
+        public Operator? Compile(OperatorCompileContext context) => new Turns();
+
+        private sealed class Turns : Operator
+        {
+            public override int GetRowLimit(ReadOnlySpan<ScalarValue> parameters) => int.MaxValue;
+
+            public override ValueTask ExecuteAsync(OperatorContext context)
+            {
+                for (var turn = 0; ; turn++)
+                {
+                    var any = false;
+                    foreach (var branch in context.Branches)
+                    {
+                        var rows = branch.LiveRows;
+                        if (turn < rows.Length)
+                        {
+                            any = true;
+                            if (!context.Table.ContainsKey(branch.Table.GetKey(rows[turn])))
+                            {
+                                context.AppendRows(branch, rows.Slice(turn, 1));
+                            }
+                        }
+                    }
+
+                    if (!any)
+                    {
+                        return ValueTask.CompletedTask;
+                    }
+                }
+            }
+        }
+    }
+
+    private sealed class HeldConfig
+    {
+        public required string Hold { get; init; }
+    }
+
+    /// <summary><c>Held@1</c>: a row source that stays in its operator until its <see cref="Hold"/> lets it go.</summary>
+    private sealed class HeldFactory : IOperatorFactory
+    {
+        public OperatorDescriptor Descriptor { get; } = new("Held", 1, Effects.RowSource, typeof(HeldConfig), "Stays in its operator until let go.");
+
+        public Operator? Compile(OperatorCompileContext context) => context.BindConfig<HeldConfig>() is { } config ? new Held(Hold.Of(config.Hold)) : null;
+
+        private sealed class Held(Hold hold) : Operator
+        {
+            public override int GetRowLimit(ReadOnlySpan<ScalarValue> parameters) => 1;
+
+            public override async ValueTask ExecuteAsync(OperatorContext context) => await hold.StayAsync();
+        }
+    }
+
+    /// <summary>
+    /// The pool and the end of a request whose first branch is a <c>Held@1</c>: the pool refuses the buffer of a view of
+    /// <paramref name="rows"/> rows once that branch is in its operator, and the branch leaves only after that.
+    /// </summary>
+    private sealed class Hold(int rows) : IBufferPool, IRequestEndObserver
+    {
+        private static readonly ConcurrentDictionary<string, Hold> All = new();
+        private static int _next;
+        private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _refused = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private volatile bool _ended;
+        private int _exited;
+        private string? _name;
+
+        public string Name
+        {
+            get
+            {
+                if (_name is null)
+                {
+                    All[_name = "h" + Interlocked.Increment(ref _next)] = this;
+                }
+
+                return _name;
+            }
+        }
+
+        /// <summary>How many held operators had left when the request ended; -1 while it has not.</summary>
+        public int ExitedWhenTheRequestEnded { get; private set; } = -1;
+
+        public static Hold Of(string name) => All[name];
+
+        public T[] Rent<T>(int minimumLength)
+        {
+            if (typeof(T) == typeof(int) && minimumLength == rows)
+            {
+                Assert.True(_entered.Task.Wait(TimeSpan.FromSeconds(20)));
+                _refused.TrySetResult();
+                throw new InvalidOperationException("no buffer for the view");
+            }
+
+            return SharedArrayBufferPool.Instance.Rent<T>(minimumLength);
+        }
+
+        public void Return<T>(T[] array, bool clearArray) => SharedArrayBufferPool.Instance.Return(array, clearArray);
+
+        public void RequestEnded()
+        {
+            ExitedWhenTheRequestEnded = Volatile.Read(ref _exited);
+            _ended = true;
+        }
+
+        public async Task StayAsync()
+        {
+            _entered.TrySetResult();
+            await _refused.Task;
+
+            // A request that ended without waiting for this operator is seen here before the operator leaves.
+            for (var i = 0; i < 10_000 && !_ended; i++)
+            {
+                await Task.Yield();
+            }
+
+            Interlocked.Increment(ref _exited);
         }
     }
 }

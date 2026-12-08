@@ -1352,8 +1352,11 @@ internal sealed partial class UnifiedCompilation
                 ids.Add(id);
             }
 
-            _diagnostics.Error("BRANCH_PARENT_UNKNOWN", _pipelineLabel, pointer + "/of", $"Node '{nodeId}' is a branch of '{parent}', which does not exist.",
-                NameSuggestions.DidYouMean(parent, ids) ?? "name a node of this pipeline in 'of'; an arm that removes a node removes its branches too");
+            // The node is in the pipeline, and an arm of this combination removed it: its name is not what is wrong.
+            var hint = _view.Nodes[parent] is not null
+                ? $"the arm that removes '{parent}' removes its branches in the same patch (\"{nodeId}\": null); to switch the group off and keep it, give '{parent}' a 'when'"
+                : NameSuggestions.DidYouMean(parent, ids) ?? "name a node of this pipeline in 'of'; an arm that adds a node adds its branches with it";
+            _diagnostics.Error("BRANCH_PARENT_UNKNOWN", _pipelineLabel, pointer + "/of", $"Node '{nodeId}' is a branch of '{parent}', which does not exist.", hint);
             variants.Failed[combination] = true;
         }
         else if (RoleOf(definition) is "fallback" or "branch")

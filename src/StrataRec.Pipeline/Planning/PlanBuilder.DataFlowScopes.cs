@@ -612,8 +612,8 @@ public sealed partial class PlanBuilder
         }
 
         // A row source and one thing that relies on a non-nullable column for every row after it: what it appends has no
-        // value there unless it writes the column, or a node between the two writes every live row again. And a row
-        // source and a later one that writes the column when nothing has: the rows of the first have no value.
+        // value there unless it writes the column, or a node between the two writes every live row again in every
+        // request. A later row source that writes the column relies on it so, whether or not anything wrote it before.
         void RowSourceScopes(int logical, LogicalColumn column, SortedSet<string> produced, string rowSource)
         {
             bool Writer(CompiledNode node) => Writes(node, logical);
@@ -651,12 +651,14 @@ public sealed partial class PlanBuilder
                             return false;
                         }
 
-                        var after = SomeMay(choice, early, v => v.Order is { } order && order <= appends.Latest && Writer(v))
-                            && NoneRulesOut(choice, produced, (c, v) => Rewrites(c, v, Writer, appends.Latest, from)
-                                || (tap is not null && CapturedAfter(c, tap, v, out _) && Rewrites(c, v, Writer, appends.Latest, long.MaxValue)));
-                        return after || (laterWriter is not null
-                            && NodeMay(choice, laterWriter, v => IsRowSource(v) && Writer(v))
-                            && NoneRulesOut(choice, produced, (_, v) => v.NodeId != laterWriter && v.Order is { } order && order < from && Writer(v)));
+                        if (!NoneRulesOut(choice, produced, (c, v) => Rewrites(c, v, Writer, appends.Latest, from)
+                                || (tap is not null && CapturedAfter(c, tap, v, out _) && Rewrites(c, v, Writer, appends.Latest, long.MaxValue))))
+                        {
+                            return false;
+                        }
+
+                        return SomeMay(choice, early, v => v.Order is { } order && order <= appends.Latest && Writer(v))
+                            || (laterWriter is not null && NodeMay(choice, laterWriter, v => IsRowSource(v) && Writer(v)));
                     });
             }
 

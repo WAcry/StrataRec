@@ -532,11 +532,7 @@ internal sealed partial class PipelineExecutor
         {
             // Cancelled by the caller (or a defect): nobody receives a result, but the request was assigned, may have
             // been exposed, and may have captured taps. Request memory is still held here.
-            var reason = ex switch
-            {
-                OperationCanceledException => "cancelled by the caller",
-                _ => "aborted: " + ex.Message,
-            };
+            var reason = AbortReason(ex);
             if (state.PositionOpen && position < state.Variants.Length && state.Variants[position] is { } open)
             {
                 Record(state, open, NodeOutcomeKind.Aborted, reason, null, state.PositionStarted, state.PositionRowsIn);
@@ -778,7 +774,7 @@ internal sealed partial class PipelineExecutor
         List<BranchResult>? branches = null;
         if (node.Descriptor.Branches is not null)
         {
-            (branches, var failed) = await RunBranchesAsync(state, node, cancellationToken).ConfigureAwait(false);
+            (branches, var failed) = await RunBranchesAsync(state, node, reserveMs, cancellationToken).ConfigureAwait(false);
             if (failed is not null)
             {
                 EmitBranchOutcomes(state, node, branches, published: false);
@@ -879,7 +875,7 @@ internal sealed partial class PipelineExecutor
     /// </summary>
     /// <param name="started">When the budget started: for a branch, before it was queued.</param>
     /// <param name="branches">The node's branches, which ended before this; null for a node that takes none.</param>
-    private static async Task<RanAttempt> RunAttemptAsync(
+    private static async ValueTask<RanAttempt> RunAttemptAsync(
         RequestState state, CompiledNode node, double budgetMs, long started, List<BranchResult>? branches, CancellationToken cancellationToken)
     {
         // A failed attempt leaves the table exactly as it was: the ranking, no rows and no slots of its own, so nothing
@@ -980,6 +976,8 @@ internal sealed partial class PipelineExecutor
 
     private static string ExceptionName(Exception ex) => ex.GetType().Name;
 
+    private static string AbortReason(Exception ex) => ex is OperationCanceledException ? "cancelled by the caller" : "aborted: " + ex.Message;
+
     private static string? Commit(RequestState state, CompiledNode node, OperatorContext context)
     {
         var table = state.Table;
@@ -1017,7 +1015,7 @@ internal sealed partial class PipelineExecutor
             return failure;
         }
 
-        if (context.BranchList is { Count: > 0 } branches)
+        if (context.Branches is { Length: > 0 } branches)
         {
             if (UncoveredBranchColumn(state, branches) is { } uncovered)
             {

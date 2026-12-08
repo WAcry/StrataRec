@@ -65,12 +65,10 @@ public sealed class OperatorContext : IServiceCallScope
         : this(state, node.NodeId, node.Effects, budget, node.RequestOutputs)
     {
         _takesBranches = node.Descriptor.Branches is not null;
-        BranchList = branches;
+        Branches = branches is null ? [] : [.. branches];
     }
 
     private readonly bool _takesBranches;
-
-    internal List<BranchResult>? BranchList { get; }
 
     /// <summary>
     /// The branches of this node (<c>"role": "branch"</c>, <c>"of"</c>): they ran at the same time before this attempt
@@ -85,7 +83,7 @@ public sealed class OperatorContext : IServiceCallScope
     /// <para>The columns and request columns of the branches that succeeded are published when this attempt commits,
     /// and none when it fails; the rows are the operator's: see <see cref="BranchResult"/>.</para>
     /// </remarks>
-    public IReadOnlyList<BranchResult> Branches => BranchList ?? (IReadOnlyList<BranchResult>)Array.Empty<BranchResult>();
+    public ImmutableArray<BranchResult> Branches { get; } = [];
 
     public string NodeId { get; }
 
@@ -545,39 +543,14 @@ public sealed class OperatorContext : IServiceCallScope
     {
         ArgumentNullException.ThrowIfNull(branch);
         Require(Effects.RowSource, nameof(AppendRows));
-        if (branch.Ran is not { } wrote || (wrote.Effects & Effects.RowSource) == 0 || BranchList is not { } mine || !mine.Contains(branch))
+        if (branch.Ran is not { } wrote || (wrote.Effects & Effects.RowSource) == 0 || !Branches.Contains(branch))
         {
             throw new InvalidOperationException($"Node '{NodeId}' can take rows only from a branch of this attempt that appends rows and succeeded, not from '{branch.NodeId}'.");
         }
 
         var from = branch.View!.Table;
         var table = _state.Table;
-        int first;
-        if (table.KeyType == EntityKeyType.Int64)
-        {
-            var keys = _state.Memory.RentScratch<long>(Math.Max(1, rows.Length));
-            var ids = from.Int64Ids;
-            for (var i = 0; i < rows.Length; i++)
-            {
-                keys[i] = ids[rows[i]];
-            }
-
-            first = table.AppendRows(keys.AsSpan(0, rows.Length));
-            _state.Memory.ReturnScratch(keys);
-        }
-        else
-        {
-            var keys = _state.Memory.RentScratch<string>(Math.Max(1, rows.Length));
-            var ids = from.StringIds;
-            for (var i = 0; i < rows.Length; i++)
-            {
-                keys[i] = ids.Get(rows[i]);
-            }
-
-            first = table.AppendRows(new ArraySegment<string>(keys, 0, rows.Length));
-            _state.Memory.ReturnScratch(keys);
-        }
-
+        var first = table.AppendRows(from, rows);
         foreach (var output in wrote.Outputs)
         {
             // A column the branch never asked for has no buffer: its rows are missing there, as they are when appended.
