@@ -150,7 +150,7 @@ public sealed class ParallelSourcesFactory : IOperatorFactory
             foreach (var branch in branches)
             {
                 var rows = branch.LiveRows.Length;
-                room -= Take(context, branch, seen.AsSpan(at, rows), appended, Math.Min(room, table.FreeRows));
+                room -= Take(context, branch, seen.AsSpan(at, rows), appended, room);
                 at += rows;
             }
 

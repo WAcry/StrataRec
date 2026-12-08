@@ -153,7 +153,8 @@ public sealed class BranchNodeTests
             "broken": { "role": "branch", "of": "filters", "on_failure": "skip", "op": "Drop@1", "config": { "ids": [4], "fail": true } }
             """, """ "id": "col.entity_id" """);
 
-        var result = await Run(plan);
+        // Fresh arrays: scratch a pool hands out again may hold anything, which would hide a mask the node did not set.
+        var result = await Run(plan, pool: new Scale());
 
         Assert.True(result.Succeeded, result.Error);
         Assert.Equal([4L], Ids(result));
@@ -187,21 +188,25 @@ public sealed class BranchNodeTests
         Assert.Equal((4, 7), (Outcome(result, "recall").RowsIn, Outcome(result, "recall").RowsOut));
     }
 
-    [Fact]
-    public async Task ParallelSources_TakesNoMoreThanItsLimit_AndAFailedBranchBringsNothing()
+    [Theory]
+    [InlineData("take", new long[] { 1, 2, 9, 10, 12 })]
+    [InlineData("quotas.off", new long[] { 12 })]
+    public async Task ParallelSources_TakesNoMoreThanItsLimit_AndAFailedBranchBringsNothing(string limit, long[] ids)
     {
-        var plan = Compile("""
-            "recall": { "order": 200, "op": "ParallelSources@1", "config": { "limit_param": "take" } },
+        // 'tail' leaves room in the table after the node: the limit, not the room, stops it. A limit without a value takes none.
+        var plan = Compile($$"""
+            "recall": { "order": 200, "op": "ParallelSources@1", "config": { "limit_param": "{{limit}}" } },
             "x": { "role": "branch", "of": "recall", "op": "ListSource@1", "config": { "ids": "[1, 2, 3]", "max_items": 2 } },
             "y": { "role": "branch", "of": "recall", "on_failure": "skip", "op": "ListSource@1",
                    "config": { "ids": "[7, 8]", "max_items": 5, "values": { "w": "[0.1]" } } },
-            "z": { "role": "branch", "of": "recall", "op": "ListSource@1", "config": { "ids": "[2, 9, 10, 11]", "max_items": 4 } }
+            "z": { "role": "branch", "of": "recall", "op": "ListSource@1", "config": { "ids": "[2, 9, 10, 11]", "max_items": 4 } },
+            "tail": { "order": 300, "op": "ListSource@1", "config": { "ids": "[12]", "max_items": 1 } }
             """, """ "id": "col.entity_id" """);
 
         var result = await Run(plan);
 
         Assert.True(result.Succeeded, result.Error);
-        Assert.Equal([1L, 2, 9, 10], Ids(result));
+        Assert.Equal(ids, Ids(result));
         Assert.Equal(NodeOutcomeKind.Failed, Outcome(result, "y").Kind);
         Assert.Equal(NodeOutcomeKind.Degraded, Outcome(result, "recall").Kind);
     }
@@ -1242,8 +1247,9 @@ public sealed class BranchNodeTests
 
     private static RequestArms Arms(ExecutionPlan plan, params string[] ids) => plan.ArmsFromIds(ids);
 
-    internal static ValueTask<PipelineResult> Run(ExecutionPlan plan, RequestArms arms = default, bool record = false, RunReplay? replay = null) =>
-        new PipelineExecutor().ExecuteAsync(plan, new PipelineRequest
+    internal static ValueTask<PipelineResult> Run(
+        ExecutionPlan plan, RequestArms arms = default, bool record = false, RunReplay? replay = null, IBufferPool? pool = null) =>
+        new PipelineExecutor(pool).ExecuteAsync(plan, new PipelineRequest
         {
             RequestId = "r",
             Inputs = new RequestInputs(),
@@ -1286,7 +1292,7 @@ public sealed class BranchNodeTests
               "columns": { {{columns}} },
               "request_columns": { {{requestColumns}} },
               "param_schema": { "k": { "type": "int64" }, "take": { "type": "int64" }, "none": { "type": "int64" }, "quotas": { "type": "map<string,int64>" } },
-              "params": { "k": 100, "take": 4, "none": 0, "quotas": { "s": 10 } },
+              "params": { "k": 100, "take": 4, "none": 0, "quotas": { "s": 10, "off": null } },
               "nodes": { {{nodes}} },
               "funnel_groups": { "all": { "key": ["ctx.request.id"], "rate": 1.0 } },
               "log_taps": { {{taps}} },
