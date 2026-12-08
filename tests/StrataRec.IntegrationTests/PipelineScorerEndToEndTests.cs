@@ -22,7 +22,8 @@ public sealed class PipelineScorerEndToEndTests
           "request_schema": { "user_id": { "type": "int64?" }, "country": { "type": "string?" },
                               "ad_ids": { "type": "list<int64>" }, "ad_bids": { "type": "list<float64>" }, "ad_kinds": { "type": "list<string>" },
                               "slot": { "type": "string" }, "flags": { "type": "list<bool>?" },
-                              "more_ids": { "type": "list<int64>?" }, "most_ids": { "type": "list<int64>?" } },
+                              "more_ids": { "type": "list<int64>?" }, "most_ids": { "type": "list<int64>?" },
+                              "bids32": { "type": "list<float32>?" } },
           "columns": { "score": { "type": "float64", "default": 0.0 } },
           "param_schema": { "top_k": { "type": "int64", "min": 1, "max": 100 } },
           "params": { "top_k": 50 },
@@ -44,7 +45,8 @@ public sealed class PipelineScorerEndToEndTests
           "entity_key_type": "int64",
           "request_schema": { "user_id": { "type": "int64?" }, "country": { "type": "string?" } },
           "columns": { "bid": { "type": "float32", "default": 0.0 }, "ad_score": { "type": "float64?" }, "ad_position": { "type": "int64?" },
-                       "ad_slot": { "type": "string?" }, "ad_kind": { "type": "string?" }, "ad_sent": { "type": "list<float32>?" } },
+                       "ad_slot": { "type": "string?" }, "ad_kind": { "type": "string?" }, "ad_sent": { "type": "list<float32>?" },
+                       "bid32": { "type": "float32?" } },
           "param_schema": { "recall_quotas": { "type": "map<string,int64>", "min": 0, "max": 1000 }, "top_k": { "type": "int64", "min": 1, "max": 100 } },
           "params": { "recall_quotas": { "popular": 3 }, "top_k": 50 },
           "nodes": {
@@ -191,6 +193,7 @@ public sealed class PipelineScorerEndToEndTests
     [InlineData("\"ad_ids\": \"col.entity_id\"", "\"ad_ids\": \"X\"", "col.ad_position")]
     [InlineData("\"ad_bids\": \"col.bid\"", "\"ad_bids\": \"X\"", "col.ad_score")]
     [InlineData("\"ad_kinds\": \"col.item.category\"", "\"ad_kinds\": \"X\"", "col.ad_slot")]
+    [InlineData("\"ad_bids\": \"col.bid\"", "\"ad_bids\": \"X\"", "col.bid32")] // '??' widens it to float64, which ad_bids takes
     [InlineData("\"slot\": \"'feed'\"", "\"slot\": \"'feed'\", \"flags\": \"X\"", "col.ad_score > 0.0")]
     public void AnInputThatMayBeMissing_IsRefused_WithADefaultOfItsType(string from, string to, string expression)
     {
@@ -199,10 +202,20 @@ public sealed class PipelineScorerEndToEndTests
 
         var error = Assert.Single(Errors(Host(With(expression))));
         Assert.Equal("PIPELINE_CALL_INPUT", error.Code);
-        var hint = error.Hint ?? "";
-        var example = hint[(hint.LastIndexOf("such as ", StringComparison.Ordinal) + "such as ".Length)..];
+        var example = (error.Hint ?? "").Split("such as ")[^1].Split(',')[0];
 
         Assert.Empty(Errors(Host(With($"({expression}) ?? {example}"))));
+    }
+
+    [Fact]
+    public void ANarrowInputThatMayBeMissing_IsPassedFromAColumnOfItsWidth()
+    {
+        string With(string value) => Config.Replace("\"slot\": \"'feed'\"", $"\"slot\": \"'feed'\", \"bids32\": \"{value}\"", StringComparison.Ordinal);
+
+        var error = Assert.Single(Errors(Host(With("col.bid32"))));
+        Assert.Contains("write it into a column declared float32", error.Hint, StringComparison.Ordinal);
+        Assert.Equal("PIPELINE_CALL_INPUT", Assert.Single(Errors(Host(With("col.bid32 ?? 0.0")))).Code); // float64 elements
+        Assert.Empty(Errors(Host(With("col.bid")))); // a float32 column
     }
 
     [Fact]

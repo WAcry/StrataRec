@@ -77,7 +77,7 @@ public sealed class PipelineScorerFactory : IOperatorFactory
             else if (type.Nullable)
             {
                 context.Error(key, "PIPELINE_CALL_INPUT", $"Input '{name}' reads the row and may be missing ({type}): it is passed as a list of its values, one per row, which has no missing elements.",
-                    $"give the rows without a value one with '??', such as {Example(type)}");
+                    Repair(type));
                 ok = false;
             }
             else
@@ -119,13 +119,19 @@ public sealed class PipelineScorerFactory : IOperatorFactory
         return ok ? new PipelineScorer(call, [.. inputs], [.. columns]) : null;
     }
 
-    private static string Example(ColumnType type) => type.Kind switch
+    private static string Repair(ColumnType type) => type.Kind switch
     {
-        StorageKind.Bool => "false",
-        StorageKind.Int32 or StorageKind.Int64 => "0",
-        StorageKind.Float32 or StorageKind.Float64 => "0.0",
-        _ => "''",
+        StorageKind.Bool => "give the rows without a value one with '??', such as false",
+        StorageKind.Int64 => "give the rows without a value one with '??', such as 0",
+        StorageKind.Float64 => "give the rows without a value one with '??', such as 0.0",
+        StorageKind.Int32 => Narrow("0", "int64", type.AsNonNullable()),
+        StorageKind.Float32 => Narrow("0.0", "float64", type.AsNonNullable()),
+        _ => "give the rows without a value one with '??', such as ''",
     };
+
+    private static string Narrow(string example, string wide, ColumnType type) =>
+        $"give the rows without a value one with '??', such as {example}, which passes {wide} elements; "
+        + $"to pass {type} elements, write it into a column declared {type} and pass that column";
 
     private static List<string> Sorted(Dictionary<string, string>? map)
     {
