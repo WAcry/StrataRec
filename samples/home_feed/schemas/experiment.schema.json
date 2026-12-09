@@ -219,7 +219,7 @@
                     "Runs branch nodes that drop rows at the same time, each on the rows as they are, and keeps the rows all of them kept.",
                     "Runs branch nodes that append rows at the same time and appends their rows in branch order, one row for each key.",
                     "Calls a pipeline for each row and writes what it returns into the row's columns: its rows as lists, its values as values.",
-                    "Passes the rows to another pipeline in one call and writes back, by key, the columns it returns for them; adds no rows.",
+                    "Passes the rows to another pipeline in one call and writes back the columns it returns for them, matched by the rows' keys or another key; adds no rows.",
                     "Calls another pipeline for the request and appends the rows it returns as candidates.",
                     "Over the live candidates: count, sum, mean, min or max of an expression, written to request columns (req.*).",
                     "Calls a service and appends a row for each id it answers, in its order.",
@@ -1718,21 +1718,35 @@
                   "then": {
                     "properties": {
                       "config": {
-                        "description": "Passes the rows to another pipeline in one call and writes back, by key, the columns it returns for them; adds no rows.",
+                        "description": "Passes the rows to another pipeline in one call and writes back the columns it returns for them, matched by the rows' keys or another key; adds no rows.",
                         "type": [
                           "object",
                           "null"
                         ],
                         "properties": {
                           "pipeline": {
-                            "description": "The pipeline to call: one the engine serves, of this pipeline's entity_key_type.",
+                            "description": "The pipeline to call: one the engine serves, whose keys are of this pipeline's entity_key_type, or of the type of key.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "key": {
+                            "description": "What the rows are matched by, when not by their own keys: a row-level expression of an integer or a string, the key of the called pipeline's rows, such as col.item.author_id. Each value is passed once, in the rank order of its first row; every row with the value gets what the pipeline returns for it. A row without a value is not passed and gets nothing.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "key_input": {
+                            "description": "The called pipeline's input that gets the values of key, as a list (list<int64> or list<string>, as its keys are), such as \"author_ids\". Required with key, and only with it.",
                             "type": [
                               "string",
                               "null"
                             ]
                           },
                           "inputs": {
-                            "description": "Inputs to pass: the called pipeline's input name → an expression. One that reads the row (col.*) is passed as a list of its values on the rows the node works on, in rank order, such as { \"ad_ids\": \"col.entity_id\", \"ad_bids\": \"col.bid ?? 0.0\" }: a list has no missing elements, so such an expression may not be missing, and is not a list itself. One that does not read the row is passed as its value, such as { \"slot\": \"'feed'\" }. Every other input the called pipeline declares gets this request's input of the same name, when it has one.",
+                            "description": "Inputs to pass: the called pipeline's input name → an expression. One that reads the row (col.*) is passed as a list of its values on the rows the node works on, in rank order, such as { \"ad_ids\": \"col.entity_id\", \"ad_bids\": \"col.bid ?? 0.0\" }; with key, one value for each value of key, the value on its first row. A list has no missing elements, so such an expression may not be missing, and is not a list itself. One that does not read the row is passed as its value, such as { \"slot\": \"'feed'\" }. Every other input the called pipeline declares gets this request's input of the same name, when it has one.",
                             "type": [
                               "object",
                               "null"
@@ -1745,7 +1759,7 @@
                             }
                           },
                           "columns": {
-                            "description": "Columns to write: this pipeline's column (declared under columns, nullable) → the called pipeline's output column, such as { \"ad.score\": \"score\" }. A row gets the value of the returned row with its key; a row the pipeline does not return (it dropped the row, or returned fewer than it had) gets none.",
+                            "description": "Columns to write: this pipeline's column (declared under columns, nullable) → the called pipeline's output column, such as { \"ad.score\": \"score\" }. A row gets the value of the returned row with its key (its value of key); a row the pipeline does not return (it dropped the row, or returned fewer than it had) gets none.",
                             "type": [
                               "object",
                               "null"

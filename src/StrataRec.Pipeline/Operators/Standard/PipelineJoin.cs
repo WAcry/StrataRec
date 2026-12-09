@@ -11,13 +11,31 @@ namespace StrataRec.Pipeline.Operators.Standard;
 /// <summary>Config of <c>PipelineJoin@1</c>.</summary>
 public sealed class PipelineJoinConfig
 {
-    /// <summary>The pipeline to call: one the engine serves, of this pipeline's <c>entity_key_type</c>.</summary>
+    /// <summary>
+    /// The pipeline to call: one the engine serves, whose keys are of this pipeline's <c>entity_key_type</c>, or of the
+    /// type of <c>key</c>.
+    /// </summary>
     public required string Pipeline { get; init; }
+
+    /// <summary>
+    /// What the rows are matched by, when not by their own keys: a row-level expression of an integer or a string, the
+    /// key of the called pipeline's rows, such as <c>col.item.author_id</c>. Each value is passed once, in the rank order
+    /// of its first row; every row with the value gets what the pipeline returns for it. A row without a value is not
+    /// passed and gets nothing.
+    /// </summary>
+    public string? Key { get; init; }
+
+    /// <summary>
+    /// The called pipeline's input that gets the values of <c>key</c>, as a list (<c>list&lt;int64&gt;</c> or
+    /// <c>list&lt;string&gt;</c>, as its keys are), such as <c>"author_ids"</c>. Required with <c>key</c>, and only with it.
+    /// </summary>
+    public string? KeyInput { get; init; }
 
     /// <summary>
     /// Inputs to pass: the called pipeline's input name → an expression. One that reads the row (<c>col.*</c>) is passed
     /// as a list of its values on the rows the node works on, in rank order, such as
-    /// <c>{ "ad_ids": "col.entity_id", "ad_bids": "col.bid ?? 0.0" }</c>: a list has no missing elements, so such an
+    /// <c>{ "ad_ids": "col.entity_id", "ad_bids": "col.bid ?? 0.0" }</c>; with <c>key</c>, one value for each value of
+    /// <c>key</c>, the value on its first row. A list has no missing elements, so such an
     /// expression may not be missing, and is not a list itself. One that does not read the row is passed as its value,
     /// such as <c>{ "slot": "'feed'" }</c>. Every other input the called pipeline declares gets this request's input of
     /// the same name, when it has one.
@@ -26,8 +44,8 @@ public sealed class PipelineJoinConfig
 
     /// <summary>
     /// Columns to write: this pipeline's column (declared under <c>columns</c>, nullable) → the called pipeline's output
-    /// column, such as <c>{ "ad.score": "score" }</c>. A row gets the value of the returned row with its key; a row the
-    /// pipeline does not return (it dropped the row, or returned fewer than it had) gets none.
+    /// column, such as <c>{ "ad.score": "score" }</c>. A row gets the value of the returned row with its key (its value of
+    /// <c>key</c>); a row the pipeline does not return (it dropped the row, or returned fewer than it had) gets none.
     /// </summary>
     public required Dictionary<string, string> Columns { get; init; }
 }
@@ -35,23 +53,28 @@ public sealed class PipelineJoinConfig
 /// <summary>
 /// <c>PipelineJoin@1</c> (ColumnWriter): calls another pipeline once for the rows the node works on, passing them as
 /// list inputs (the called pipeline appends them, as <c>ListSource@1</c> does), and writes the output columns of the rows
-/// it returns into the rows of the same keys. It adds no rows: a returned row of a key the node does not have is
-/// ignored. No rows, no call. Fails when the call fails, so <c>on_failure</c> decides.
+/// it returns into the rows of the same keys, or of the same values of <c>key</c>. It adds no rows: a returned row of a
+/// key the node does not have is ignored. No rows, no call. Fails when the call fails, so <c>on_failure</c> decides.
 /// </summary>
 public sealed class PipelineJoinFactory : IOperatorFactory
 {
     public OperatorDescriptor Descriptor { get; } = new("PipelineJoin", 1, Effects.ColumnWriter, typeof(PipelineJoinConfig),
-        "Passes the rows to another pipeline in one call and writes back, by key, the columns it returns for them; adds no rows.");
+        "Passes the rows to another pipeline in one call and writes back the columns it returns for them, matched by the rows' keys or another key; adds no rows.");
 
     public Operator? Compile(OperatorCompileContext context)
     {
         var config = context.BindConfig<PipelineJoinConfig>();
-        if (config is null || !context.TryCallPipeline(config.Pipeline, "/pipeline", out var call))
+        if (config is null || !TryKey(context, config, out var by) || !context.TryCallPipeline(config.Pipeline, "/pipeline", out var call))
         {
             return null;
         }
 
-        var ok = context.CallReadsKeys(call, "/pipeline", context.Schema.KeyType);
+        var ok = context.CallReadsKeys(call, by is null ? "/pipeline" : "/key", by?.Type ?? context.Schema.KeyType);
+        if (ok && by is not null)
+        {
+            ok = context.TryCallInput(call, by.Input, "/key_input", ColumnType.List(by.Type == EntityKeyType.String ? StorageKind.String : StorageKind.Int64));
+        }
+
         var inputs = new List<Input>();
         foreach (var name in Sorted(config.Inputs))
         {
@@ -117,7 +140,49 @@ public sealed class PipelineJoinFactory : IOperatorFactory
             ok = false;
         }
 
-        return ok ? new PipelineJoin(call, [.. inputs], [.. columns]) : null;
+        return ok ? new PipelineJoin(call, [.. inputs], [.. columns], by) : null;
+    }
+
+    /// <summary>The node's <c>key</c>, null for the rows' own; false after reporting an error.</summary>
+    private static bool TryKey(OperatorCompileContext context, PipelineJoinConfig config, out Key? key)
+    {
+        key = null;
+        if (config.Key is null && config.KeyInput is null)
+        {
+            return true;
+        }
+
+        if (config.KeyInput is null)
+        {
+            context.Error("/key", "PIPELINE_JOIN_CONFIG", "'key' needs 'key_input', the input of the called pipeline that gets its values.",
+                $"add \"key_input\": the name of the list input of '{config.Pipeline}' that takes the keys of its rows");
+            return false;
+        }
+
+        if (config.Key is null)
+        {
+            context.Error("/key_input", "PIPELINE_JOIN_CONFIG", "'key_input' gets the values of 'key', and there is no 'key'.",
+                "add \"key\": what the rows are matched by, such as col.item.author_id; or remove 'key_input' and pass the rows' keys in 'inputs'");
+            return false;
+        }
+
+        var expression = context.CompileExpression(config.Key, "/key", CompileOptions.Any);
+        if (expression is null)
+        {
+            return false;
+        }
+
+        var type = context.Schema.DeclaredType(expression);
+        if (type.IsList || type.Kind is not (StorageKind.Int32 or StorageKind.Int64 or StorageKind.String))
+        {
+            context.Error("/key", "PIPELINE_JOIN_CONFIG", $"'key' is {type}, and must be an integer or a string: the key of the called pipeline's rows.",
+                "match the rows by an integer or string column, such as col.item.author_id");
+            return false;
+        }
+
+        var column = expression.ColumnReference is { } symbol ? new ColumnRef(symbol.Id, symbol.FixedSlot, symbol.Type, symbol.Name) : (ColumnRef?)null;
+        key = new Key(expression, column, type.Kind == StorageKind.String ? EntityKeyType.String : EntityKeyType.Int64, config.KeyInput);
+        return true;
     }
 
     private static string Repair(ColumnType type) => type.Kind switch
@@ -150,7 +215,11 @@ public sealed class PipelineJoinFactory : IOperatorFactory
     /// <param name="Column">The column an input that reads the row is, read from its storage.</param>
     private readonly record struct Input(string Name, CompiledExpression Expression, ColumnType Element, ColumnRef? Column);
 
-    private sealed class PipelineJoin(PipelineCall call, Input[] inputs, (OutputColumn Into, string From)[] columns) : Operator
+    /// <param name="Column">The column the key is, read from its storage.</param>
+    /// <param name="Input">The input that gets its values.</param>
+    private sealed record Key(CompiledExpression Expression, ColumnRef? Column, EntityKeyType Type, string Input);
+
+    private sealed class PipelineJoin(PipelineCall call, Input[] inputs, (OutputColumn Into, string From)[] columns, Key? key) : Operator
     {
         public override async ValueTask ExecuteAsync(OperatorContext context)
         {
@@ -163,10 +232,31 @@ public sealed class PipelineJoinFactory : IOperatorFactory
             var memory = context.Memory;
             var rows = memory.Rent<int>(count); // the span of live rows does not outlive an await
             context.LiveRows.CopyTo(rows);
-            var given = Given(context, rows.AsSpan(0, count));
+            List<ColumnBuffer>? evaluated = null;
+            int[]? entries = null; // with a key: the entry of each row's value, -1 for none
+            var firsts = rows;
+            var passed = count;
+            var keys = default(ScalarValue);
+            if (key is not null)
+            {
+                entries = memory.Rent<int>(count);
+                firsts = memory.Rent<int>(count);
+                passed = Group(context, key, rows.AsSpan(0, count), entries, firsts, ref evaluated, out keys);
+                if (passed == 0)
+                {
+                    return;
+                }
+            }
+
+            var given = Given(context, firsts.AsSpan(0, passed), ref evaluated);
             if (given is null)
             {
                 return;
+            }
+
+            if (key is not null)
+            {
+                given.Set(key.Input, keys);
             }
 
             var result = await context.CallPipelineAsync(call, given).ConfigureAwait(false);
@@ -192,26 +282,40 @@ public sealed class PipelineJoinFactory : IOperatorFactory
             }
 
             var table = context.Table;
-            var keys = new EntityKeyIndex(table.KeyType, count, memory, scratch: true);
+            var keyType = key?.Type ?? table.KeyType;
+            var index = new EntityKeyIndex(keyType, passed, memory, scratch: true);
+            var matched = memory.RentScratch<int>(passed);
             try
             {
-                for (var i = 0; i < count; i++)
+                for (var e = 0; e < passed; e++)
                 {
-                    keys.TryAdd(table.GetKey(rows[i]), i);
+                    index.TryAdd(key is null ? table.GetKey(rows[e]) : keyType == EntityKeyType.String
+                        ? EntityKey.FromString(keys.AsStringList()[e]) : EntityKey.FromInt64(keys.AsInt64List()[e]), e);
+                    matched[e] = -1;
                 }
 
                 var ids = returned.Ids;
                 for (var r = 0; r < ids.Length; r++)
                 {
-                    if (ids[r].IsString != (table.KeyType == EntityKeyType.String) || !keys.TryGetValue(ids[r], out var sent))
+                    if (ids[r].IsString == (keyType == EntityKeyType.String) && index.TryGetValue(ids[r], out var e))
                     {
-                        continue; // a row of the pipeline's own
+                        matched[e] = r; // a row of the pipeline's own otherwise
+                    }
+                }
+
+                for (var i = 0; i < count; i++)
+                {
+                    var e = entries is null ? i : entries[i];
+                    var r = e < 0 ? -1 : matched[e];
+                    if (r < 0)
+                    {
+                        continue;
                     }
 
                     for (var c = 0; c < columns.Length; c++)
                     {
                         var value = returned.Column(from[c])[r];
-                        if (!value.TryConvert(into[c].Type, out var converted) || !ColumnValues.TrySet(into[c], rows[sent], converted))
+                        if (!value.TryConvert(into[c].Type, out var converted) || !ColumnValues.TrySet(into[c], rows[i], converted))
                         {
                             context.Fail($"column '{columns[c].From}' of pipeline '{call.PipelineId}' returned {value}, which '{columns[c].Into.Name}' ({columns[c].Into.Type}) cannot hold");
                             return;
@@ -221,15 +325,52 @@ public sealed class PipelineJoinFactory : IOperatorFactory
             }
             finally
             {
-                keys.ReturnArrays();
+                index.ReturnArrays();
+                memory.ReturnScratch(matched);
+            }
+        }
+
+        /// <summary>
+        /// Gives each row the entry of its value of the key, numbering the values in the rank order of their first rows,
+        /// which <paramref name="firsts"/> gets; the values go to <paramref name="keys"/>. Returns how many there are.
+        /// </summary>
+        private static int Group(OperatorContext context, Key key, ReadOnlySpan<int> rows, int[] entries, int[] firsts, ref List<ColumnBuffer>? evaluated, out ScalarValue keys)
+        {
+            var values = key.Column is { } c && context.Read(c) is { } storage ? storage : Evaluate(context, key.Expression, rows, ref evaluated);
+            var strings = key.Type == EntityKeyType.String;
+            var index = new EntityKeyIndex(key.Type, rows.Length, context.Memory, scratch: true);
+            try
+            {
+                for (var i = 0; i < rows.Length; i++)
+                {
+                    if (!values.IsValid(rows[i]))
+                    {
+                        entries[i] = -1;
+                        continue;
+                    }
+
+                    var value = ColumnValues.Get(values, rows[i]);
+                    var entry = strings ? index.GetOrAdd(value.AsString(), index.Count, out var added) : index.GetOrAdd(value.AsInt64(), index.Count, out added);
+                    entries[i] = entry;
+                    if (added)
+                    {
+                        firsts[entry] = rows[i];
+                    }
+                }
+
+                keys = strings ? ScalarValue.FromStringList(index.StringKeys.ToArray()) : ScalarValue.FromInt64List(index.Int64Keys.ToArray());
+                return index.Count;
+            }
+            finally
+            {
+                index.ReturnArrays();
             }
         }
 
         /// <summary>The inputs the call passes; null after failing the node, for a row without a value.</summary>
-        private RequestInputs? Given(OperatorContext context, ReadOnlySpan<int> rows)
+        private RequestInputs? Given(OperatorContext context, ReadOnlySpan<int> rows, ref List<ColumnBuffer>? evaluated)
         {
-            var given = new RequestInputs(inputs.Length);
-            List<ColumnBuffer>? evaluated = null;
+            var given = new RequestInputs(inputs.Length + 1);
             foreach (var (name, expression, element, column) in inputs)
             {
                 if (!expression.IsRowDependent)

@@ -237,6 +237,148 @@ public sealed class PipelineJoinEndToEndTests
     }
 }
 
+/// <summary>
+/// <c>PipelineJoin@1</c> with <c>key</c>: pipeline <c>items</c> appends 101, 102, 103, 7, 9 by authors 7, 7, 9, 3, 7 (or
+/// a7, a7, a9, a3, a7), then 104 without one; <c>authors</c> appends the authors it is given, rates each twice the value
+/// passed for it, and drops author 3.
+/// </summary>
+public sealed class PipelineJoinByKeyTests
+{
+    private const string Authors = """
+        {
+          "pipeline_id": "authors",
+          "entity_key_type": "KEY_TYPE",
+          "request_schema": { "user_id": { "type": "int64?" }, "country": { "type": "string?" },
+                              "author_ids": { "type": "list<KEY_TYPE>" }, "best": { "type": "list<float64>" } },
+          "columns": { "quality": { "type": "float64", "default": 0.0 } },
+          "param_schema": { "top_k": { "type": "int64", "min": 1, "max": 100 } },
+          "params": { "top_k": 50 },
+          "nodes": {
+            "given": { "order": 100, "op": "ListSource@1", "config": { "ids": "ctx.request.author_ids", "max_items": 100, "values": { "best": "ctx.request.best" } } },
+            "quality": { "order": 200, "op": "ExpressionScorer@1", "config": { "output_col": "quality", "expr": "(col.best ?? 0.0) * 2.0" } },
+            "drop": { "order": 300, "op": "ExpressionFilter@1", "config": { "predicate": "col.entity_id != DROPPED" } }
+          },
+          "output": { "limit_param": "top_k", "columns": { "quality": "col.quality", "sent": "ctx.request.author_ids" } }
+        }
+        """;
+
+    private const string Items = """
+        {
+          "pipeline_id": "items",
+          "entity_key_type": "int64",
+          "request_schema": { "user_id": { "type": "int64?" }, "country": { "type": "string?" } },
+          "columns": { "author_quality": { "type": "float64?" }, "author_sent": { "type": "list<KEY_TYPE>?" } },
+          "param_schema": { "top_k": { "type": "int64", "min": 1, "max": 100 } },
+          "params": { "top_k": 50 },
+          "nodes": {
+            "given": { "order": 100, "op": "ListSource@1", "config": { "ids": "[101, 102, 103, 7, 9]", "max_items": 10,
+                       "values": { "author": "[7, 7, 9, 3, 7]", "author_name": "['a7', 'a7', 'a9', 'a3', 'a7']" } } },
+            "more": { "order": 110, "op": "ListSource@1", "config": { "ids": "[104]", "max_items": 10 } },
+            "authors": { "order": 200, "op": "PipelineJoin@1", "where": "WHERE", "config": { CONFIG } }
+          },
+          "output": { "limit_param": "top_k", "columns": { "quality": "col.author_quality ?? -1.0", "sent": "col.author_sent" } }
+        }
+        """;
+
+    private const string Config = """
+        "pipeline": "authors", "key": "KEY", "key_input": "author_ids", "inputs": { "best": "double(col.entity_id)" },
+        "columns": { "author_quality": "quality", "author_sent": "sent" }
+        """;
+
+    private static HomeFeedTestHost Host(string keyType, string config = Config, string where = "col.entity_id > 0", string? calleeKeyType = null) =>
+        HomeFeedTestHost.LoadModified(root =>
+        {
+            var callee = calleeKeyType ?? keyType;
+            File.WriteAllText(Path.Combine(root, "pipelines", "authors.jsonc"), Authors
+                .Replace("KEY_TYPE", callee, StringComparison.Ordinal).Replace("DROPPED", callee == "string" ? "'a3'" : "3", StringComparison.Ordinal));
+            File.WriteAllText(Path.Combine(root, "pipelines", "items.jsonc"), Items
+                .Replace("CONFIG", config, StringComparison.Ordinal).Replace("WHERE", where, StringComparison.Ordinal)
+                .Replace("KEY_TYPE", callee, StringComparison.Ordinal)
+                .Replace("KEY", keyType == "string" ? "col.author_name" : "col.author", StringComparison.Ordinal));
+            foreach (var id in new[] { "items", "authors" })
+            {
+                File.WriteAllText(Path.Combine(root, "releases", id + ".local.jsonc"), PipelineCallEndToEndTests.Releases.Replace("PIPELINE", id, StringComparison.Ordinal));
+                File.WriteAllText(Path.Combine(root, "experiments", "exp_" + id + ".jsonc"), PipelineCallEndToEndTests.Experiments.Replace("PIPELINE", id, StringComparison.Ordinal));
+            }
+        });
+
+    private static async Task<RecResult> Run(HomeFeedTestHost host)
+    {
+        var engine = new RecEngine(new PlanEnvironment { BaseDirectory = host.Root });
+        foreach (var id in new[] { "authors", "items" })
+        {
+            var diagnostics = new DiagnosticBag();
+            var request = host.Workspace.CreateCompileRequest(id, "local", diagnostics);
+            Assert.True(request is not null, string.Join("\n", diagnostics.Items));
+            var load = engine.Load(request!);
+            Assert.True(load.Applied, string.Join("\n", load.Diagnostics));
+        }
+
+        var run = new RecRequest
+        {
+            PipelineId = "items", RequestId = "req-authors", Inputs = new RequestInputs(), Assignment = [], Deadline = HomeFeedTestHost.Deadline,
+            TimeMs = 1_767_225_600_000, Debug = new DebugOptions { Trace = true },
+        };
+        var result = await engine.ExecuteAsync(run, TestContext.Current.CancellationToken);
+        Assert.True(result.Succeeded, result.Error);
+        return result;
+    }
+
+    [Theory]
+    [InlineData("int64", "7,9,3")]
+    [InlineData("string", "a7,a9,a3")]
+    public async Task EachKeyGoesOnce_WithItsFirstRowsValues_AndEveryRowOfItGetsWhatItGot(string keyType, string sent)
+    {
+        var items = await Run(Host(keyType));
+
+        // 7 is author 3's, whom the pipeline drops, and not author 7; 104 has no author, and 9 is author 7's
+        Assert.Equal([(101L, 202.0), (102, 202), (103, 206), (7, -1), (9, 202), (104, -1)],
+            items.Items.Select(i => (i.Id.Int64Value, i.Columns["quality"].AsFloat64())));
+        var list = items.Items[0].Columns["sent"];
+        Assert.Equal(sent, keyType == "string" ? string.Join(",", list.AsStringList().ToArray()) : string.Join(",", list.AsInt64List().ToArray()));
+        Assert.Single(items.Calls!);
+    }
+
+    [Fact]
+    public async Task WithNoKeyOnTheRows_NothingIsCalled()
+    {
+        var items = await Run(Host("int64", where: "col.entity_id == 104"));
+
+        Assert.All(items.Items, i => Assert.Equal(-1.0, i.Columns["quality"].AsFloat64()));
+        Assert.Empty(items.Calls ?? []);
+    }
+
+    [Theory]
+    [InlineData("\"key_input\": \"author_ids\", ", "", "PIPELINE_JOIN_CONFIG", "/nodes/authors/config/key")]
+    [InlineData("\"key\": \"KEY\", ", "", "PIPELINE_JOIN_CONFIG", "/nodes/authors/config/key_input")]
+    [InlineData("\"key\": \"KEY\"", "\"key\": \"col.author * 1.0\"", "PIPELINE_JOIN_CONFIG", "/nodes/authors/config/key")]
+    [InlineData("\"best\": \"double(col.entity_id)\"", "\"best\": \"double(col.entity_id)\", \"author_ids\": \"col.entity_id\"", "PIPELINE_CALL_INPUT",
+        "/nodes/authors/config/inputs/author_ids")]
+    public void AKeyThatDoesNotFit_IsRefusedWhereItIsWritten(string from, string to, string code, string pointer)
+    {
+        Assert.Contains(from, Config, StringComparison.Ordinal);
+
+        var error = Assert.Single(Errors(Host("int64", Config.Replace(from, to, StringComparison.Ordinal))));
+
+        Assert.Equal((code, pointer), (error.Code, error.Pointer));
+    }
+
+    [Fact]
+    public void APipelineOfOtherKeys_IsRefused_AtTheKey()
+    {
+        var error = Assert.Single(Errors(Host("int64", calleeKeyType: "string")), e => e.Code == "PIPELINE_CALL_KEY_TYPE");
+
+        Assert.Equal("/nodes/authors/config/key", error.Pointer);
+    }
+
+    private static List<ConfigDiagnostic> Errors(HomeFeedTestHost host)
+    {
+        var diagnostics = new DiagnosticBag();
+        var compilation = PlanCompiler.Compile(host.Workspace.CreateCompileRequest("items", "local", diagnostics)!, host.Environment);
+        return compilation.Diagnostics.Where(d => d.IsError).ToList();
+    }
+}
+
 /// <summary>Measured with the process's meter: not beside tests that run requests of their own.</summary>
 [Collection(ProcessWideListenersCollection.Name)]
 public sealed class PipelineJoinMemoryTests
