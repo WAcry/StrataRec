@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using StrataRec.Core.Columns;
 using StrataRec.Core.Memory;
 using StrataRec.Core.Tables;
@@ -70,6 +71,9 @@ internal sealed class WhereScope
 
     /// <summary>The rows the predicate holds for, in rank order.</summary>
     public ReadOnlySpan<int> Rows => _rows.AsSpan(0, Inside);
+
+    /// <summary>The fill of <paramref name="features"/> for <see cref="Rows"/>, read while the scope is.</summary>
+    public ScopedFill FillOf(ImmutableArray<int> features) => new(features, _rows.AsMemory(0, Inside));
 
     /// <summary>Leaves live only the rows the predicate holds for, in their order.</summary>
     public void Restrict(CandidateTable table)

@@ -103,6 +103,55 @@ public sealed class WhereTests
     }
 
     [Fact]
+    public async Task BranchesWithWhere_FetchForTheirRowsAtOnce()
+    {
+        // Each fetch waits until both have started: one after the other would not end.
+        var connectors = new KeyLog(meet: 2);
+        var plan = Compile($$"""
+            {{Seed}},
+            "scores": { "order": 200, "op": "ParallelColumns@1" },
+            "a": { "role": "branch", "of": "scores", "op": "ExpressionScorer@1", "where": "col.entity_id <= 2",
+                   "config": { "output_col": "a", "expr": "col.item.weight * 1.0" } },
+            "b": { "role": "branch", "of": "scores", "op": "ExpressionScorer@1", "where": "col.entity_id >= 3",
+                   "config": { "output_col": "b", "expr": "col.item.price * 1.0" } }
+            """, """ "a": "col.a ?? -1.0", "b": "col.b ?? -1.0" """, columns: """ "a": { "type": "float64?" }, "b": { "type": "float64?" } """,
+            connectors: connectors);
+
+        var result = await Run(plan);
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Equal([-1.0, 10, -1, 20], Column(result, "a"));
+        Assert.Equal([400.0, -1, 300, -1], Column(result, "b"));
+        Assert.Equal([1L, 2], connectors.Keys("weights"));
+        Assert.Equal([3L, 4], connectors.Keys("prices"));
+    }
+
+    [Theory]
+    [InlineData(", \"where\": \"col.entity_id == 4\"", new long[] { 1, 4 }, new[] { 80.0, -1, -1, -1 })]
+    [InlineData("", new long[] { 1, 2, 3, 4 }, new[] { 80.0, 20, 60, 40 })] // b's fetch of every row is in flight already
+    public async Task BranchesWithWhere_ThatReadOneSource_FetchTheirRowsInOneCall(string bWhere, long[] keys, double[] b)
+    {
+        var connectors = new KeyLog();
+        var plan = Compile($$"""
+            {{Seed}},
+            "scores": { "order": 200, "op": "ParallelColumns@1" },
+            "a": { "role": "branch", "of": "scores", "op": "ExpressionScorer@1", "where": "col.entity_id == 1",
+                   "config": { "output_col": "a", "expr": "col.item.weight * 1.0" } },
+            "b": { "role": "branch", "of": "scores", "op": "ExpressionScorer@1"{{bWhere}},
+                   "config": { "output_col": "b", "expr": "col.item.weight * 2.0" } }
+            """, """ "a": "col.a ?? -1.0", "b": "col.b ?? -1.0" """, columns: """ "a": { "type": "float64?" }, "b": { "type": "float64?" } """,
+            connectors: connectors);
+
+        var result = await Run(plan);
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Equal([-1.0, 10, -1, -1], Column(result, "a"));
+        Assert.Equal(b, Column(result, "b"));
+        Assert.Equal(keys, connectors.Keys("weights"));
+        Assert.Equal(1, connectors.Calls("weights"));
+    }
+
+    [Fact]
     public async Task AFallback_FetchesForTheRowsOfItsNodeOnly()
     {
         var connectors = new KeyLog();
@@ -627,10 +676,16 @@ public sealed class WhereTests
     }
 
     /// <summary>memory@1, noting the keys each source was asked for.</summary>
-    internal sealed class KeyLog : IBindingFactory<IFeatureSourceConnector>
+    /// <param name="meet">When set, each fetch waits until this many have started (for a few seconds at most).</param>
+    internal sealed class KeyLog(int meet = 0) : IBindingFactory<IFeatureSourceConnector>
     {
         private readonly MemoryFeatureConnectorFactory _inner = new();
         private readonly ConcurrentDictionary<string, ConcurrentBag<long>> _keys = new();
+        private readonly ConcurrentDictionary<string, int> _calls = new();
+        private readonly TaskCompletionSource _met = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _started;
+
+        private bool Meets => meet > 0;
 
         public string Type => _inner.Type;
 
@@ -638,9 +693,25 @@ public sealed class WhereTests
 
         public long[] Keys(string source) => _keys.TryGetValue(source, out var keys) ? keys.Order().ToArray() : [];
 
-        public IFeatureSourceConnector Create(BindingContext context) => new Connector(_inner.Create(context), _keys.GetOrAdd(context.Name, _ => new()));
+        public int Calls(string source) => _calls.GetValueOrDefault(source);
 
-        private sealed class Connector(IFeatureSourceConnector inner, ConcurrentBag<long> keys) : IFeatureSourceConnector
+        public IFeatureSourceConnector Create(BindingContext context) =>
+            new Connector(_inner.Create(context), _keys.GetOrAdd(context.Name, _ => new()), this, context.Name);
+
+        private async ValueTask Meet()
+        {
+            if (meet > 0)
+            {
+                if (Interlocked.Increment(ref _started) >= meet)
+                {
+                    _met.TrySetResult();
+                }
+
+                await _met.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+        }
+
+        private sealed class Connector(IFeatureSourceConnector inner, ConcurrentBag<long> keys, KeyLog log, string source) : IFeatureSourceConnector
         {
             public string ConnectorType => inner.ConnectorType;
 
@@ -654,7 +725,15 @@ public sealed class WhereTests
                     keys.Add(batch.Key(i, 0).Int64Value);
                 }
 
-                return inner.FetchAsync(batch, fields, writer, cancellationToken);
+                log._calls.AddOrUpdate(source, 1, static (_, n) => n + 1);
+                return log.Meets ? Met(batch, fields, writer, cancellationToken) : inner.FetchAsync(batch, fields, writer, cancellationToken);
+            }
+
+            private async ValueTask<FetchStatus> Met(
+                EntityKeyBatch batch, ReadOnlyMemory<CompiledFieldBinding> fields, IFeatureBatchWriter writer, CancellationToken cancellationToken)
+            {
+                await log.Meet();
+                return await inner.FetchAsync(batch, fields, writer, cancellationToken);
             }
         }
     }

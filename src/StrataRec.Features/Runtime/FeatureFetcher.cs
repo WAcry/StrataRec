@@ -35,6 +35,9 @@ public readonly record struct FeatureFillResult(FeatureState State, string? Erro
     public bool Failed => State == FeatureState.Failed;
 }
 
+/// <summary>A row-scoped fill about to run: its features, and the rows it fills them for (distinct live physical rows).</summary>
+internal readonly record struct ScopedFill(ImmutableArray<int> Features, ReadOnlyMemory<int> Rows);
+
 /// <summary>
 /// Request-scoped feature enrichment. Fetch results land in key-ordered staging buffers and are backfilled into
 /// whatever rows are live <em>when a reader needs them</em>, so filters and Compact during in-flight I/O never misplace
@@ -207,6 +210,91 @@ public sealed partial class FeatureFetcher : IIoTracker
             // Nothing a started fetch keeps refers to them: it has its own feature array, keys and staging.
             _memory.ReturnScratch(groups.Items);
             ReturnClosure(closure, member);
+        }
+    }
+
+    /// <summary>Starts the wave-0 fetches of row-scoped fills about to run one after another (a node's branches), so
+    /// their waits overlap: per group, one fetch of what any of them needs, for the keys of all their rows.</summary>
+    /// <remarks>Such a fetch backfills every live row of a key it fetched: a compaction before it completes is harmless.</remarks>
+    internal void Prefetch(IReadOnlyList<ScopedFill> fills, CancellationToken cancellationToken)
+    {
+        var closures = new IndexList[fills.Count];
+        var members = new bool[fills.Count][];
+        var length = Math.Max(1, _plan.Features.Count);
+        var union = _memory.RentScratch<bool>(length);
+        Array.Clear(union, 0, length);
+        var made = 0;
+        try
+        {
+            for (; made < fills.Count; made++)
+            {
+                closures[made] = Closure(fills[made].Features.AsSpan(), out members[made], scratch: true);
+                for (var f = 0; f < closures[made].Count; f++)
+                {
+                    union[closures[made].Items[f]] = true;
+                }
+            }
+
+            for (var g = 0; g < _plan.Groups.Count; g++)
+            {
+                var group = _plan.Groups[g];
+                if (group.Wave != 0 || !Prefetches(group) || !KeyFeaturesFilled(group))
+                {
+                    continue;
+                }
+
+                var count = 0;
+                for (var i = 0; i < fills.Count; i++)
+                {
+                    count += Touches(group, members[i]) ? fills[i].Rows.Length : 0;
+                }
+
+                if (count == 0)
+                {
+                    continue;
+                }
+
+                var rows = _memory.RentScratch<int>(count);
+                count = 0;
+                for (var i = 0; i < fills.Count; i++)
+                {
+                    if (Touches(group, members[i]))
+                    {
+                        fills[i].Rows.Span.CopyTo(rows.AsSpan(count));
+                        count += fills[i].Rows.Length;
+                    }
+                }
+
+                var scope = new RowScope(rows, count);
+                if (FeaturesToFetch(group, union, skipInFlight: true, scope) is { } fetch)
+                {
+                    _pending.Add(Start(group, fetch, scope, cancellationToken, backfill: RowScope.Live));
+                }
+
+                _memory.ReturnScratch(rows);
+            }
+        }
+        finally
+        {
+            for (var i = 0; i < made; i++)
+            {
+                ReturnClosure(closures[i], members[i]);
+            }
+
+            _memory.ReturnScratch(union);
+        }
+
+        static bool Touches(FetchGroup group, bool[] member)
+        {
+            foreach (var f in group.FeatureIndices)
+            {
+                if (member[f])
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
     }
 
@@ -579,8 +667,10 @@ public sealed partial class FeatureFetcher : IIoTracker
         return true;
     }
 
-    private PendingFetch Start(FetchGroup group, int[] features, RowScope scope, CancellationToken cancellationToken)
+    /// <param name="backfill">The rows the fetch backfills when it completes, when not <paramref name="scope"/>'s.</param>
+    private PendingFetch Start(FetchGroup group, int[] features, RowScope scope, CancellationToken cancellationToken, RowScope? backfill = null)
     {
+        var kept = backfill ?? scope;
         var fields = FieldBindings(group, features);
         // The key array is read by connector calls, which may outlive the request, but each call holds the memory from
         // before FetchAsync until the connector really completes and the call has been recorded.
@@ -618,7 +708,7 @@ public sealed partial class FeatureFetcher : IIoTracker
         var chunkCount = Batching.Count(keyCount, chunkSize);
         if (chunkCount == 0)
         {
-            return new PendingFetch(group, features, scope, index, chunkSize, 0, null, Array.Empty<ValueTask<CallResult<FetchStatus>>>(), Array.Empty<bool>(), noSharedKey, 0);
+            return new PendingFetch(group, features, kept, index, chunkSize, 0, null, Array.Empty<ValueTask<CallResult<FetchStatus>>>(), Array.Empty<bool>(), noSharedKey, 0);
         }
 
         var all = index.Batch(_memory, out var keyBuffer, out var keyLease);
@@ -633,7 +723,7 @@ public sealed partial class FeatureFetcher : IIoTracker
                 RecordUnsent(group, ChunkKeys(all, chunkSize, c), fields, NoTimeLeft, IoOutcome.Timeout);
             }
 
-            return new PendingFetch(group, features, scope, index, chunkSize, chunkCount, null, calls, chunkFailed, noSharedKey, budget)
+            return new PendingFetch(group, features, kept, index, chunkSize, chunkCount, null, calls, chunkFailed, noSharedKey, budget)
             {
                 KeyBuffer = keyBuffer,
                 KeyLease = keyLease,
@@ -669,7 +759,7 @@ public sealed partial class FeatureFetcher : IIoTracker
             bound?.Release(); // the fetch's own reference; every sent chunk holds one until its connector completes
         }
 
-        return new PendingFetch(group, features, scope, index, chunkSize, chunkCount, staging, calls, chunkFailed, noSharedKey, budget)
+        return new PendingFetch(group, features, kept, index, chunkSize, chunkCount, staging, calls, chunkFailed, noSharedKey, budget)
         {
             KeyBuffer = keyBuffer,
             KeyLease = keyLease,
