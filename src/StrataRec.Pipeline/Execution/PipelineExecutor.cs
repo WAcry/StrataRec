@@ -839,14 +839,6 @@ internal sealed partial class PipelineExecutor
     private static async ValueTask<(Attempt? Unmet, FeatureFillResult Fill, WhereScope? Scope)> EnsureInputsAsync(
         RequestState state, CompiledNode node, WhereScope? scope, CancellationToken cancellationToken)
     {
-        var decided = await DecideInputsAsync(state, node, scope, cancellationToken).ConfigureAwait(false);
-        return decided.Unmet is null ? await FillInputsAsync(state, node, decided.Scope, cancellationToken).ConfigureAwait(false) : decided;
-    }
-
-    /// <summary>What <see cref="EnsureInputsAsync"/> checks and decides before it fills features.</summary>
-    private static async ValueTask<(Attempt? Unmet, FeatureFillResult Fill, WhereScope? Scope)> DecideInputsAsync(
-        RequestState state, CompiledNode node, WhereScope? scope, CancellationToken cancellationToken)
-    {
         if (scope?.Failure is { } undecided)
         {
             // A fallback at the place of a node whose rows could not be decided has no rows to work on.
@@ -875,13 +867,6 @@ internal sealed partial class PipelineExecutor
             }
         }
 
-        return (null, scope?.Fill ?? default, scope);
-    }
-
-    /// <summary>The features <see cref="EnsureInputsAsync"/> fills, once the rows are decided.</summary>
-    private static async ValueTask<(Attempt? Unmet, FeatureFillResult Fill, WhereScope? Scope)> FillInputsAsync(
-        RequestState state, CompiledNode node, WhereScope? scope, CancellationToken cancellationToken)
-    {
         if (scope is null)
         {
             // What the node reads but waits for itself (a recall source's query) is not filled here.

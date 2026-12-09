@@ -70,39 +70,9 @@ internal sealed partial class PipelineExecutor
                 reserve = Math.Max(reserve, node.FallbackReserveMs ?? fallback.TimeoutMs ?? 0);
             }
 
-            var (unmet, fill, scope) = await DecideInputsAsync(state, node, null, cancellationToken).ConfigureAwait(false);
+            var (unmet, fill, scope) = await EnsureInputsAsync(state, node, null, cancellationToken).ConfigureAwait(false);
             run.Fill = fill;
             run.Scope = scope;
-            if (unmet is { } ended)
-            {
-                run.Stop(ended);
-            }
-        }
-
-        // The branches fill one after another; what their rows need is sent first, so the waits overlap.
-        List<ScopedFill>? scoped = null;
-        foreach (var run in runs)
-        {
-            if (!run.Ended && run.Scope is { Inside: > 0 } scope)
-            {
-                (scoped ??= []).Add(scope.FillOf(run.Node.FilledFeatures));
-            }
-        }
-
-        if (scoped is not null)
-        {
-            state.Features.Prefetch(scoped, cancellationToken);
-        }
-
-        foreach (var run in runs)
-        {
-            if (run.Ended)
-            {
-                continue;
-            }
-
-            var (unmet, fill, _) = await FillInputsAsync(state, run.Node, run.Scope, cancellationToken).ConfigureAwait(false);
-            run.Fill = fill;
             if (unmet is { } ended)
             {
                 run.Stop(ended);
