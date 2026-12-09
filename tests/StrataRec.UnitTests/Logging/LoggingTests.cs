@@ -11,7 +11,7 @@ public sealed class CoordinatedSamplingTests
     [Fact]
     public void RequestSamplingIsStableAndNearTheRate()
     {
-        var seed = CoordinatedSampling.GroupSeed("feed", "deep_trace");
+        var seed = CoordinatedSampling.GroupSeed("deep_trace");
         var hits = 0;
         for (var i = 0; i < 100_000; i++)
         {
@@ -27,7 +27,7 @@ public sealed class CoordinatedSamplingTests
     [Fact]
     public void KeyIndexSeparatesUserAndSessionKeys()
     {
-        var seed = CoordinatedSampling.GroupSeed("feed", "panel");
+        var seed = CoordinatedSampling.GroupSeed("panel");
         var differ = 0;
         for (var i = 0; i < 1_000; i++)
         {
@@ -73,7 +73,7 @@ public sealed class CoordinatedSamplingTests
     [Fact]
     public void RowPrioritiesAreCoordinatedAcrossTaps()
     {
-        var seed = CoordinatedSampling.GroupSeed("feed", "deep_trace");
+        var seed = CoordinatedSampling.GroupSeed("deep_trace");
         var request = CoordinatedSampling.RequestHash("req-1");
         Assert.Equal(CoordinatedSampling.RowPriority(seed, request, 42), CoordinatedSampling.RowPriority(seed, request, 42));
         Assert.NotEqual(CoordinatedSampling.RowPriority(seed, request, 42), CoordinatedSampling.RowPriority(seed, request, 43));

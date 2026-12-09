@@ -827,4 +827,66 @@ public sealed class PipelineCallEndToEndTests
         Assert.Equal(new[] { "outer/x#0 > feed/promoted#0", "outer/y#0 > feed/promoted#0" },
             result.LogBatches!.Where(b => b.PipelineId == "promoted").Select(b => b.CalledBy).Order());
     }
+
+    [Theory]
+    [InlineData(0.5, 0.5)]
+    [InlineData(0.3, 0.6)]
+    [InlineData(0.6, 0.3)]
+    public async Task FunnelGroupsOfOneName_SampleTheSameRequestsAndRows_InTheCallerAndInTheCalledPipeline(double callerRate, double calledRate)
+    {
+        var host = Host(more: root =>
+        {
+            AddTrace(root, "feed", callerRate, """{ "group": "trace", "attach": { "after": "promoted" }, "rows": { "filter": "col.is_promoted ?? false", "rate": 0.5 } }""");
+            AddTrace(root, "promoted", calledRate, """{ "group": "trace", "attach": { "after": "bid" }, "rows": { "rate": 0.5 } }""");
+        });
+        var engine = Engine(host);
+        var caller = new Dictionary<long, long[]>();
+        var called = new Dictionary<long, long[]>();
+        for (var user = 1L; user <= 100; user++)
+        {
+            var result = await engine.ExecuteAsync(new RecRequest
+            {
+                PipelineId = "feed", RequestId = "req-" + user, Inputs = new RequestInputs().Set("user_id", user),
+                Deadline = HomeFeedTestHost.Deadline, TimeMs = 1_767_225_600_000, Debug = new DebugOptions { CaptureLogs = true },
+            }, TestContext.Current.CancellationToken);
+
+            Assert.True(result.Succeeded, result.Error);
+            foreach (var batch in result.LogBatches!.Where(b => b.TapId == "sampled"))
+            {
+                (batch.PipelineId == "feed" ? caller : called).Add(user, batch.Int64EntityIds!);
+            }
+        }
+
+        var (lower, higher) = callerRate <= calledRate ? (caller, called) : (called, caller);
+        Assert.InRange(lower.Count, 10, 90);
+        Assert.Subset(higher.Keys.ToHashSet(), lower.Keys.ToHashSet());
+        if (callerRate == calledRate)
+        {
+            Assert.Equal(lower.Keys.Order(), higher.Keys.Order());
+        }
+
+        // The caller's promoted rows are rows of the called run: a row kept in one is kept in the other.
+        var compared = 0;
+        foreach (var (user, rows) in caller)
+        {
+            if (called.TryGetValue(user, out var calledRows))
+            {
+                Assert.Subset(calledRows.ToHashSet(), rows.ToHashSet());
+                compared += rows.Length;
+            }
+        }
+
+        Assert.True(compared > 0);
+    }
+
+    private static void AddTrace(string root, string pipelineId, double rate, string tap)
+    {
+        var path = Path.Combine(root, "pipelines", pipelineId + ".jsonc");
+        var group = $$"""
+            "funnel_groups": { "trace": { "key": ["ctx.request.user_id"], "rate": {{rate.ToString(System.Globalization.CultureInfo.InvariantCulture)}} } },
+            "log_taps": { "sampled": {{tap}} },
+            "output": {
+            """;
+        File.WriteAllText(path, File.ReadAllText(path).Replace("\"output\": {", group, StringComparison.Ordinal));
+    }
 }

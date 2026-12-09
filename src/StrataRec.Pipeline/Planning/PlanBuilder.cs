@@ -936,7 +936,7 @@ public sealed partial class PlanBuilder
                 {
                     Index = _groups.Count,
                     Name = name,
-                    Seed = Logging.CoordinatedSampling.GroupSeed(_sources!.Pipeline.PipelineId, name),
+                    Seed = Logging.CoordinatedSampling.GroupSeed(name),
                     Rate = spec.Rate,
                     Keys = [.. keys],
                 });

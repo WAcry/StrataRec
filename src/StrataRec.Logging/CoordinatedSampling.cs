@@ -5,13 +5,17 @@ using StrataRec.Core.Values;
 namespace StrataRec.Logging;
 
 /// <summary>
-/// Request- and row-level sampling for funnel logs. Decisions are stable hashes, so every tap of a
-/// group sees the same requests and the same row priorities, and sampled candidates keep complete traces across the nodes.
+/// Request- and row-level sampling for funnel logs. Decisions are stable hashes of the group's name, so every tap of a
+/// group, and of a group of the same name in another pipeline the request runs, sees the same requests and the same row
+/// priorities: sampled candidates keep complete traces across the nodes and across pipeline calls.
 /// </summary>
 public static class CoordinatedSampling
 {
-    /// <summary>Seed of a funnel group; one per pipeline and group name.</summary>
-    public static long GroupSeed(string pipelineId, string group) => StableHash.SeedFromSalt("funnel/" + pipelineId + "/" + group);
+    /// <summary>
+    /// Seed of a funnel group: one per group name, the same in every pipeline. Groups of one name whose key is the same
+    /// value at the same place of their key lists sample the same requests, and a lower rate a subset of a higher one's.
+    /// </summary>
+    public static long GroupSeed(string group) => StableHash.SeedFromSalt("funnel/" + group);
 
     /// <summary>
     /// Request-level decision <c>hash01(seed, keyIndex, key) &lt; rate</c>. <paramref name="keyIndex"/> is the position
