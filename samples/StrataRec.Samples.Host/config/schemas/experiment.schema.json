@@ -2324,6 +2324,2138 @@
                 "type": "null"
               }
             }
+          },
+          "pipelines": {
+            "description": "Patches of its sub-pipelines, by name: of their own columns, request_columns, nodes and log_taps. What they share with the pipeline (params, funnel_groups, features) the pipeline's sections patch.",
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "columns": {
+                  "description": "Candidate columns its nodes write, read as col.<name>: its rows' own, as its pipeline's are.",
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "type": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "flow": {
+                        "description": "Flow columns may be rewritten by later nodes on the same path.",
+                        "type": [
+                          "boolean",
+                          "null"
+                        ]
+                      },
+                      "default": {
+                        "description": "Replacement for non-finite numeric writes; required for non-nullable numeric columns."
+                      },
+                      "description": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "additionalProperties": {
+                      "type": "null"
+                    }
+                  }
+                },
+                "request_columns": {
+                  "description": "Request columns its nodes write, read as req.<name> within its own runs.",
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "type": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "flow": {
+                        "description": "Flow columns may be rewritten by later nodes on the same path.",
+                        "type": [
+                          "boolean",
+                          "null"
+                        ]
+                      },
+                      "default": {
+                        "description": "Replacement for non-finite numeric writes; required for non-nullable numeric columns."
+                      },
+                      "description": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "additionalProperties": {
+                      "type": "null"
+                    }
+                  }
+                },
+                "nodes": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "order": {
+                        "description": "Semantic position; required unless role is fallback or branch. On a branch it is optional and places it among the branches of its parent (then by node id): they run at the same time, and their parent takes their results in that order.",
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "op": {
+                        "description": "Operator type and version, e.g. TopK@1.",
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "enum": [
+                          "CategoryBoost@1",
+                          "CompositeMultiplierScorer@1",
+                          "ConstrainedRerank@1",
+                          "DistinctHeads@1",
+                          "ExpressionFilter@1",
+                          "ExpressionScorer@1",
+                          "GroupAggregate@1",
+                          "ListSource@1",
+                          "ListwiseReranker@1",
+                          "MmrDiversifier@1",
+                          "ModelScorer@1",
+                          "PairwiseRanker@1",
+                          "ParallelColumns@1",
+                          "ParallelFilters@1",
+                          "ParallelSources@1",
+                          "PipelineColumns@1",
+                          "PipelineJoin@1",
+                          "PipelineSource@1",
+                          "RequestAggregate@1",
+                          "ServiceSource@1",
+                          "SlotBlend@1",
+                          "StockFilter@1",
+                          "TopK@1",
+                          null
+                        ],
+                        "enumDescriptions": [
+                          "Multiplies a score by a per-category factor and writes it to a column.",
+                          "score = base × Π multipliers + Σ addends, with named, independently patchable terms.",
+                          "Places the leading rows under named rules (per-group caps in sliding windows, a first allowed rank) and pins; rows that cannot be placed drop.",
+                          "Reorders each row's list so that the items no row above shows first come first.",
+                          "Drops rows for which a boolean ColumnExpr predicate is false.",
+                          "Evaluates a ColumnExpr for every live row and writes it to a column.",
+                          "Per group of rows (by a column, or all rows): count, sum, mean, min, max, std or rank, written back to every row of the group.",
+                          "Appends a row for each id of a request-level list (the caller's candidates, a context feature, a literal list).",
+                          "Reranks the leading rows by scores a model gives them as one list.",
+                          "Maximal marginal relevance rerank of the leading rows using an embedding column.",
+                          "Scores rows with a model: named inputs from columns, named outputs to columns, batched.",
+                          "Reranks the leading rows by a model's pairwise preferences, aggregated into expected wins.",
+                          "Runs branch nodes that write columns at the same time, each on the rows as they are; every branch writes its own columns.",
+                          "Runs branch nodes that drop rows at the same time, each on the rows as they are, and keeps the rows all of them kept.",
+                          "Runs branch nodes that append rows at the same time and appends their rows in branch order, one row for each key.",
+                          "Calls a pipeline for each row and writes what it returns into the row's columns: its rows as lists, its values as values.",
+                          "Passes the rows to another pipeline in one call and writes back the columns it returns for them, matched by the rows' keys or another key; adds no rows.",
+                          "Calls another pipeline for the request and appends the rows it returns as candidates.",
+                          "Over the live candidates: count, sum, mean, min or max of an expression, written to request columns (req.*).",
+                          "Calls a service and appends a row for each id it answers, in its order.",
+                          "Calls two pipelines and places a row of the second after every few rows of the first.",
+                          "Drops the rows an external service says no to: it is sent the candidates and answers a bool per item.",
+                          "Sorts rows by a score column (missing last, ties by entity_id) and keeps the first k."
+                        ]
+                      },
+                      "config": {
+                        "type": [
+                          "object",
+                          "null"
+                        ]
+                      },
+                      "when": {
+                        "description": "Request-level condition over ctx.*.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "where": {
+                        "description": "The rows the node works on: a non-nullable boolean ColumnExpr, such as col.is_ad && col.bid > param.min_bid. The operator sees only the live rows it holds for, and their candidate features are fetched for them alone. Every other row keeps its place and, in each column the node writes, the value it had (missing where it had none). When the node runs, its operator runs even if no row is in it. Only on a node that writes columns or request columns or drops rows; a fallback works on the rows of the node it stands in for.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "timeout_ms": {
+                        "description": "Milliseconds one attempt of the node may take, at least 1; it never gets more than is left of the request's deadline. Past it the attempt fails as a timeout, and on_failure decides what follows. Default: what is left.",
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "min_remaining_ms": {
+                        "description": "The node is skipped, as by a false when, when less than this many milliseconds are left of the request's deadline as it is about to start. Default: it starts whatever is left.",
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "on_failure": {
+                        "description": "What a failure of this node does: fail_request (default) fails the request, skip goes on without the node's writes, fallback runs the node named by fallback in its place. On a branch, fail_request fails its parent, whose own on_failure then decides.",
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "enum": [
+                          "fail_request",
+                          "skip",
+                          "fallback",
+                          null
+                        ]
+                      },
+                      "fallback": {
+                        "description": "With on_failure fallback: the node, declared with \"role\": \"fallback\", that runs when this one fails.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "fallback_reserve_ms": {
+                        "description": "With on_failure fallback: milliseconds of the request's remaining time this node leaves to its fallback. Default: the fallback's timeout_ms, or 0 when it has none.",
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "role": {
+                        "description": "fallback for nodes that only run as another node's fallback; branch for nodes that the node named by of runs, at the same time as its other branches.",
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "enum": [
+                          "fallback",
+                          "branch",
+                          null
+                        ]
+                      },
+                      "of": {
+                        "description": "With role branch: the node this one is a branch of. Its operator runs its branches at the same time, each on a view of its own, and decides what reaches the candidates (stratarec operators says which operators run branches). A branch sees neither its parent's writes nor another branch's.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "fetch_barrier": {
+                        "type": [
+                          "boolean",
+                          "null"
+                        ]
+                      },
+                      "compact": {
+                        "description": "auto (default), always or never.",
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "enum": [
+                          "auto",
+                          "always",
+                          "never",
+                          null
+                        ]
+                      },
+                      "description": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "additionalProperties": {
+                      "type": "null"
+                    },
+                    "allOf": [
+                      {
+                        "if": {
+                          "properties": {
+                            "op": {
+                              "const": "CategoryBoost@1"
+                            }
+                          },
+                          "required": [
+                            "op"
+                          ]
+                        },
+                        "then": {
+                          "properties": {
+                            "config": {
+                              "description": "Multiplies a score by a per-category factor and writes it to a column.",
+                              "type": [
+                                "object",
+                                "null"
+                              ],
+                              "properties": {
+                                "score_col": {
+                                  "description": "Float column to boost, e.g. score.engage. Non-nullable: a row without a score cannot be ranked.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "category_col": {
+                                  "description": "String column whose value picks the boost, e.g. item.category. A row whose value is missing, or not listed in 'boosts', keeps its score.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "output_col": {
+                                  "description": "Column to write, declared under 'columns' as float32 or float64: the score times the row's boost.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "boosts": {
+                                  "description": "Category → multiplier, each finite and greater than 0, e.g. { \"local_news\": 1.5 }. An experiment patches single entries (/nodes/<node>/config/boosts/<category>).",
+                                  "type": [
+                                    "object",
+                                    "null"
+                                  ],
+                                  "additionalProperties": {
+                                    "type": [
+                                      "number",
+                                      "null"
+                                    ]
+                                  }
+                                }
+                              },
+                              "additionalProperties": {
+                                "type": "null"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "op": {
+                              "const": "CompositeMultiplierScorer@1"
+                            }
+                          },
+                          "required": [
+                            "op"
+                          ]
+                        },
+                        "then": {
+                          "properties": {
+                            "config": {
+                              "description": "score = base × Π multipliers + Σ addends, with named, independently patchable terms.",
+                              "type": [
+                                "object",
+                                "null"
+                              ],
+                              "properties": {
+                                "output_col": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "base_expr": {
+                                  "description": "Base utility (non-nullable float64).",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "multipliers": {
+                                  "description": "Named multipliers; experiments add, change or delete (null) single entries without conflicts.",
+                                  "type": [
+                                    "object",
+                                    "null"
+                                  ],
+                                  "additionalProperties": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "addends": {
+                                  "description": "Named addends.",
+                                  "type": [
+                                    "object",
+                                    "null"
+                                  ],
+                                  "additionalProperties": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                }
+                              },
+                              "additionalProperties": {
+                                "type": "null"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "op": {
+                              "const": "ConstrainedRerank@1"
+                            }
+                          },
+                          "required": [
+                            "op"
+                          ]
+                        },
+                        "then": {
+                          "properties": {
+                            "config": {
+                              "description": "Places the leading rows under named rules (per-group caps in sliding windows, a first allowed rank) and pins; rows that cannot be placed drop.",
+                              "type": [
+                                "object",
+                                "null"
+                              ],
+                              "properties": {
+                                "ranks": {
+                                  "description": "How many leading ranks the rules hold in. Each of them takes the earliest row, in the incoming order, that breaks no rule; the rows after them keep their incoming order. Each such rank looks through the rows not placed yet, so keep it near the number of rows shown.",
+                                  "type": [
+                                    "integer",
+                                    "null"
+                                  ]
+                                },
+                                "rules": {
+                                  "description": "The rules, by name: an experiment adds, changes or removes one by its name.",
+                                  "type": [
+                                    "object",
+                                    "null"
+                                  ],
+                                  "additionalProperties": {
+                                    "type": [
+                                      "object",
+                                      "null"
+                                    ],
+                                    "properties": {
+                                      "group_col": {
+                                        "description": "Column (int64, int32 or string) whose values are the groups the rule limits, each on its own, e.g. item.author_id. Rows without a value are not limited by the rule.",
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "where": {
+                                        "description": "Predicate: the rule limits only the rows where it holds, e.g. col.is_ad; as one group, unless group_col is given too.",
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "window": {
+                                        "description": "With max: in any window consecutive ranks, at most max rows of a group.",
+                                        "type": [
+                                          "integer",
+                                          "null"
+                                        ]
+                                      },
+                                      "max": {
+                                        "description": "The most rows of a group in any window consecutive ranks; less than window.",
+                                        "type": [
+                                          "integer",
+                                          "null"
+                                        ]
+                                      },
+                                      "not_before": {
+                                        "description": "The first rank the rule's rows may take: 3 keeps them out of the first two ranks.",
+                                        "type": [
+                                          "integer",
+                                          "null"
+                                        ]
+                                      },
+                                      "soft": {
+                                        "description": "A soft rule gives way when no row meets every rule: the earliest row that breaks only soft rules takes the rank. A hard rule (the default) never does: when no row can take a rank, the rows not placed yet are dropped.",
+                                        "type": [
+                                          "boolean",
+                                          "null"
+                                        ]
+                                      }
+                                    },
+                                    "additionalProperties": {
+                                      "type": "null"
+                                    }
+                                  }
+                                },
+                                "pin_col": {
+                                  "description": "An integer column with the rank a row is pinned to, from 1: the row takes that rank whatever the rules, and counts toward them, so the rows around it keep to the rules with it in place. Rows pinned to one rank keep their incoming order and take the ranks after it; a pin past the end of the list puts the row at the end. A missing value, or one below 1, pins nothing.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "additionalProperties": {
+                                "type": "null"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "op": {
+                              "const": "DistinctHeads@1"
+                            }
+                          },
+                          "required": [
+                            "op"
+                          ]
+                        },
+                        "then": {
+                          "properties": {
+                            "config": {
+                              "description": "Reorders each row's list so that the items no row above shows first come first.",
+                              "type": [
+                                "object",
+                                "null"
+                              ],
+                              "properties": {
+                                "ids_col": {
+                                  "description": "The list column of each row's item ids (list<int64>, not nullable: a row without items has an empty list; declared with \"flow\": true: the node rewrites it).",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "with": {
+                                  "description": "The list columns that go with the ids element by element (scores, labels), reordered with them. A row without a value in one keeps none.",
+                                  "type": [
+                                    "array",
+                                    "null"
+                                  ],
+                                  "items": {
+                                    "type": "string"
+                                  }
+                                },
+                                "head_param": {
+                                  "description": "Parameter (int64) holding how many items a row shows first: the items no row above shows first come first, as many as the row has; when it has fewer, the others follow in their order.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "additionalProperties": {
+                                "type": "null"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "op": {
+                              "const": "ExpressionFilter@1"
+                            }
+                          },
+                          "required": [
+                            "op"
+                          ]
+                        },
+                        "then": {
+                          "properties": {
+                            "config": {
+                              "description": "Drops rows for which a boolean ColumnExpr predicate is false.",
+                              "type": [
+                                "object",
+                                "null"
+                              ],
+                              "properties": {
+                                "predicate": {
+                                  "description": "Non-nullable bool ColumnExpr; rows where it is false are dropped.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "additionalProperties": {
+                                "type": "null"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "op": {
+                              "const": "ExpressionScorer@1"
+                            }
+                          },
+                          "required": [
+                            "op"
+                          ]
+                        },
+                        "then": {
+                          "properties": {
+                            "config": {
+                              "description": "Evaluates a ColumnExpr for every live row and writes it to a column.",
+                              "type": [
+                                "object",
+                                "null"
+                              ],
+                              "properties": {
+                                "output_col": {
+                                  "description": "Column to write (declared under columns); may be a flow column read by expr.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "expr": {
+                                  "description": "The ColumnExpr computed for every row. Its result has the output column's type, and may be missing only if the column is nullable: the row's value is then missing.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "additionalProperties": {
+                                "type": "null"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "op": {
+                              "const": "GroupAggregate@1"
+                            }
+                          },
+                          "required": [
+                            "op"
+                          ]
+                        },
+                        "then": {
+                          "properties": {
+                            "config": {
+                              "description": "Per group of rows (by a column, or all rows): count, sum, mean, min, max, std or rank, written back to every row of the group.",
+                              "type": [
+                                "object",
+                                "null"
+                              ],
+                              "properties": {
+                                "group_col": {
+                                  "description": "Grouping column (int64, int32 or string), e.g. item.author_id. Omitted, all rows form one group. A row whose key is missing is in no group: its outputs are missing.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "outputs": {
+                                  "description": "Output column → what it gets. An object, so an experiment adds, changes or deletes (null) one output. A column not declared under columns is declared by the node: int64 for count and rank, float64 for the others, nullable when a value can be missing.",
+                                  "type": [
+                                    "object",
+                                    "null"
+                                  ],
+                                  "additionalProperties": {
+                                    "type": [
+                                      "object",
+                                      "null"
+                                    ],
+                                    "properties": {
+                                      "fn": {
+                                        "description": "count (rows of the group), sum, mean, min, max, std (population standard deviation) of value_col, or rank: the row's 1-based place in its group, ordered by value_col as TopK@1 orders (missing last, ties by entity_id ascending).",
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "value_col": {
+                                        "description": "Numeric column the function reads; count takes none. Missing values are left out (a column holds no NaN: a commit makes non-finite values the default or missing).",
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "ascending": {
+                                        "description": "rank only: lower values first.",
+                                        "type": [
+                                          "boolean",
+                                          "null"
+                                        ]
+                                      }
+                                    },
+                                    "additionalProperties": {
+                                      "type": "null"
+                                    }
+                                  }
+                                }
+                              },
+                              "additionalProperties": {
+                                "type": "null"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "op": {
+                              "const": "ListSource@1"
+                            }
+                          },
+                          "required": [
+                            "op"
+                          ]
+                        },
+                        "then": {
+                          "properties": {
+                            "config": {
+                              "description": "Appends a row for each id of a request-level list (the caller's candidates, a context feature, a literal list).",
+                              "type": [
+                                "object",
+                                "null"
+                              ],
+                              "properties": {
+                                "ids": {
+                                  "description": "The ids, in order: a request-level expression over ctx.* and param.* giving a list of the pipeline's key type (list<int64> or list<int32> for int64 keys, list<string> for string keys), such as ctx.request.candidate_ids, a context feature, or a literal [9001, 9002]. A missing list appends no row.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "max_items": {
+                                  "description": "The most rows the node appends: the first new ids of the list. It sizes the request's candidate table; a list with more new ids is cut there, and the node reports it as degraded.",
+                                  "type": [
+                                    "integer",
+                                    "null"
+                                  ]
+                                },
+                                "rank_col": {
+                                  "description": "A column for each appended row's 1-based position in the list: int64? or int32? (undeclared: int64?). Ids the node skips keep their positions; rows the node did not append have no value in it.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "values": {
+                                  "description": "Column → a request-level list expression of the same length as ids, whose element at an id's position is written to that id's row, e.g. { \"given.score\": \"ctx.request.candidate_scores\" }. Each column is nullable (undeclared: the elements' type, nullable): the rows the node did not append have no value, and neither do its own rows when the list is missing. A list of another length than the ids fails the node.",
+                                  "type": [
+                                    "object",
+                                    "null"
+                                  ],
+                                  "additionalProperties": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                }
+                              },
+                              "additionalProperties": {
+                                "type": "null"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "op": {
+                              "const": "ListwiseReranker@1"
+                            }
+                          },
+                          "required": [
+                            "op"
+                          ]
+                        },
+                        "then": {
+                          "properties": {
+                            "config": {
+                              "description": "Reranks the leading rows by scores a model gives them as one list.",
+                              "type": [
+                                "object",
+                                "null"
+                              ],
+                              "properties": {
+                                "model": {
+                                  "description": "Logical model name, bound per environment.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "version": {
+                                  "description": "Fixed model version; or use version_param.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "version_param": {
+                                  "description": "String parameter (with an enum of allowed versions) selecting the version per request.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "inputs": {
+                                  "description": "Model input name → column or context reference (col.* / ctx.*) of a non-nullable type, a list only of a fixed length (list<E,N>); its declared type is the tensor's.",
+                                  "type": [
+                                    "object",
+                                    "null"
+                                  ],
+                                  "additionalProperties": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "output": {
+                                  "description": "The model output read: float32 or float64 [1, -1], one score per row of the list, higher first.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "window": {
+                                  "description": "The leading ranks sent as one list and reordered by their scores; later rows keep their order after them.",
+                                  "type": [
+                                    "integer",
+                                    "null"
+                                  ]
+                                },
+                                "score_col": {
+                                  "description": "Optional column for each window row's score: float32? or float64?, missing outside the window. An undeclared column is float32?.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "additionalProperties": {
+                                "type": "null"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "op": {
+                              "const": "MmrDiversifier@1"
+                            }
+                          },
+                          "required": [
+                            "op"
+                          ]
+                        },
+                        "then": {
+                          "properties": {
+                            "config": {
+                              "description": "Maximal marginal relevance rerank of the leading rows using an embedding column.",
+                              "type": [
+                                "object",
+                                "null"
+                              ],
+                              "properties": {
+                                "score_col": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "embedding_col": {
+                                  "description": "A fixed-length float list column (list<float32,N> or list<float64,N>), such as an item embedding; rows without one have zero similarity to everything.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "lambda": {
+                                  "description": "Relevance weight λ in [0, 1]; use lambda_param to make it tunable.",
+                                  "type": [
+                                    "number",
+                                    "null"
+                                  ]
+                                },
+                                "lambda_param": {
+                                  "description": "A float64 parameter for λ, declared with a min and a max within [0, 1].",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "window": {
+                                  "description": "Number of leading ranks to rerank; later rows keep their order. Default 50.",
+                                  "type": [
+                                    "integer",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "additionalProperties": {
+                                "type": "null"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "op": {
+                              "const": "ModelScorer@1"
+                            }
+                          },
+                          "required": [
+                            "op"
+                          ]
+                        },
+                        "then": {
+                          "properties": {
+                            "config": {
+                              "description": "Scores rows with a model: named inputs from columns, named outputs to columns, batched.",
+                              "type": [
+                                "object",
+                                "null"
+                              ],
+                              "properties": {
+                                "model": {
+                                  "description": "Logical model name, bound per environment.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "version": {
+                                  "description": "Fixed model version; or use version_param.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "version_param": {
+                                  "description": "String parameter (with an enum of allowed versions) selecting the version per request.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "inputs": {
+                                  "description": "Model input name → column or context reference (col.* / ctx.*) of a non-nullable type, a list only of a fixed length (list<E,N>); its declared type is the tensor's.",
+                                  "type": [
+                                    "object",
+                                    "null"
+                                  ],
+                                  "additionalProperties": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "outputs": {
+                                  "description": "Model output name → column to write, whose declared type is the output's tensor type (as an input's is).",
+                                  "type": [
+                                    "object",
+                                    "null"
+                                  ],
+                                  "additionalProperties": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "batch_size": {
+                                  "description": "Most rows per model call: the rows are split into the fewest calls, of even size, which run concurrently.",
+                                  "type": [
+                                    "integer",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "additionalProperties": {
+                                "type": "null"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "op": {
+                              "const": "PairwiseRanker@1"
+                            }
+                          },
+                          "required": [
+                            "op"
+                          ]
+                        },
+                        "then": {
+                          "properties": {
+                            "config": {
+                              "description": "Reranks the leading rows by a model's pairwise preferences, aggregated into expected wins.",
+                              "type": [
+                                "object",
+                                "null"
+                              ],
+                              "properties": {
+                                "model": {
+                                  "description": "Logical model name, bound per environment.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "version": {
+                                  "description": "Fixed model version; or use version_param.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "version_param": {
+                                  "description": "String parameter (with an enum of allowed versions) selecting the version per request.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "inputs": {
+                                  "description": "Model input name → column or context reference (col.* / ctx.*) of a non-nullable type, a list only of a fixed length (list<E,N>); its declared type is the tensor's.",
+                                  "type": [
+                                    "object",
+                                    "null"
+                                  ],
+                                  "additionalProperties": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "output": {
+                                  "description": "The model output read: float32 or float64 [-1], one value per pair, the probability that the pair's first (higher-ranked) row is preferred.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "window": {
+                                  "description": "The leading ranks to rerank (at least 2); later rows keep their order after them.",
+                                  "type": [
+                                    "integer",
+                                    "null"
+                                  ]
+                                },
+                                "max_pairs": {
+                                  "description": "Load-time ceiling on the pairs a request sends: window · (window − 1) / 2 above it is a config error. Every pair in the window is compared; none is dropped at run time. The default allows a window of 50.",
+                                  "type": [
+                                    "integer",
+                                    "null"
+                                  ]
+                                },
+                                "batch_size": {
+                                  "description": "Most pairs per model call: the pairs are split into the fewest calls, of even size, which run concurrently.",
+                                  "type": [
+                                    "integer",
+                                    "null"
+                                  ]
+                                },
+                                "score_col": {
+                                  "description": "Optional column for each window row's aggregated score (its expected wins against the other rows of the window): float32? or float64?, missing outside the window. An undeclared column is float32?.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "additionalProperties": {
+                                "type": "null"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "op": {
+                              "const": "ParallelColumns@1"
+                            }
+                          },
+                          "required": [
+                            "op"
+                          ]
+                        },
+                        "then": {
+                          "properties": {
+                            "config": {
+                              "description": "Runs branch nodes that write columns at the same time, each on the rows as they are; every branch writes its own columns.",
+                              "type": [
+                                "object",
+                                "null"
+                              ],
+                              "additionalProperties": {
+                                "type": "null"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "op": {
+                              "const": "ParallelFilters@1"
+                            }
+                          },
+                          "required": [
+                            "op"
+                          ]
+                        },
+                        "then": {
+                          "properties": {
+                            "config": {
+                              "description": "Runs branch nodes that drop rows at the same time, each on the rows as they are, and keeps the rows all of them kept.",
+                              "type": [
+                                "object",
+                                "null"
+                              ],
+                              "additionalProperties": {
+                                "type": "null"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "op": {
+                              "const": "ParallelSources@1"
+                            }
+                          },
+                          "required": [
+                            "op"
+                          ]
+                        },
+                        "then": {
+                          "properties": {
+                            "config": {
+                              "description": "Runs branch nodes that append rows at the same time and appends their rows in branch order, one row for each key.",
+                              "type": [
+                                "object",
+                                "null"
+                              ],
+                              "properties": {
+                                "limit_param": {
+                                  "description": "Parameter holding the most rows to take from all branches together. Default: every row they bring. A parameter without a value takes none.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "source_col": {
+                                  "description": "A string column written on each row with the node id of the branch that brought it. Undeclared, it is declared string.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "additionalProperties": {
+                                "type": "null"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "op": {
+                              "const": "PipelineColumns@1"
+                            }
+                          },
+                          "required": [
+                            "op"
+                          ]
+                        },
+                        "then": {
+                          "properties": {
+                            "config": {
+                              "description": "Calls a pipeline for each row and writes what it returns into the row's columns: its rows as lists, its values as values.",
+                              "type": [
+                                "object",
+                                "null"
+                              ],
+                              "properties": {
+                                "pipeline": {
+                                  "description": "The pipeline every row calls. With pipelines, the one for the rows none of its entries is for; without either, such a row calls nothing and gets no values.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "by": {
+                                  "description": "What says which entry of pipelines a row calls: a row-level expression of a string or an integer, such as col.kind. Without it, the row's key (col.entity_id).",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "pipelines": {
+                                  "description": "The pipelines by the value of by, such as { \"ads\": { \"pipeline\": \"sponsored\" } }: rows of different kinds call different pipelines, all at once. What the node writes (ids, columns, values) is every entry's, which may add to it and replace it by name; how a pipeline is called (inputs) is its own.",
+                                  "type": [
+                                    "object",
+                                    "null"
+                                  ],
+                                  "additionalProperties": {
+                                    "type": [
+                                      "object",
+                                      "null"
+                                    ],
+                                    "properties": {
+                                      "pipeline": {
+                                        "description": "The pipeline these rows call.",
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "inputs": {
+                                        "description": "Inputs to pass to this pipeline, as the node's inputs are to pipeline.",
+                                        "type": [
+                                          "object",
+                                          "null"
+                                        ],
+                                        "additionalProperties": {
+                                          "type": [
+                                            "string",
+                                            "null"
+                                          ]
+                                        }
+                                      },
+                                      "ids": {
+                                        "description": "The column that gets the ids, when not the node's ids.",
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "columns": {
+                                        "description": "Lists to fill besides the node's columns, such as an output column only this pipeline has ({ \"track_ids\": \"track_id\" }); one for the same list replaces the node's.",
+                                        "type": [
+                                          "object",
+                                          "null"
+                                        ],
+                                        "additionalProperties": {
+                                          "type": [
+                                            "string",
+                                            "null"
+                                          ]
+                                        }
+                                      },
+                                      "values": {
+                                        "description": "Values to take besides the node's values; one for the same column replaces the node's.",
+                                        "type": [
+                                          "object",
+                                          "null"
+                                        ],
+                                        "additionalProperties": {
+                                          "type": [
+                                            "string",
+                                            "null"
+                                          ]
+                                        }
+                                      },
+                                      "cache": {
+                                        "description": "Caches the results of this pipeline's calls, as the node's cache does those of pipeline.",
+                                        "type": [
+                                          "object",
+                                          "null"
+                                        ],
+                                        "properties": {
+                                          "ttl_ms": {
+                                            "description": "How long a result is served, in milliseconds, e.g. 3600000. Each result's lifetime varies by ±10% with its key. Leave out every setting (\"cache\": {}) to keep nothing: a call then takes the result of a run, done or under way, that it finds while the run's request has not ended (its own request, or one its host sent in the same group), and runs the pipeline otherwise.",
+                                            "type": [
+                                              "integer",
+                                              "null"
+                                            ]
+                                          },
+                                          "stale_if_error_ms": {
+                                            "description": "How much longer (milliseconds, default 0) an expired result may be served when the pipeline fails now; the node is then degraded.",
+                                            "type": [
+                                              "integer",
+                                              "null"
+                                            ]
+                                          },
+                                          "version": {
+                                            "description": "Names what the cached results are computed by, e.g. \"3\". Without it the cache follows the called pipeline's configuration: a release that changes its pipeline or catalog, the data or services it is bound to, or an experiment the request is in, computes anew. With it the results are kept across such releases, until the name changes. Letters, digits, '.', '_' and '-', at most 64.",
+                                            "type": [
+                                              "string",
+                                              "null"
+                                            ],
+                                            "pattern": "^[A-Za-z0-9._-]{1,64}$"
+                                          }
+                                        },
+                                        "additionalProperties": {
+                                          "type": "null"
+                                        }
+                                      }
+                                    },
+                                    "additionalProperties": {
+                                      "type": "null"
+                                    }
+                                  }
+                                },
+                                "inputs": {
+                                  "description": "Inputs to pass to pipeline: its input name → an expression, which may read the row (col.*), such as { \"genre\": \"col.genre\" }. Every other input the called pipeline declares gets this request's input of the same name, when it has one. An entry of pipelines has inputs of its own.",
+                                  "type": [
+                                    "object",
+                                    "null"
+                                  ],
+                                  "additionalProperties": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "ids": {
+                                  "description": "The column (list<int64> or list<string>, as the called pipeline's keys are, declared under columns) that gets the ids of the rows the call returned, in their order.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "columns": {
+                                  "description": "Lists to fill: this pipeline's list column (declared under columns) → the called pipeline's output column, such as { \"game_scores\": \"score\" }. Element i of each list is of the row whose id is element i of ids. The output column must have a value on every row: a list has no missing elements.",
+                                  "type": [
+                                    "object",
+                                    "null"
+                                  ],
+                                  "additionalProperties": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "values": {
+                                  "description": "Values to take: this pipeline's column (declared under columns) → the called pipeline's output value (output.values), such as { \"best\": \"score.best\" }.",
+                                  "type": [
+                                    "object",
+                                    "null"
+                                  ],
+                                  "additionalProperties": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "max_calls": {
+                                  "description": "The most rows it calls for, 1 to 1000: the first ones in rank order. Required. The rows after them get no values, and the node is degraded.",
+                                  "type": [
+                                    "integer",
+                                    "null"
+                                  ]
+                                },
+                                "timeout_ms": {
+                                  "description": "The deadline of each called run, in milliseconds from when it is called; without it, what the node has left. It is the called pipeline's deadline as a request's is: a pipeline that fails when it runs out of time fails the call, and its row gets no values; one that serves what it has by then (a node of its own with on_failure: skip) answers with that.",
+                                  "type": [
+                                    "integer",
+                                    "null"
+                                  ]
+                                },
+                                "cache": {
+                                  "description": "Caches the results of pipeline's calls, each by the inputs its row passes: while a result is cached the pipeline does not run for that row, such as { \"ttl_ms\": 3600000 }. The environment says where the results are kept (pipelines.<id>.cache in the bindings). An entry of pipelines has a cache of its own.",
+                                  "type": [
+                                    "object",
+                                    "null"
+                                  ],
+                                  "properties": {
+                                    "ttl_ms": {
+                                      "description": "How long a result is served, in milliseconds, e.g. 3600000. Each result's lifetime varies by ±10% with its key. Leave out every setting (\"cache\": {}) to keep nothing: a call then takes the result of a run, done or under way, that it finds while the run's request has not ended (its own request, or one its host sent in the same group), and runs the pipeline otherwise.",
+                                      "type": [
+                                        "integer",
+                                        "null"
+                                      ]
+                                    },
+                                    "stale_if_error_ms": {
+                                      "description": "How much longer (milliseconds, default 0) an expired result may be served when the pipeline fails now; the node is then degraded.",
+                                      "type": [
+                                        "integer",
+                                        "null"
+                                      ]
+                                    },
+                                    "version": {
+                                      "description": "Names what the cached results are computed by, e.g. \"3\". Without it the cache follows the called pipeline's configuration: a release that changes its pipeline or catalog, the data or services it is bound to, or an experiment the request is in, computes anew. With it the results are kept across such releases, until the name changes. Letters, digits, '.', '_' and '-', at most 64.",
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ],
+                                      "pattern": "^[A-Za-z0-9._-]{1,64}$"
+                                    }
+                                  },
+                                  "additionalProperties": {
+                                    "type": "null"
+                                  }
+                                },
+                                "computed_by": {
+                                  "description": "Columns written on each row whose call returned, that say which request's run computed what the row got, such as { \"request_id\": \"games.request_id\" }. Every entry's.",
+                                  "type": [
+                                    "object",
+                                    "null"
+                                  ],
+                                  "properties": {
+                                    "request_id": {
+                                      "description": "The column (string?) that gets the id of the request whose run computed the result.",
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    },
+                                    "time_ms": {
+                                      "description": "The column (int64?) that gets that request's time, in Unix milliseconds.",
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    },
+                                    "called_by": {
+                                      "description": "The column (string?) that gets the call that ran the pipeline in that request, as that run's logs name it (called_by, e.g. feed/promoted#2): a request that calls a pipeline for several rows logs each run under its call, and the request's id alone does not say which of them computed a row.",
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    }
+                                  },
+                                  "additionalProperties": {
+                                    "type": "null"
+                                  }
+                                }
+                              },
+                              "additionalProperties": {
+                                "type": "null"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "op": {
+                              "const": "PipelineJoin@1"
+                            }
+                          },
+                          "required": [
+                            "op"
+                          ]
+                        },
+                        "then": {
+                          "properties": {
+                            "config": {
+                              "description": "Passes the rows to another pipeline in one call and writes back the columns it returns for them, matched by the rows' keys or another key; adds no rows.",
+                              "type": [
+                                "object",
+                                "null"
+                              ],
+                              "properties": {
+                                "pipeline": {
+                                  "description": "The pipeline to call: one the engine serves, whose keys are of this pipeline's entity_key_type, or of the type of key.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "key": {
+                                  "description": "What the rows are matched by, when not by their own keys: a row-level expression of an integer or a string, the key of the called pipeline's rows, such as col.item.author_id. Each value is passed once, in the rank order of its first row; every row with the value gets what the pipeline returns for it. A row without a value is not passed and gets nothing.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "key_input": {
+                                  "description": "The called pipeline's input that gets the values of key, as a list (list<int64> or list<string>, as its keys are), such as \"author_ids\". Required with key, and only with it.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "inputs": {
+                                  "description": "Inputs to pass: the called pipeline's input name → an expression. One that reads the row (col.*) is passed as a list of its values on the rows the node works on, in rank order, such as { \"ad_ids\": \"col.entity_id\", \"ad_bids\": \"col.bid ?? 0.0\" }; with key, one value for each value of key, the value on its first row. A list has no missing elements, so such an expression may not be missing, and is not a list itself. One that does not read the row is passed as its value, such as { \"slot\": \"'feed'\" }. Every other input the called pipeline declares gets this request's input of the same name, when it has one.",
+                                  "type": [
+                                    "object",
+                                    "null"
+                                  ],
+                                  "additionalProperties": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "columns": {
+                                  "description": "Columns to write: this pipeline's column (declared under columns, nullable) → the called pipeline's output column, such as { \"ad.score\": \"score\" }. A row gets the value of the returned row with its key (its value of key); a row the pipeline does not return (it dropped the row, or returned fewer than it had) gets none.",
+                                  "type": [
+                                    "object",
+                                    "null"
+                                  ],
+                                  "additionalProperties": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                }
+                              },
+                              "additionalProperties": {
+                                "type": "null"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "op": {
+                              "const": "PipelineSource@1"
+                            }
+                          },
+                          "required": [
+                            "op"
+                          ]
+                        },
+                        "then": {
+                          "properties": {
+                            "config": {
+                              "description": "Calls another pipeline for the request and appends the rows it returns as candidates.",
+                              "type": [
+                                "object",
+                                "null"
+                              ],
+                              "properties": {
+                                "pipeline": {
+                                  "description": "The pipeline to call: one the engine serves, of this pipeline's entity_key_type.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "inputs": {
+                                  "description": "Inputs to pass: the called pipeline's input name → a request-level expression (ctx.*, req.*, param.*), such as { \"slots\": \"param.ad_slots\" }. Every other input the called pipeline declares gets this request's input of the same name, when it has one.",
+                                  "type": [
+                                    "object",
+                                    "null"
+                                  ],
+                                  "additionalProperties": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "limit_param": {
+                                  "description": "Parameter holding the most rows to append: the result's first rows the request has not seen yet, so a row already there does not use one up. Required. A parameter without a value (a map's key set to null) appends none.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "columns": {
+                                  "description": "Columns to copy: this pipeline's column (declared under columns) → the called pipeline's output column, such as { \"ad.bid\": \"bid\" }. Written on the appended rows only.",
+                                  "type": [
+                                    "object",
+                                    "null"
+                                  ],
+                                  "additionalProperties": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "mark": {
+                                  "description": "A bool column written true on the appended rows, to tell them from the others, which have no value in it: read it as col.x ?? false. Undeclared, it is declared bool?; declared, declare it bool? (a default does not fill the rows of other row sources).",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "cache": {
+                                  "description": "Caches the call's result: while a result is cached the pipeline does not run, such as { \"ttl_ms\": 3600000 }. The environment says where the results are kept (pipelines.<id>.cache in the bindings).",
+                                  "type": [
+                                    "object",
+                                    "null"
+                                  ],
+                                  "properties": {
+                                    "ttl_ms": {
+                                      "description": "How long a result is served, in milliseconds, e.g. 3600000. Each result's lifetime varies by ±10% with its key. Leave out every setting (\"cache\": {}) to keep nothing: a call then takes the result of a run, done or under way, that it finds while the run's request has not ended (its own request, or one its host sent in the same group), and runs the pipeline otherwise.",
+                                      "type": [
+                                        "integer",
+                                        "null"
+                                      ]
+                                    },
+                                    "stale_if_error_ms": {
+                                      "description": "How much longer (milliseconds, default 0) an expired result may be served when the pipeline fails now; the node is then degraded.",
+                                      "type": [
+                                        "integer",
+                                        "null"
+                                      ]
+                                    },
+                                    "version": {
+                                      "description": "Names what the cached results are computed by, e.g. \"3\". Without it the cache follows the called pipeline's configuration: a release that changes its pipeline or catalog, the data or services it is bound to, or an experiment the request is in, computes anew. With it the results are kept across such releases, until the name changes. Letters, digits, '.', '_' and '-', at most 64.",
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ],
+                                      "pattern": "^[A-Za-z0-9._-]{1,64}$"
+                                    }
+                                  },
+                                  "additionalProperties": {
+                                    "type": "null"
+                                  }
+                                },
+                                "computed_by": {
+                                  "description": "Columns written on the appended rows that say which request's run computed them, such as { \"request_id\": \"rank.request_id\" }.",
+                                  "type": [
+                                    "object",
+                                    "null"
+                                  ],
+                                  "properties": {
+                                    "request_id": {
+                                      "description": "The column (string?) that gets the id of the request whose run computed the result.",
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    },
+                                    "time_ms": {
+                                      "description": "The column (int64?) that gets that request's time, in Unix milliseconds.",
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    },
+                                    "called_by": {
+                                      "description": "The column (string?) that gets the call that ran the pipeline in that request, as that run's logs name it (called_by, e.g. feed/promoted#2): a request that calls a pipeline for several rows logs each run under its call, and the request's id alone does not say which of them computed a row.",
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    }
+                                  },
+                                  "additionalProperties": {
+                                    "type": "null"
+                                  }
+                                }
+                              },
+                              "additionalProperties": {
+                                "type": "null"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "op": {
+                              "const": "RequestAggregate@1"
+                            }
+                          },
+                          "required": [
+                            "op"
+                          ]
+                        },
+                        "then": {
+                          "properties": {
+                            "config": {
+                              "description": "Over the live candidates: count, sum, mean, min or max of an expression, written to request columns (req.*).",
+                              "type": [
+                                "object",
+                                "null"
+                              ],
+                              "properties": {
+                                "values": {
+                                  "description": "Request column (declared under request_columns) → what it gets, over the live candidates when the node runs. An object, so an experiment adds, changes or deletes (null) one value.",
+                                  "type": [
+                                    "object",
+                                    "null"
+                                  ],
+                                  "additionalProperties": {
+                                    "type": [
+                                      "object",
+                                      "null"
+                                    ],
+                                    "properties": {
+                                      "fn": {
+                                        "description": "count (the rows; with of, the rows where it has a value), sum, mean, min or max of of over the rows where it has a value. Missing values are left out, as SQL's aggregates leave out nulls, and with no value to aggregate every function but count is missing.",
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "of": {
+                                        "description": "The numeric ColumnExpr aggregated per row, e.g. col.score.final; count takes it optionally. An integer one sums, and has a min and max, as an integer; a float one as a float; a mean is a float.",
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "where": {
+                                        "description": "A predicate (a non-nullable bool, as ExpressionFilter@1's): only the rows where it holds are aggregated, e.g. col.recall.primary_source == 'popular'.",
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      }
+                                    },
+                                    "additionalProperties": {
+                                      "type": "null"
+                                    }
+                                  }
+                                }
+                              },
+                              "additionalProperties": {
+                                "type": "null"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "op": {
+                              "const": "ServiceSource@1"
+                            }
+                          },
+                          "required": [
+                            "op"
+                          ]
+                        },
+                        "then": {
+                          "properties": {
+                            "config": {
+                              "description": "Calls a service and appends a row for each id it answers, in its order.",
+                              "type": [
+                                "object",
+                                "null"
+                              ],
+                              "properties": {
+                                "service": {
+                                  "description": "The service to call, as the bindings name it (under services): it answers ids, each with a score.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "limit_param": {
+                                  "description": "Parameter holding the most ids to ask for, the call's limit; a map's leaf too, such as recall_quotas.bm25, so an experiment adds a source and its quota together. 0, or a parameter without a value, sends no call and appends no row.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "query": {
+                                  "description": "The values the call sends, its only inputs: value name → a request-level expression over ctx.* and param.*, such as { \"user_embedding\": \"ctx.user.embedding\" } for a two-tower service. The node waits, within its budget, for the context features they read and for nothing else, so of several branches only the ones reading a slow feature wait for it. A feature that failed fails the node without a call; a degraded one degrades it; a missing value is sent as missing.",
+                                  "type": [
+                                    "object",
+                                    "null"
+                                  ],
+                                  "additionalProperties": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "rank_col": {
+                                  "description": "A column for each appended row's 1-based position in the answer: int64? or int32? (undeclared: int64?). Rows the node did not append have no value in it.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "score_col": {
+                                  "description": "A column for the score the service gave each appended row: float64? or float32? (undeclared: float64?). A NaN or ±∞ score is none: the column's default, or missing. Rows the node did not append have no value in it.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "additionalProperties": {
+                                "type": "null"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "op": {
+                              "const": "SlotBlend@1"
+                            }
+                          },
+                          "required": [
+                            "op"
+                          ]
+                        },
+                        "then": {
+                          "properties": {
+                            "config": {
+                              "description": "Calls two pipelines and places a row of the second after every few rows of the first.",
+                              "type": [
+                                "object",
+                                "null"
+                              ],
+                              "properties": {
+                                "organic": {
+                                  "description": "The pipeline whose rows make up the list, e.g. trending_feed.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "sponsored": {
+                                  "description": "The pipeline whose rows are placed into the list, e.g. sponsored.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "limit_param": {
+                                  "description": "Parameter (int64) holding the most rows of the blended list.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "every_param": {
+                                  "description": "Parameter (int64) holding how many organic rows come before each sponsored row: 3 puts them at ranks 4, 8, …; 0 places none, and does not call the sponsored pipeline.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "sponsored_timeout_ms": {
+                                  "description": "The most the sponsored pipeline may take, in milliseconds; when it takes longer the page is served without sponsored rows. Without it, as long as the node has.",
+                                  "type": [
+                                    "integer",
+                                    "null"
+                                  ]
+                                },
+                                "organic_score": {
+                                  "description": "The organic pipeline's output column to take as a row's score, e.g. score.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "sponsored_score": {
+                                  "description": "The sponsored pipeline's output column to take as a row's score, e.g. bid.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "score_col": {
+                                  "description": "Column (float32 or float64, declared under columns) that gets each row's score from its pipeline.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "sponsored_col": {
+                                  "description": "Column (bool, declared under columns) written true on sponsored rows and false on the others.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "additionalProperties": {
+                                "type": "null"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "op": {
+                              "const": "StockFilter@1"
+                            }
+                          },
+                          "required": [
+                            "op"
+                          ]
+                        },
+                        "then": {
+                          "properties": {
+                            "config": {
+                              "description": "Drops the rows an external service says no to: it is sent the candidates and answers a bool per item.",
+                              "type": [
+                                "object",
+                                "null"
+                              ],
+                              "properties": {
+                                "service": {
+                                  "description": "Service to ask, as the bindings' 'services' name it, e.g. stock. It is sent the candidates as the call's items and answers a bool per item.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "keep_output": {
+                                  "description": "The service's output that keeps a row when true, e.g. in_stock.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "dropped_column": {
+                                  "description": "Request column (declared under request_columns, an integer) the filter writes how many candidates the service said no to, e.g. stock.dropped; omitted, it writes none.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "additionalProperties": {
+                                "type": "null"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "if": {
+                          "properties": {
+                            "op": {
+                              "const": "TopK@1"
+                            }
+                          },
+                          "required": [
+                            "op"
+                          ]
+                        },
+                        "then": {
+                          "properties": {
+                            "config": {
+                              "description": "Sorts rows by a score column (missing last, ties by entity_id) and keeps the first k.",
+                              "type": [
+                                "object",
+                                "null"
+                              ],
+                              "properties": {
+                                "score_col": {
+                                  "description": "Numeric column to rank by.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "k": {
+                                  "description": "Fixed number of rows to keep; use k_param to make it tunable.",
+                                  "type": [
+                                    "integer",
+                                    "null"
+                                  ]
+                                },
+                                "k_param": {
+                                  "description": "int64 parameter holding k.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "ascending": {
+                                  "description": "Rank lower scores first.",
+                                  "type": [
+                                    "boolean",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "additionalProperties": {
+                                "type": "null"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    ]
+                  }
+                },
+                "log_taps": {
+                  "description": "Its log taps: their records are its pipeline's, under the tap id <sub-pipeline>/<tap>.",
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "group": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "delivery": {
+                        "description": "best_effort (default) or durable.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "attach": {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "properties": {
+                          "after": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "output": {
+                            "type": [
+                              "boolean",
+                              "null"
+                            ]
+                          }
+                        },
+                        "additionalProperties": {
+                          "type": "null"
+                        }
+                      },
+                      "rows": {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "properties": {
+                          "scope": {
+                            "description": "entered, survived (default) or dropped.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "filter": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "rate": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          },
+                          "max_rows": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ]
+                          }
+                        },
+                        "additionalProperties": {
+                          "type": "null"
+                        }
+                      },
+                      "context": {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "additionalProperties": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "columns": {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "additionalProperties": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "columns_from": {
+                        "description": "Expands to the named inputs of a node whose operator maps expressions to them (the model operators, or a custom operator's), e.g. ctr_ranker.inputs: the tap logs those expressions, evaluated at its own point.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "fetch_missing": {
+                        "description": "Reserved: only false is accepted. A tap never triggers a fetch; it logs what the serving path fetched before its point.",
+                        "type": [
+                          "boolean",
+                          "null"
+                        ]
+                      }
+                    },
+                    "additionalProperties": {
+                      "type": "null"
+                    }
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
           }
         },
         "additionalProperties": false

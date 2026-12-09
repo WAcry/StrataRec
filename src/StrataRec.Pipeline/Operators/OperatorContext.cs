@@ -756,7 +756,8 @@ public sealed class OperatorContext : IServiceCallScope
             return new(PipelineCallResult.Failed(call.PipelineId, $"pipeline '{call.PipelineId}' was not called: this run is not an engine's, which serves the pipelines a node calls"));
         }
 
-        return calls.CallAsync(new PipelineCallRequest(call, inputs, _state.Inputs, sequence, _state.Seed, RequestTimeMs, budget, _state.Memory), _state.CallerCancellation);
+        return calls.CallAsync(new PipelineCallRequest(call, inputs, _state.Inputs, sequence, _state.Seed, RequestTimeMs, budget, _state.Memory, _state.SubPipelines),
+            _state.CallerCancellation);
     }
 
     /// <param name="call">One about rows gives the rows' <see cref="ServiceCall.Items"/> (<see cref="KeysOf"/>). Its

@@ -609,36 +609,45 @@ public sealed class OperatorCompileContext
             return false;
         }
 
-        if (pipelineId == _caller.PipelineId)
+        var lookup = _caller.Directory?.Find(pipelineId, _caller.PipelineId, _caller.Environment) ?? new PipelineLookup(PipelineLookupStatus.Unchecked);
+        if (!lookup.SubPipeline && pipelineId == _caller.PipelineId)
         {
             Error(configKey, "PIPELINE_CALL_CYCLE", $"Node '{NodeId}' calls its own pipeline '{pipelineId}'.", "a pipeline's calls may not lead back to it");
             return false;
         }
 
         PipelineInterface? known = null;
-        if (_caller.Directory is { } directory)
+        switch (lookup.Status)
         {
-            var lookup = directory.Find(pipelineId, _caller.PipelineId, _caller.Environment);
-            switch (lookup.Status)
-            {
-                case PipelineLookupStatus.Known:
-                    known = lookup.Interface;
-                    break;
-                case PipelineLookupStatus.Unknown:
-                    Error(configKey, "PIPELINE_CALL_UNKNOWN", $"There is no pipeline '{pipelineId}'.", lookup.Detail ?? "name a pipeline of the workspace");
-                    return false;
-                case PipelineLookupStatus.Cycle:
-                    Error(configKey, "PIPELINE_CALL_CYCLE", $"Calling pipeline '{pipelineId}' leads back to '{_caller.PipelineId}': {lookup.Detail}.",
-                        "a pipeline's calls may not lead back to it");
-                    return false;
-                default:
-                    Error(configKey, "PIPELINE_CALL_FAILED", $"Pipeline '{pipelineId}', which node '{NodeId}' calls, does not compile: {lookup.Detail}",
-                        $"fix '{pipelineId}' first (validate it on its own)");
-                    return false;
-            }
+            case PipelineLookupStatus.Known:
+                known = lookup.Interface;
+                break;
+            case PipelineLookupStatus.Unchecked:
+                break;
+            case PipelineLookupStatus.Unknown:
+                Error(configKey, "PIPELINE_CALL_UNKNOWN", $"There is no pipeline '{pipelineId}'.", lookup.Detail ?? "name a pipeline of the workspace");
+                return false;
+            case PipelineLookupStatus.Cycle:
+                Error(configKey, "PIPELINE_CALL_CYCLE", $"Calling pipeline '{pipelineId}' leads back to '{_caller.PipelineId}': {lookup.Detail}.",
+                    "a pipeline's calls may not lead back to it");
+                return false;
+            case PipelineLookupStatus.Failed when lookup.SubPipeline:
+                HasErrors = true; // its errors are reported in it
+                return false;
+            default:
+                Error(configKey, "PIPELINE_CALL_FAILED", $"Pipeline '{pipelineId}', which node '{NodeId}' calls, does not compile: {lookup.Detail}",
+                    $"fix '{pipelineId}' first (validate it on its own)");
+                return false;
         }
 
-        call = new PipelineCall(pipelineId, _caller.PipelineId, NodeId, configKey, _caller.Inputs, _schema.KeyType, known);
+        call = new PipelineCall(pipelineId, _caller.PipelineId, NodeId, configKey, _caller.Inputs, _schema.KeyType, known, lookup.SubPipeline);
+        if (cache is not null && lookup.SubPipeline)
+        {
+            Error(cacheKey, "SUB_PIPELINE_CACHE", $"Node '{NodeId}' caches its calls of sub-pipeline '{pipelineId}', which no cache keeps yet.",
+                "remove 'cache'");
+            return false;
+        }
+
         if (cache is not null)
         {
             DeclareCallCache(call, cache, cacheKey);

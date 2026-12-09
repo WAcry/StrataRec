@@ -282,9 +282,22 @@ public sealed class ExecutionPlan
     public TimeSpan CompileTime { get; init; }
 
     /// <summary>
-    /// The pipelines the plan's nodes call (<see cref="CompiledNode.Calls"/>), of every variant and fallback, sorted.
+    /// The pipelines the plan's nodes call (<see cref="CompiledNode.Calls"/>), of every variant and fallback, sorted; with
+    /// those its sub-pipelines call, and without the sub-pipelines themselves.
     /// </summary>
     public ImmutableArray<string> Calls { get; init; } = [];
+
+    /// <summary>Whether a node of the plan calls a sub-pipeline, in some variant or fallback.</summary>
+    public bool CallsSubPipelines { get; init; }
+
+    /// <summary>
+    /// The sub-pipeline of <see cref="PipelineId"/> this is the plan of (<c>pipelines.&lt;name&gt;</c>); null for the
+    /// pipeline's own plan.
+    /// </summary>
+    public string? SubPipeline { get; init; }
+
+    /// <summary>The plans of the pipeline's sub-pipelines by name, compiled with its own; empty in a sub-pipeline's plan.</summary>
+    public FrozenDictionary<string, ExecutionPlan> SubPipelines { get; init; } = FrozenDictionary<string, ExecutionPlan>.Empty;
 
     /// <summary>
     /// A digest of what the plan's values come from in its environment: the feature sources it reads and the services its

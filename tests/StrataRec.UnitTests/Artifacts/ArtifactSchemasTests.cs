@@ -92,8 +92,12 @@ public sealed class ArtifactSchemasTests
     {
         var arm = ArtifactSchemas.Artifact("experiment", Operators)["properties"]!["arms"]!["additionalProperties"]!.AsObject();
 
-        Assert.Equal(ExperimentArtifact.PipelineSections.Concat(ExperimentArtifact.CatalogSections), arm["properties"]!.AsObject().Select(p => p.Key));
+        Assert.Equal([.. ExperimentArtifact.PipelineSections, .. ExperimentArtifact.CatalogSections, "pipelines"], arm["properties"]!.AsObject().Select(p => p.Key));
         Assert.False(arm["additionalProperties"]!.GetValue<bool>());
+        var sub = arm["properties"]!["pipelines"]!["additionalProperties"]!;
+        Assert.Equal(ExperimentArtifact.SubPipelineSections, sub["properties"]!.AsObject().Select(p => p.Key));
+        Assert.False(sub["additionalProperties"]!.GetValue<bool>());
+        Assert.Equal("""["object","null"]""", sub["properties"]!["nodes"]!["additionalProperties"]!["type"]!.ToJsonString());
         Assert.Equal("\"object\"", arm["properties"]!["nodes"]!["type"]!.ToJsonString());
 
         var node = arm["properties"]!["nodes"]!["additionalProperties"]!;

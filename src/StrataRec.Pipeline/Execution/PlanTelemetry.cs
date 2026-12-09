@@ -28,7 +28,7 @@ internal sealed class PlanTelemetry
         {
             nodes[node.Index] = byId.TryGetValue(node.NodeId, out var shared)
                 ? shared.WithOutputs(node)
-                : byId[node.NodeId] = NodeTelemetry.Create(pipeline, node);
+                : byId[node.NodeId] = NodeTelemetry.Create(pipeline, plan.SubPipeline is { } sub ? sub + "/" + node.NodeId : node.NodeId, node);
         }
 
         return new PlanTelemetry([new(StrataRecTags.Pipeline, pipeline)], nodes);
@@ -61,16 +61,17 @@ internal sealed class PlanTelemetry
 
         public KeyValuePair<string, object?>[][] RequestOutputs { get; }
 
-        public static NodeTelemetry Create(string pipeline, CompiledNode node)
+        /// <param name="nodeId">The node's id, under its sub-pipeline's name in one (<c>&lt;name&gt;/&lt;node&gt;</c>).</param>
+        public static NodeTelemetry Create(string pipeline, string nodeId, CompiledNode node)
         {
-            KeyValuePair<string, object?>[] tags = [new(StrataRecTags.Pipeline, pipeline), new(StrataRecTags.Node, node.NodeId)];
+            KeyValuePair<string, object?>[] tags = [new(StrataRecTags.Pipeline, pipeline), new(StrataRecTags.Node, nodeId)];
             var outcomes = new KeyValuePair<string, object?>[NodeOutcomeNames.MaxKind + 1][];
             for (var i = 1; i < outcomes.Length; i++)
             {
                 outcomes[i] = [tags[0], tags[1], new(StrataRecTags.Outcome, NodeOutcomeNames.Name((NodeOutcomeKind)i))];
             }
 
-            return new NodeTelemetry(pipeline + "/" + node.NodeId, tags, outcomes, OutputTags(tags, node), RequestOutputTags(tags, node));
+            return new NodeTelemetry(pipeline + "/" + nodeId, tags, outcomes, OutputTags(tags, node), RequestOutputTags(tags, node));
         }
 
         public NodeTelemetry WithOutputs(CompiledNode node) =>

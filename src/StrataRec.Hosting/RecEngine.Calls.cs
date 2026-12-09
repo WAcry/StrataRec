@@ -299,6 +299,7 @@ public sealed partial class RecEngine
         {
             var started = Stopwatch.GetTimestamp();
             var id = call.Call.PipelineId;
+            var called = call.Call.SubPipeline && call.SubPipelines is { } family ? family.Plan.PipelineId + "[" + id + "]" : id; // as the trace names it
             PipelineResult? ran = null;
             IReadOnlyList<string>? served = null; // the arms of a result the cache answered
             string? failure = null; // why the run failed, when a stale result answered for it
@@ -311,7 +312,7 @@ public sealed partial class RecEngine
             answer.CalledBy = path;
             if (scope.Traces)
             {
-                scope.Add(new CalledRun(path, pipelineId, call.Call.NodeId, call.Sequence, id, answer.Succeeded, answer.Error ?? failure,
+                scope.Add(new CalledRun(path, pipelineId, call.Call.NodeId, call.Sequence, called, answer.Succeeded, answer.Error ?? failure,
                     Stopwatch.GetElapsedTime(started).TotalMilliseconds, ran?.AssignedArms ?? served ?? [], ran?.Outcomes ?? [])
                 {
                     Cached = answer.Cached,
@@ -322,6 +323,11 @@ public sealed partial class RecEngine
 
             async ValueTask<PipelineCallResult> RunAsync()
             {
+                if (call.Call.SubPipeline)
+                {
+                    return await SubPipelineAsync().ConfigureAwait(false);
+                }
+
                 if (Chain(id) is { } chain)
                 {
                     return PipelineCallResult.Failed(id, $"pipeline '{id}' was not called: the calls lead back to it ({chain})");
@@ -435,7 +441,7 @@ public sealed partial class RecEngine
                             TimeMs = call.TimeMs,
                             CaptureLogs = request.Debug?.CaptureLogs == true,
                             WriteLogs = WritesLogs(request),
-                            Calls = plan.Calls.IsEmpty ? null : new RunCalls(scope, id, depth + 1, this, path, runCapture),
+                            Calls = !MakesCalls(plan) ? null : new RunCalls(scope, id, depth + 1, this, path, runCapture),
                             Reads = scope.Reads,
                             CalledBy = path,
                             OnEnd = callee.Bindings.Join(), // last: the executor, called next, ends it on every outcome
@@ -537,6 +543,55 @@ public sealed partial class RecEngine
                     {
                         bound.Release();
                     }
+                }
+
+                // A run of the pipeline's: in its arms, held by its lease, and publishing through it; not a request of a
+                // pipeline the engine serves, so not counted as one.
+                async ValueTask<PipelineCallResult> SubPipelineAsync()
+                {
+                    if (call.SubPipelines is not { } runs || !runs.Plan.SubPipelines.TryGetValue(id, out var plan))
+                    {
+                        return PipelineCallResult.Failed(id, $"sub-pipeline '{id}' was not called: the run is not one of its pipeline's");
+                    }
+
+                    var label = called;
+                    if (depth + 1 > MaxCallDepth)
+                    {
+                        return PipelineCallResult.Failed(id, $"sub-pipeline '{label}' was not called: calls nest deeper than {MaxCallDepth}");
+                    }
+
+                    var inputs = CallInputs(call.Given, call.CallerInputs, plan.RequestSchema);
+                    if (plan.RequestSchema.Check(inputs) is { } invalid)
+                    {
+                        return PipelineCallResult.Failed(id, $"sub-pipeline '{label}' rejects the call's inputs: {RequestSchema.Describe(invalid)}");
+                    }
+
+                    var remaining = call.Budget - Stopwatch.GetElapsedTime(started);
+                    if (remaining <= TimeSpan.Zero)
+                    {
+                        return PipelineCallResult.Failed(id, $"sub-pipeline '{label}' was not called: nothing was left of the call's time");
+                    }
+
+                    var request = scope.Request;
+                    var result = await scope.Engine._executor.ExecuteAsync(plan, new PipelineRequest
+                    {
+                        RequestId = request.RequestId,
+                        Inputs = inputs,
+                        Arms = runs.Arms,
+                        Deadline = remaining,
+                        Seed = CallSeed(call.Seed, call.Call.NodeId, label, call.Sequence),
+                        TimeMs = call.TimeMs,
+                        CaptureLogs = request.Debug?.CaptureLogs == true,
+                        WriteLogs = WritesLogs(request),
+                        Calls = !MakesCalls(plan) ? null : new RunCalls(scope, label, depth + 1, this, path, capture),
+                        Reads = scope.Reads,
+                        CalledBy = path,
+                        SubPipelineOf = runs,
+                    }, callerCancellation).ConfigureAwait(false);
+                    ran = result;
+                    return result.Succeeded
+                        ? new PipelineCallResult(id, true, null, result.Columns, result.Values) { Degraded = result.Degraded, CallsUnanswered = result.CallsUnanswered }
+                        : PipelineCallResult.Failed(id, $"sub-pipeline '{label}' failed: {result.Error}");
                 }
 
                 PipelineCallResult Serve(CachedCall cached, bool stale)
@@ -830,6 +885,9 @@ public sealed partial class RecEngine
             }
         }
     }
+
+    /// <summary>Whether a run of <paramref name="plan"/> may call a pipeline: one the engine serves, or a sub-pipeline.</summary>
+    private static bool MakesCalls(ExecutionPlan plan) => !plan.Calls.IsEmpty || plan.CallsSubPipelines;
 
     internal static long CallSeed(long seed, string nodeId, string pipelineId, int sequence) =>
         unchecked((long)StableHash.Hash(seed, StableHash.SeedFromSalt(nodeId + "\u001f" + pipelineId), sequence));

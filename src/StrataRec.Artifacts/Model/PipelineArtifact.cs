@@ -47,6 +47,44 @@ public sealed class PipelineArtifact
 
     /// <summary>Optional pipeline the host may serve when this one fails.</summary>
     public string? FallbackPipeline { get; init; }
+
+    /// <summary>
+    /// Its sub-pipelines by name: pipelines of this pipeline's own that its nodes call by that name, as they call other
+    /// pipelines (<c>"pipeline": "organic"</c>), and that call each other. They are released with it and patched by its
+    /// experiments (<c>"pipelines": { "organic": { "nodes": ... } }</c> in an arm), run in the request's arms of its
+    /// experiments, and read its parameters, funnel groups and request inputs; each has rows, columns, nodes and an
+    /// output of its own. Neither a host nor another pipeline calls them. A name is looked up here first.
+    /// </summary>
+    public Dictionary<string, SubPipelineArtifact>? Pipelines { get; init; }
+}
+
+/// <summary>A sub-pipeline (<see cref="PipelineArtifact.Pipelines"/>): what it has of its own.</summary>
+public sealed class SubPipelineArtifact
+{
+    public string? Description { get; init; }
+
+    /// <summary><c>int64</c> or <c>string</c>; without it, its pipeline's.</summary>
+    public string? EntityKeyType { get; init; }
+
+    /// <summary>
+    /// The inputs its callers pass beyond the request's, such as the ids it is to score (<c>list&lt;int64&gt;</c>). The
+    /// request's own inputs (its pipeline's <c>request_schema</c>) it reads without declaring them.
+    /// </summary>
+    public Dictionary<string, RequestFieldSpec> RequestSchema { get; init; } = new();
+
+    /// <summary>Candidate columns its nodes write, read as <c>col.&lt;name&gt;</c>: its rows' own, as its pipeline's are.</summary>
+    public Dictionary<string, ColumnSpec> Columns { get; init; } = new();
+
+    /// <summary>Request columns its nodes write, read as <c>req.&lt;name&gt;</c> within its own runs.</summary>
+    public Dictionary<string, ColumnSpec> RequestColumns { get; init; } = new();
+
+    public Dictionary<string, NodeSpec> Nodes { get; init; } = new();
+
+    /// <summary>Its log taps: their records are its pipeline's, under the tap id <c>&lt;sub-pipeline&gt;/&lt;tap&gt;</c>.</summary>
+    public Dictionary<string, LogTapSpec> LogTaps { get; init; } = new();
+
+    /// <summary>What it returns to the node that calls it; its <c>limit_param</c> is a parameter of its pipeline.</summary>
+    public required OutputSpec Output { get; init; }
 }
 
 public sealed class RequestFieldSpec

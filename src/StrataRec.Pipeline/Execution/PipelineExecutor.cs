@@ -97,6 +97,12 @@ internal sealed class PipelineRequest
     public string? CalledBy { get; init; }
 
     /// <summary>
+    /// For a run of a sub-pipeline: the runs under its pipeline's run, which publishes what this one triggers and logs
+    /// (<see cref="SubPipelineRuns"/>). Null for a pipeline's run.
+    /// </summary>
+    public SubPipelineRuns? SubPipelineOf { get; init; }
+
+    /// <summary>
     /// What the cached reads of the request's runs share (<see cref="RequestReads"/>): the same for every run of one
     /// request.
     /// </summary>
@@ -257,6 +263,12 @@ internal sealed class RequestState
     public RequestReads? Reads { get; init; }
 
     /// <summary>
+    /// The runs of sub-pipelines the run's calls start: its own when its plan has sub-pipelines, its pipeline's run's
+    /// when it is a sub-pipeline's run; null otherwise.
+    /// </summary>
+    public SubPipelineRuns? SubPipelines { get; init; }
+
+    /// <summary>
     /// Where the batches of the output's taps start in <see cref="Batches"/>, once they fire: a run aborted after that
     /// (the caller cancelled while the result was put together) takes them back, and delivers what its nodes logged.
     /// </summary>
@@ -300,6 +312,7 @@ internal sealed class RequestState
         Calls = Calls,
         CalledBy = CalledBy,
         Reads = Reads,
+        SubPipelines = SubPipelines,
         Root = Root ?? this,
     };
 
@@ -458,6 +471,7 @@ internal sealed partial class PipelineExecutor
             {
                 Reads = replay is null ? request.Reads : null,
             };
+            var triggered = new bool[plan.Experiments.Length];
             state = new RequestState
             {
                 Plan = plan,
@@ -475,7 +489,7 @@ internal sealed partial class PipelineExecutor
                 DeadlineTimestamp = deadline,
                 Arms = request.Arms,
                 Variants = variants,
-                Triggered = new bool[plan.Experiments.Length],
+                Triggered = triggered,
                 WhenResults = new bool?[plan.Timeline.Length],
                 Events = events,
                 TraceNodes = replay is null && StrataRecTracing.IsRecording,
@@ -485,6 +499,7 @@ internal sealed partial class PipelineExecutor
                 Calls = request.Calls,
                 CalledBy = request.CalledBy,
                 Reads = replay is null ? request.Reads : null,
+                SubPipelines = request.SubPipelineOf ?? (plan.SubPipelines.Count == 0 ? null : new SubPipelineRuns(plan, request.Arms, triggered)),
             };
 
             fetcher.StartContextFetch(plan.ContextFeaturesOf(request.Arms), cancellationToken);
@@ -1851,18 +1866,47 @@ internal sealed partial class PipelineExecutor
 
     private void PublishLogs(RequestState state, PipelineRequest request, PipelineResult result, bool returned)
     {
+        var outcomes = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var outcome in result.Outcomes)
+        {
+            outcomes[outcome.NodeId] = NodeOutcomeNames.Name(outcome.Kind);
+        }
+
+        if (request.SubPipelineOf is { } of)
+        {
+            // Its pipeline's run publishes these with its own, in its arms and with what all its sub-pipelines triggered.
+            foreach (var batch in state.Batches ?? [])
+            {
+                batch.NodeOutcomes = outcomes;
+            }
+
+            of.Add(state.Triggered, state.Batches);
+            return;
+        }
+
+        var given = state.SubPipelines?.Close();
         var capture = returned && Returns(request);
         if (!capture && !Writes(request))
         {
             return;
         }
 
-        if (state.Batches is null && state.Plan.Experiments.Length == 0)
+        if (state.Batches is null && given is null && state.Plan.Experiments.Length == 0)
         {
             return;
         }
 
         var batches = state.Batches ?? new List<Logging.LogBatch>();
+        foreach (var batch in batches)
+        {
+            batch.NodeOutcomes = outcomes;
+        }
+
+        if (given is not null)
+        {
+            batches.AddRange(given);
+        }
+
         if (state.Plan.Experiments.Length > 0)
         {
             batches.Add(new Logging.LogBatch
@@ -1881,20 +1925,14 @@ internal sealed partial class PipelineExecutor
                 RowProbability = 1.0,
                 Columns = Array.Empty<Logging.LogColumn>(),
                 Context = Array.Empty<(string, ScalarValue)>(),
+                NodeOutcomes = outcomes,
             });
-        }
-
-        var outcomes = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var outcome in result.Outcomes)
-        {
-            outcomes[outcome.NodeId] = NodeOutcomeNames.Name(outcome.Kind);
         }
 
         foreach (var batch in batches)
         {
             batch.AssignedArms = result.AssignedArms;
             batch.TriggeredExperiments = result.TriggeredExperiments;
-            batch.NodeOutcomes = outcomes;
         }
 
         if (capture)

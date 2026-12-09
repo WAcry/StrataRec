@@ -281,7 +281,7 @@ internal static class TapCapture
 
         state.Batches!.Add(new LogBatch
         {
-            TapId = tap.TapId,
+            TapId = tap.Schema.TapId, // a sub-pipeline's taps log under its name
             RequestId = state.RequestId,
             PipelineId = state.Plan.PipelineId,
             CalledBy = state.CalledBy,

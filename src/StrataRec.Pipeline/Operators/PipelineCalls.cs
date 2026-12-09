@@ -50,7 +50,7 @@ public sealed class PipelineInterface
 
         return new PipelineInterface
         {
-            PipelineId = plan.PipelineId,
+            PipelineId = plan.SubPipeline ?? plan.PipelineId,
             KeyType = plan.TableSchema.KeyType,
             Inputs = plan.RequestSchema,
             Columns = columns.MoveToImmutable(),
@@ -93,13 +93,18 @@ public enum PipelineLookupStatus
 
     /// <summary>The pipeline is being compiled for a call that leads back to it: the calls form a cycle.</summary>
     Cycle,
+
+    /// <summary>Not a pipeline the compile knows: the call is checked when it is made.</summary>
+    Unchecked,
 }
 
 /// <param name="Interface">The pipeline's interface when <see cref="PipelineLookupStatus.Known"/>.</param>
 /// <param name="Detail">For <see cref="PipelineLookupStatus.Unknown"/>, a hint (a pipeline of a close name); for
 /// <see cref="PipelineLookupStatus.Cycle"/>, the calls from the pipeline back to itself, e.g. <c>a → b → a</c>; for
 /// <see cref="PipelineLookupStatus.Failed"/>, the pipeline's first error.</param>
-public readonly record struct PipelineLookup(PipelineLookupStatus Status, PipelineInterface? Interface = null, string? Detail = null);
+/// <param name="SubPipeline">Whether it is a sub-pipeline of the caller's pipeline (<c>pipelines</c>), whose own errors are
+/// reported where they are.</param>
+public readonly record struct PipelineLookup(PipelineLookupStatus Status, PipelineInterface? Interface = null, string? Detail = null, bool SubPipeline = false);
 
 /// <summary>
 /// The pipelines a plan's nodes may call, for a compile that knows them: a workspace's (<c>validate</c>, <c>build</c>,
@@ -133,9 +138,10 @@ public sealed class PipelineCall
     private Checked? _checked;
 
     internal PipelineCall(string pipelineId, string caller, string nodeId, string configKey, RequestSchema callerInputs, EntityKeyType callerKeyType,
-        PipelineInterface? known)
+        PipelineInterface? known, bool subPipeline = false)
     {
         PipelineId = pipelineId;
+        SubPipeline = subPipeline;
         Caller = caller;
         NodeId = nodeId;
         ConfigKey = configKey;
@@ -145,6 +151,12 @@ public sealed class PipelineCall
     }
 
     public string PipelineId { get; }
+
+    /// <summary>
+    /// Whether <see cref="PipelineId"/> names a sub-pipeline of the caller's pipeline (<c>pipelines</c>): the call runs the
+    /// one released with the run that makes it.
+    /// </summary>
+    public bool SubPipeline { get; }
 
     /// <summary>
     /// The pipeline's interface, when the plan was compiled with the pipelines it may call
@@ -404,8 +416,10 @@ public sealed class PipelineCallResult
     internal static PipelineCallResult Failed(string pipelineId, string error) => new(pipelineId, false, error, ResultColumns.Empty, ResultValues.Empty);
 }
 
+/// <param name="SubPipelines">The runs a call of a sub-pipeline adds to (<see cref="PipelineCall.SubPipeline"/>).</param>
 internal readonly record struct PipelineCallRequest(
-    PipelineCall Call, RequestInputs? Given, RequestInputs CallerInputs, int Sequence, long Seed, long TimeMs, TimeSpan Budget, Core.Memory.RequestMemory Memory);
+    PipelineCall Call, RequestInputs? Given, RequestInputs CallerInputs, int Sequence, long Seed, long TimeMs, TimeSpan Budget, Core.Memory.RequestMemory Memory,
+    Execution.SubPipelineRuns? SubPipelines = null);
 
 internal interface IPipelineCalls
 {

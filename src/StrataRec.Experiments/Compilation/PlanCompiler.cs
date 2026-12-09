@@ -45,9 +45,10 @@ public static class PlanCompiler
     public static PlanCompilation Compile(PlanCompileRequest request, PlanEnvironment? environment = null, IPlanBindings? bindings = null)
     {
         var started = Stopwatch.GetTimestamp();
-        var view = PatchableView.Create(request.Pipeline, request.Catalog);
-        var compilation = new UnifiedCompilation(request, environment ?? new PlanEnvironment(), view, new DiagnosticBag(), buildPlan: true,
-            bindings ?? new UnloadedBindings()).Run();
+        var compilation = SubPipelines.Apply(request)
+            ? SubPipelines.Compile(request, environment ?? new PlanEnvironment(), bindings ?? new UnloadedBindings())
+            : new UnifiedCompilation(request, environment ?? new PlanEnvironment(), PatchableView.Create(request.Pipeline, request.Catalog), new DiagnosticBag(),
+                buildPlan: true, bindings ?? new UnloadedBindings()).Run();
         StrataRecMetrics.PlanCompileDuration.Record(
             Stopwatch.GetElapsedTime(started).TotalSeconds, new KeyValuePair<string, object?>(StrataRecTags.Pipeline, request.Pipeline.PipelineId));
         return compilation;
@@ -82,6 +83,14 @@ public static class PlanCompiler
         JsonObject? configOverride = null)
     {
         var diagnostics = new DiagnosticBag();
+        if (SubPipelines.Apply(request))
+        {
+            diagnostics.Error("CONFIG_OVERRIDE_SUB_PIPELINES", OverrideArtifact, OverridePointer,
+                $"Pipeline '{request.Pipeline.PipelineId}' has sub-pipelines, and a configuration override of such a pipeline is not supported.",
+                "force the arms of an experiment that makes the change (debug.force_arms), or run a workspace changed as the override would");
+            return new PlanCompilation { Diagnostics = diagnostics.Items, Report = UnifiedCompilation.EmptyReport };
+        }
+
         var view = PatchableView.Create(request.Pipeline, request.Catalog);
         var selected = new List<(string Layer, string Id, JsonObject Patch)>();
         foreach (var id in armIds)
@@ -384,7 +393,18 @@ public static class PlanCompiler
 
             var compile = new DiagnosticBag();
             var compiled = placements.Count == 0 ? UnifiedCompilation.WithoutExperiments(request) : UnifiedCompilation.With(request, placements);
-            var compilation = new UnifiedCompilation(compiled, environment, _view, compile, buildPlan: false, new UnloadedBindings()).Run();
+            PlanCompilation compilation;
+            if (SubPipelines.Apply(compiled))
+            {
+                // Its sub-pipelines' plans are what its calls of them are checked against.
+                compilation = SubPipelines.Compile(compiled, environment, new UnloadedBindings());
+                compile.AddRange(compilation.Diagnostics);
+            }
+            else
+            {
+                compilation = new UnifiedCompilation(compiled, environment, _view, compile, buildPlan: false, new UnloadedBindings()).Run();
+            }
+
             if (compile.HasErrors)
             {
                 foreach (var d in compile.Items)
@@ -473,6 +493,8 @@ internal sealed partial class UnifiedCompilation
         ValidateArmsIndependently = false,
         MaxCombinationsPerNode = r.MaxCombinationsPerNode,
         MaxCombinationsChecked = r.MaxCombinationsChecked,
+        SubPipeline = r.SubPipeline,
+        SubPipelinePlans = r.SubPipelinePlans,
     };
 
     public static PlanCompileRequest WithoutExperiments(PlanCompileRequest r) => new()
@@ -488,6 +510,8 @@ internal sealed partial class UnifiedCompilation
         MaxCombinationsPerNode = r.MaxCombinationsPerNode,
         MaxCombinationsChecked = r.MaxCombinationsChecked,
         Today = r.Today,
+        SubPipeline = r.SubPipeline,
+        SubPipelinePlans = r.SubPipelinePlans,
     };
 
     public PlanCompilation Run()
@@ -857,6 +881,8 @@ internal sealed partial class UnifiedCompilation
             Bindings = _request.Bindings,
             Tables = _request.Tables,
             Pipelines = _request.Pipelines,
+            SubPipeline = _request.SubPipeline,
+            SubPipelines = _request.SubPipelinePlans,
             ExtraColumns = columns,
             ExtraRequestColumns = requestColumns,
             ExtraParamSchema = paramSchema,

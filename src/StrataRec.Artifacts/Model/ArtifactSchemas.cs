@@ -325,7 +325,7 @@ public static class ArtifactSchemas
     private static JsonObject Pipeline(OperatorSchemaSource[] operators) => Export(typeof(PipelineArtifact), (context, schema) =>
     {
         schema = Describe(context, schema);
-        if (context.TypeInfo.Type == typeof(NodeSpec) && schema is JsonObject node)
+        if (context.TypeInfo.Type == typeof(NodeSpec) && schema is JsonObject node && !node.ContainsKey("$ref")) // a sub-pipeline's nodes refer to the pipeline's
         {
             AddOperators(node, operators);
         }
@@ -494,6 +494,15 @@ public static class ArtifactSchemas
         var sections = new JsonObject();
         AddSections(sections, pipeline, ExperimentArtifact.PipelineSections);
         AddSections(sections, catalog, ExperimentArtifact.CatalogSections);
+        var own = new JsonObject();
+        AddSections(own, Member(Member(Member(pipeline, "pipelines"), "additionalProperties"), "properties"), ExperimentArtifact.SubPipelineSections);
+        sections["pipelines"] = new JsonObject
+        {
+            ["description"] = "Patches of its sub-pipelines, by name: of their own columns, request_columns, nodes and log_taps. What they share with " +
+                              "the pipeline (params, funnel_groups, features) the pipeline's sections patch.",
+            ["type"] = "object",
+            ["additionalProperties"] = new JsonObject { ["type"] = "object", ["properties"] = own, ["additionalProperties"] = false },
+        };
         Member(Member(experiment, "properties"), "arms")["additionalProperties"] = new JsonObject
         {
             ["description"] = "An RFC 7396 merge patch of the pipeline and catalog: an object changes only the members it names, null deletes, " +

@@ -342,7 +342,7 @@ internal static class ExplainPlanCommand
         var called = new SortedSet<string>(StringComparer.Ordinal);
         foreach (var call in node.Calls)
         {
-            called.Add("pipeline:" + call.PipelineId);
+            called.Add((call.SubPipeline ? "sub-pipeline:" : "pipeline:") + call.PipelineId);
         }
 
         reads.AddRange(called);

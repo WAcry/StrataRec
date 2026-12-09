@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
@@ -151,6 +152,15 @@ public sealed class SchemaSources
     /// calls are checked when they are made (<see cref="OperatorCompileContext.TryCallPipeline"/>).
     /// </summary>
     public IPipelineDirectory? Pipelines { get; init; }
+
+    /// <summary>
+    /// The sub-pipeline of <see cref="Pipeline"/> compiled (<see cref="ExecutionPlan.SubPipeline"/>), whose taps log
+    /// under its name (<c>&lt;name&gt;/&lt;tap&gt;</c>); null for a pipeline.
+    /// </summary>
+    public string? SubPipeline { get; init; }
+
+    /// <summary>The plans of the pipeline's sub-pipelines, which its calls of them run (<see cref="ExecutionPlan.SubPipelines"/>).</summary>
+    public FrozenDictionary<string, ExecutionPlan>? SubPipelines { get; init; }
 }
 
 /// <summary>
@@ -818,7 +828,7 @@ public sealed partial class PlanBuilder
             MaxRows = spec.Rows?.MaxRows,
             Context = [.. context],
             Columns = [.. columns],
-            Schema = Logging.LogSchema.Create(tapId, [.. columnFields], [.. contextFields]),
+            Schema = Logging.LogSchema.Create(_sources?.SubPipeline is { } sub ? sub + "/" + tapId : tapId, [.. columnFields], [.. contextFields]),
             ReadOutputs = ToSortedArray(readOutputs),
             ReadFeatures = ToSortedArray(readFeatures),
             ReadContextFeatures = ToSortedArray(readContext),
@@ -2502,15 +2512,28 @@ public sealed partial class PlanBuilder
 
     private RequestSchema? _requestSchema;
 
-    private ImmutableArray<string> CalledPipelines()
+    private ImmutableArray<string> CalledPipelines(FrozenDictionary<string, ExecutionPlan> subPipelines, out bool callsSubPipelines)
     {
+        callsSubPipelines = false;
         var called = new SortedSet<string>(StringComparer.Ordinal);
         foreach (var node in _nodes)
         {
             foreach (var call in node.Calls)
             {
-                called.Add(call.PipelineId);
+                if (call.SubPipeline)
+                {
+                    callsSubPipelines = true;
+                }
+                else
+                {
+                    called.Add(call.PipelineId);
+                }
             }
+        }
+
+        foreach (var (_, plan) in subPipelines)
+        {
+            called.UnionWith(plan.Calls);
         }
 
         return [.. called];
@@ -2530,6 +2553,7 @@ public sealed partial class PlanBuilder
         LogPlan? log = null)
     {
         var schema = Schema;
+        var subPipelines = _sources?.SubPipelines ?? FrozenDictionary<string, ExecutionPlan>.Empty;
 
         log ??= LogPlan.Empty;
 
@@ -2576,7 +2600,10 @@ public sealed partial class PlanBuilder
             Warnings = _diagnostics.Items,
             CompileTime = _clock.Elapsed,
             RequestSchema = RequestInputSchema,
-            Calls = CalledPipelines(),
+            Calls = CalledPipelines(subPipelines, out var callsSubPipelines),
+            CallsSubPipelines = callsSubPipelines,
+            SubPipeline = _sources?.SubPipeline,
+            SubPipelines = subPipelines,
             ValuesIdentity = _clients?.ValuesIdentity(ReadSources()) ?? string.Empty,
         };
         _ = plan.Telemetry; // metric tags are built with the plan, not on its first request

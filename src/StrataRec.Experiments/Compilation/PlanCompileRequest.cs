@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Text.Json.Nodes;
 using StrataRec.Artifacts.Json;
 using StrataRec.Artifacts.Model;
@@ -61,6 +62,15 @@ public sealed class PlanCompileRequest
 
     /// <summary>How many days before <c>expires_at</c> an experiment is warned about.</summary>
     public const int ExpiryWarningDays = 14;
+
+    /// <summary>
+    /// The sub-pipeline this compiles (<see cref="ExecutionPlan.SubPipeline"/>), whose sections and its pipeline's shared
+    /// ones <see cref="Pipeline"/> holds; null for a pipeline.
+    /// </summary>
+    internal string? SubPipeline { get; init; }
+
+    /// <summary>The compiled sub-pipelines the pipeline's plan carries (<see cref="ExecutionPlan.SubPipelines"/>).</summary>
+    internal FrozenDictionary<string, ExecutionPlan>? SubPipelinePlans { get; init; }
 }
 
 /// <summary>

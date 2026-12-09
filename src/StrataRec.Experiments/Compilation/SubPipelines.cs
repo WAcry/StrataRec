@@ -1,0 +1,566 @@
+using System.Collections.Frozen;
+using System.Text.Json.Nodes;
+using StrataRec.Artifacts.Json;
+using StrataRec.Artifacts.Model;
+using StrataRec.Pipeline.Operators;
+using StrataRec.Pipeline.Planning;
+
+namespace StrataRec.Experiments.Compilation;
+
+/// <summary>
+/// Compiles a pipeline with sub-pipelines (<see cref="PipelineArtifact.Pipelines"/>): each sub-pipeline as a pipeline of
+/// its own sections and its pipeline's shared ones, with the experiments' arms cut to what reaches it, then the pipeline,
+/// whose calls of them are checked against what they compiled to. What a sub-pipeline's compile reports is moved to
+/// where its document has it, and reported once.
+/// </summary>
+internal sealed class SubPipelines : IPipelineDirectory
+{
+    private static readonly string[] OwnSections = [.. ExperimentArtifact.SubPipelineSections];
+
+    /// <summary>What it shares with its pipeline: an arm's patch of these reaches it too.</summary>
+    private static readonly string[] SharedSections = ["params", "param_schema", "funnel_groups", .. ExperimentArtifact.CatalogSections];
+
+    /// <summary>Warnings that a compile gives for what it alone does not use: the document's when none of its compiles uses it.</summary>
+    private static readonly string[] Unused = ["YIELD_UNUSED", "INTERACTION_REVIEW_UNUSED"];
+
+    private readonly PlanCompileRequest _document;
+    private readonly PlanEnvironment _environment;
+    private readonly IPlanBindings _bindings;
+    private readonly string _artifact;
+    private readonly Dictionary<string, SubPipelineArtifact> _declared;
+    private readonly SortedDictionary<string, PlanCompilation> _compiled = new(StringComparer.Ordinal);
+    private readonly List<string> _compiling = [];
+
+    private SubPipelines(PlanCompileRequest document, PlanEnvironment environment, IPlanBindings bindings)
+    {
+        _document = document;
+        _environment = environment;
+        _bindings = bindings;
+        _artifact = "pipeline:" + document.Pipeline.PipelineId;
+        _declared = document.Pipeline.Pipelines ?? [];
+    }
+
+    /// <summary>Whether <paramref name="request"/> is compiled here: its pipeline has sub-pipelines, or an arm patches some.</summary>
+    public static bool Apply(PlanCompileRequest request)
+    {
+        if (request.SubPipeline is null && request.Pipeline.Pipelines is { Count: > 0 })
+        {
+            return true;
+        }
+
+        foreach (var placement in request.Experiments)
+        {
+            foreach (var (_, patch) in placement.Experiment.Arms)
+            {
+                if (patch.ContainsKey("pipelines"))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    public static PlanCompilation Compile(PlanCompileRequest request, PlanEnvironment environment, IPlanBindings bindings)
+    {
+        var subs = new SubPipelines(request, environment, bindings);
+        var checks = new DiagnosticBag();
+        subs.Check(checks);
+        foreach (var name in subs.SortedNames())
+        {
+            subs.Find(name, request.Pipeline.PipelineId, environment);
+        }
+
+        Dictionary<string, ExecutionPlan>? plans = [];
+        foreach (var (name, compilation) in subs._compiled)
+        {
+            if (compilation.Plan is { } plan && plans is not null)
+            {
+                plans[name] = plan;
+            }
+            else
+            {
+                plans = null;
+            }
+        }
+
+        var owner = Request(request, Project(request.Experiments, null), request.Pipeline, request.Policy, null, subs,
+            plans?.ToFrozenDictionary(StringComparer.Ordinal));
+        var compiled = new UnifiedCompilation(owner, environment, PatchableView.Create(owner.Pipeline, owner.Catalog), new DiagnosticBag(), buildPlan: true,
+            bindings).Run();
+        if (compiled.Plan is { } built && plans is not null)
+        {
+            subs.CheckCalled(built, checks);
+        }
+
+        return subs.Merge(checks, compiled);
+    }
+
+    /// <summary>A sub-pipeline no node calls, in any variant, of the pipeline or of a sub-pipeline it calls, is a warning.</summary>
+    private void CheckCalled(ExecutionPlan plan, DiagnosticBag diagnostics)
+    {
+        var called = new HashSet<string>(StringComparer.Ordinal);
+        Calls(plan);
+        foreach (var name in SortedNames())
+        {
+            if (!called.Contains(name))
+            {
+                diagnostics.Warning("SUB_PIPELINE_UNUSED", _artifact, "/pipelines/" + JsonPointer.Escape(name),
+                    $"No node of pipeline '{_document.Pipeline.PipelineId}' calls sub-pipeline '{name}'.", $"call it from a node (\"pipeline\": \"{name}\"), or remove it");
+            }
+        }
+
+        void Calls(ExecutionPlan caller)
+        {
+            foreach (var node in caller.Nodes)
+            {
+                foreach (var call in node.Calls)
+                {
+                    if (call.SubPipeline && called.Add(call.PipelineId))
+                    {
+                        Calls(plan.SubPipelines[call.PipelineId]);
+                    }
+                }
+            }
+        }
+    }
+
+    public PipelineLookup Find(string pipelineId, string caller, PlanEnvironment environment)
+    {
+        if (!_declared.TryGetValue(pipelineId, out var body))
+        {
+            return _document.Pipelines?.Find(pipelineId, caller, environment) ?? new PipelineLookup(PipelineLookupStatus.Unchecked);
+        }
+
+        var at = _compiling.IndexOf(pipelineId);
+        if (at >= 0)
+        {
+            return new PipelineLookup(PipelineLookupStatus.Cycle, Detail: string.Join(" → ", _compiling[at..]) + " → " + pipelineId, SubPipeline: true);
+        }
+
+        if (!_compiled.TryGetValue(pipelineId, out var compilation))
+        {
+            _compiling.Add(pipelineId);
+            try
+            {
+                compilation = CompileBody(pipelineId, body);
+            }
+            finally
+            {
+                _compiling.RemoveAt(_compiling.Count - 1);
+            }
+
+            _compiled[pipelineId] = compilation;
+        }
+
+        return compilation.Plan is { } plan
+            ? new PipelineLookup(PipelineLookupStatus.Known, PipelineInterface.Of(plan), SubPipeline: true)
+            : new PipelineLookup(PipelineLookupStatus.Failed, SubPipeline: true);
+    }
+
+    private List<string> SortedNames()
+    {
+        var names = new List<string>(_declared.Keys);
+        names.Sort(StringComparer.Ordinal);
+        return names;
+    }
+
+    /// <summary>What the document says of its sub-pipelines that no compile of one of them sees: their names, and what the arms patch.</summary>
+    private void Check(DiagnosticBag diagnostics)
+    {
+        foreach (var name in SortedNames())
+        {
+            if (!ArmAnalyzer.IsValidId(name))
+            {
+                diagnostics.Error("BAD_ID", _artifact, "/pipelines/" + JsonPointer.Escape(name), $"'{name}' is not a valid sub-pipeline name.",
+                    "names start with a letter or '_' and contain letters, digits, '_', '.' or '-'");
+            }
+        }
+
+        foreach (var placement in _document.Experiments)
+        {
+            var e = placement.Experiment;
+            foreach (var (arm, patch) in e.Arms)
+            {
+                if (!patch.TryGetPropertyValue("pipelines", out var node))
+                {
+                    continue;
+                }
+
+                var artifact = "experiment:" + e.ExperimentId;
+                var at = "/arms/" + JsonPointer.Escape(arm) + "/pipelines";
+                if (node is not JsonObject named)
+                {
+                    diagnostics.Error("SUB_PIPELINE_PATCH", artifact, at, "An arm patches sub-pipelines by name: 'pipelines' is an object.",
+                        "write { \"<sub-pipeline>\": { \"nodes\": { ... } } }");
+                    continue;
+                }
+
+                foreach (var (name, value) in named)
+                {
+                    var under = at + "/" + JsonPointer.Escape(name);
+                    if (!_declared.ContainsKey(name))
+                    {
+                        diagnostics.Error("SUB_PIPELINE_UNKNOWN", artifact, under, $"Pipeline '{_document.Pipeline.PipelineId}' has no sub-pipeline '{name}'.",
+                            NameSuggestions.DidYouMean(name, _declared.Keys) ?? "declare it under 'pipelines' of the pipeline: an arm patches sub-pipelines, it does not add them");
+                    }
+                    else if (value is not JsonObject sections)
+                    {
+                        diagnostics.Error("SUB_PIPELINE_PATCH", artifact, under, $"An arm patches sub-pipeline '{name}'; it does not delete or replace it.",
+                            "patch its columns, request_columns, nodes or log_taps");
+                    }
+                    else
+                    {
+                        foreach (var (section, _) in sections)
+                        {
+                            if (Array.IndexOf(OwnSections, section) < 0)
+                            {
+                                diagnostics.Error("SUB_PIPELINE_PATCH", artifact, under + "/" + JsonPointer.Escape(section),
+                                    $"'{section}' of sub-pipeline '{name}' is not patched by experiments.",
+                                    "patch its columns, request_columns, nodes or log_taps; its request_schema, entity_key_type and output are what its callers rely on");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private PlanCompilation CompileBody(string name, SubPipelineArtifact body)
+    {
+        var owner = _document.Pipeline;
+        var checks = new DiagnosticBag();
+        var inputs = new Dictionary<string, RequestFieldSpec>(owner.RequestSchema);
+        foreach (var (input, spec) in body.RequestSchema)
+        {
+            if (!inputs.TryAdd(input, spec))
+            {
+                checks.Error("SUB_PIPELINE_INPUT", _artifact, "/pipelines/" + JsonPointer.Escape(name) + "/request_schema/" + JsonPointer.Escape(input),
+                    $"'{input}' is an input of pipeline '{owner.PipelineId}', which sub-pipeline '{name}' reads without declaring it.", "remove it here");
+            }
+        }
+
+        var pipeline = new PipelineArtifact
+        {
+            PipelineId = owner.PipelineId,
+            Description = body.Description,
+            EntityKeyType = body.EntityKeyType ?? owner.EntityKeyType,
+            RequestSchema = inputs,
+            Columns = body.Columns,
+            RequestColumns = body.RequestColumns,
+            ParamSchema = owner.ParamSchema,
+            Params = owner.Params,
+            Nodes = body.Nodes,
+            FunnelGroups = owner.FunnelGroups,
+            LogTaps = body.LogTaps,
+            Output = body.Output,
+        };
+        var request = Request(_document, Project(_document.Experiments, name), pipeline, Policy(name), name, this);
+        var compilation = new UnifiedCompilation(request, _environment, PatchableView.Create(pipeline, request.Catalog), new DiagnosticBag(), buildPlan: true,
+            _bindings).Run();
+        var moved = new List<ConfigDiagnostic>(checks.Items);
+        foreach (var d in compilation.Diagnostics)
+        {
+            moved.Add(Move(d, name, body));
+        }
+
+        return new PlanCompilation
+        {
+            Plan = checks.HasErrors ? null : compilation.Plan,
+            Diagnostics = moved,
+            Requires = compilation.Requires,
+            Report = Move(compilation.Report, name, body),
+        };
+    }
+
+    private static PlanCompileRequest Request(
+        PlanCompileRequest document, IReadOnlyList<ExperimentPlacement> experiments, PipelineArtifact pipeline, PolicyArtifact policy, string? subPipeline,
+        IPipelineDirectory pipelines, FrozenDictionary<string, ExecutionPlan>? plans = null) => new()
+    {
+        Pipeline = pipeline,
+        Catalog = document.Catalog,
+        Bindings = document.Bindings,
+        Tables = document.Tables,
+        Pipelines = pipelines,
+        Policy = policy,
+        Experiments = experiments,
+        ManifestId = document.ManifestId,
+        ArtifactIds = document.ArtifactIds,
+        ValidateArmsIndependently = document.ValidateArmsIndependently,
+        MaxCombinationsPerNode = document.MaxCombinationsPerNode,
+        MaxCombinationsChecked = document.MaxCombinationsChecked,
+        Today = document.Today,
+        SubPipeline = subPipeline,
+        SubPipelinePlans = plans,
+    };
+
+    /// <summary>The experiments with each arm cut to what reaches <paramref name="name"/>, or to the pipeline's own sections for null.</summary>
+    private static List<ExperimentPlacement> Project(IReadOnlyList<ExperimentPlacement> placements, string? name)
+    {
+        var projected = new List<ExperimentPlacement>(placements.Count);
+        foreach (var placement in placements)
+        {
+            var e = placement.Experiment;
+            var arms = new Dictionary<string, JsonObject>(e.Arms.Count, StringComparer.Ordinal);
+            foreach (var (arm, patch) in e.Arms)
+            {
+                var cut = new JsonObject();
+                foreach (var (section, value) in patch)
+                {
+                    if (section == "pipelines")
+                    {
+                        if (name is not null && value is JsonObject named && named[name] is JsonObject own)
+                        {
+                            foreach (var (part, patched) in own)
+                            {
+                                if (Array.IndexOf(OwnSections, part) >= 0)
+                                {
+                                    cut[part] = patched?.DeepClone();
+                                }
+                            }
+                        }
+                    }
+                    else if (name is null || Array.IndexOf(SharedSections, section) >= 0)
+                    {
+                        cut[section] = value?.DeepClone();
+                    }
+                }
+
+                arms[arm] = cut;
+            }
+
+            projected.Add(placement with
+            {
+                Experiment = new ExperimentArtifact
+                {
+                    ExperimentId = e.ExperimentId,
+                    PipelineId = e.PipelineId,
+                    Owner = e.Owner,
+                    Description = e.Description,
+                    ExpiresAt = e.ExpiresAt,
+                    Arms = arms,
+                    ReviewedInteractions = e.ReviewedInteractions,
+                },
+            });
+        }
+
+        return projected;
+    }
+
+    /// <summary>The owners of what reaches sub-pipeline <paramref name="name"/>, at its paths.</summary>
+    private PolicyArtifact Policy(string name)
+    {
+        var owners = new Dictionary<JsonPointer, List<string>>();
+        foreach (var (prefix, teams) in _document.Policy.Owners)
+        {
+            var tokens = prefix.Tokens;
+            if (tokens.IsEmpty || Array.IndexOf(SharedSections, tokens[0]) >= 0)
+            {
+                owners[prefix] = teams;
+            }
+            else if (tokens[0] == "pipelines" && (tokens.Length == 1 || tokens[1] == name))
+            {
+                owners[JsonPointer.Create(tokens.Length <= 2 ? [] : tokens[2..])] = teams;
+            }
+        }
+
+        return new PolicyArtifact { Owners = owners };
+    }
+
+    /// <summary>Where a sub-pipeline's compile found <paramref name="d"/> in its document: its own sections are under <c>pipelines.&lt;name&gt;</c>.</summary>
+    private ConfigDiagnostic Move(ConfigDiagnostic d, string name, SubPipelineArtifact body)
+    {
+        if (d.Artifact == _artifact)
+        {
+            return d with { Pointer = Within(d.Pointer, name, body) };
+        }
+
+        if (d.Artifact.StartsWith("experiment:", StringComparison.Ordinal) && d.Pointer.StartsWith("/arms/", StringComparison.Ordinal))
+        {
+            var end = d.Pointer.IndexOf('/', "/arms/".Length);
+            return end < 0 ? d : d with { Pointer = d.Pointer[..end] + Within(d.Pointer[end..], name, body) };
+        }
+
+        return d;
+    }
+
+    private static string Within(string pointer, string name, SubPipelineArtifact body)
+    {
+        if (!JsonPointer.TryParse(pointer, out var parsed))
+        {
+            return pointer;
+        }
+
+        var tokens = parsed.Tokens;
+        if (!tokens.IsEmpty && (Array.IndexOf(SharedSections, tokens[0]) >= 0
+            || (tokens[0] == "request_schema" && tokens.Length > 1 && !body.RequestSchema.ContainsKey(tokens[1]))))
+        {
+            return pointer;
+        }
+
+        return "/pipelines/" + JsonPointer.Escape(name) + pointer;
+    }
+
+    private PlanReport Move(PlanReport report, string name, SubPipelineArtifact body)
+    {
+        var nodes = new List<NodeVariantReport>(report.Nodes.Count);
+        foreach (var node in report.Nodes)
+        {
+            nodes.Add(node with { NodeId = name + "/" + node.NodeId });
+        }
+
+        var arms = new List<ArmReport>(report.Arms.Count);
+        foreach (var arm in report.Arms)
+        {
+            var paths = new List<string>(arm.Paths.Count);
+            foreach (var path in arm.Paths)
+            {
+                paths.Add(MoveText(path, name, body));
+            }
+
+            var touched = new List<string>(arm.Nodes.Count);
+            foreach (var node in arm.Nodes)
+            {
+                touched.Add(name + "/" + node);
+            }
+
+            arms.Add(arm with { Paths = paths, Nodes = touched });
+        }
+
+        var yields = new List<YieldReport>(report.Yields.Count);
+        foreach (var y in report.Yields)
+        {
+            var resolves = new List<string>(y.Resolves.Count);
+            foreach (var text in y.Resolves)
+            {
+                resolves.Add(MoveText(text, name, body));
+            }
+
+            yields.Add(y with { Resolves = resolves });
+        }
+
+        return new PlanReport
+        {
+            Nodes = nodes,
+            Arms = arms,
+            CombinationsChecked = report.CombinationsChecked,
+            CombinationCheckExhaustive = report.CombinationCheckExhaustive,
+            Yields = yields,
+        };
+    }
+
+    /// <summary>A report's text with a pointer in it (<c>add /nodes/x</c>, <c>VARIANT /nodes/x</c>), the pointer moved.</summary>
+    private static string MoveText(string text, string name, SubPipelineArtifact body)
+    {
+        var at = text.StartsWith('/') ? 0 : text.IndexOf(" /", StringComparison.Ordinal) + 1;
+        if (at < 0 || (at == 0 && !text.StartsWith('/')))
+        {
+            return text;
+        }
+
+        var end = text.IndexOf(' ', at);
+        var pointer = end < 0 ? text[at..] : text[at..end];
+        return text[..at] + Within(pointer, name, body) + (end < 0 ? string.Empty : text[end..]);
+    }
+
+    private PlanCompilation Merge(DiagnosticBag checks, PlanCompilation owner)
+    {
+        var compilations = new List<PlanCompilation>(_compiled.Count + 1) { owner };
+        compilations.AddRange(_compiled.Values);
+
+        // A warning of what one compile does not use is the document's when every compile gives it.
+        var unused = new Dictionary<ConfigDiagnostic, int>();
+        foreach (var compilation in compilations)
+        {
+            var seen = new HashSet<ConfigDiagnostic>();
+            foreach (var d in compilation.Diagnostics)
+            {
+                if (Array.IndexOf(Unused, d.Code) >= 0 && seen.Add(d))
+                {
+                    unused[d] = unused.GetValueOrDefault(d) + 1;
+                }
+            }
+        }
+
+        var diagnostics = new DiagnosticBag();
+        var reported = new HashSet<ConfigDiagnostic>();
+        foreach (var d in checks.Items)
+        {
+            Report(d);
+        }
+
+        var requires = new SortedSet<string>(StringComparer.Ordinal);
+        var arms = new Dictionary<string, (ArmReport Report, SortedSet<string> Paths, SortedSet<string> Leaves, SortedSet<string> Nodes, SortedSet<string> Owners)>(StringComparer.Ordinal);
+        var yields = new Dictionary<(string, string), SortedSet<string>>();
+        var nodes = new List<NodeVariantReport>();
+        var combinations = 0;
+        var exhaustive = true;
+        foreach (var compilation in compilations)
+        {
+            foreach (var d in compilation.Diagnostics)
+            {
+                if (Array.IndexOf(Unused, d.Code) < 0 || unused[d] == compilations.Count)
+                {
+                    Report(d);
+                }
+            }
+
+            requires.UnionWith(compilation.Requires);
+            nodes.AddRange(compilation.Report.Nodes);
+            combinations += compilation.Report.CombinationsChecked;
+            exhaustive &= compilation.Report.CombinationCheckExhaustive;
+            foreach (var arm in compilation.Report.Arms)
+            {
+                if (!arms.TryGetValue(arm.Id, out var merged))
+                {
+                    arms[arm.Id] = merged = (arm, new(StringComparer.Ordinal), new(StringComparer.Ordinal), new(StringComparer.Ordinal), new(StringComparer.Ordinal));
+                }
+
+                merged.Paths.UnionWith(arm.Paths);
+                merged.Leaves.UnionWith(arm.ParamLeaves);
+                merged.Nodes.UnionWith(arm.Nodes);
+                merged.Owners.UnionWith(arm.Owners);
+            }
+
+            foreach (var y in compilation.Report.Yields)
+            {
+                if (!yields.TryGetValue((y.Experiment, y.To), out var resolves))
+                {
+                    yields[(y.Experiment, y.To)] = resolves = new SortedSet<string>(StringComparer.Ordinal);
+                }
+
+                resolves.UnionWith(y.Resolves);
+            }
+        }
+
+        var armReports = new List<ArmReport>(arms.Count);
+        foreach (var arm in owner.Report.Arms)
+        {
+            var (report, paths, leaves, touched, owners) = arms[arm.Id];
+            armReports.Add(report with { Paths = [.. paths], ParamLeaves = [.. leaves], Nodes = [.. touched], Owners = [.. owners] });
+        }
+
+        var yieldReports = new List<YieldReport>(yields.Count);
+        foreach (var y in owner.Report.Yields)
+        {
+            yieldReports.Add(y with { Resolves = [.. yields[(y.Experiment, y.To)]] });
+        }
+
+        return new PlanCompilation
+        {
+            Plan = diagnostics.HasErrors ? null : owner.Plan,
+            Diagnostics = diagnostics.Items,
+            Requires = [.. requires],
+            Report = new PlanReport { Nodes = nodes, Arms = armReports, CombinationsChecked = combinations, CombinationCheckExhaustive = exhaustive, Yields = yieldReports },
+        };
+
+        void Report(ConfigDiagnostic d)
+        {
+            if (reported.Add(d))
+            {
+                diagnostics.Add(d);
+            }
+        }
+    }
+}

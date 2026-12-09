@@ -1,6 +1,7 @@
 using System.Threading.Channels;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using StrataRec.Artifacts.Json;
 using StrataRec.Artifacts.Model;
 using StrataRec.Artifacts.Storage;
 using StrataRec.Core.Diagnostics;
@@ -431,31 +432,40 @@ internal sealed partial class StrataRecReleases : IHostedLifecycleService, IAsyn
         }
 
         var reported = new HashSet<(string, string)>();
-        foreach (var node in loaded.Plan.Nodes)
+        var plans = new List<(ExecutionPlan Plan, string At)> { (loaded.Plan, string.Empty) };
+        foreach (var (name, sub) in loaded.Plan.SubPipelines)
         {
-            foreach (var call in node.Calls)
-            {
-                var called = call.PipelineId;
-                if (only is not null && called != only)
-                {
-                    continue;
-                }
+            plans.Add((sub, "/pipelines/" + JsonPointer.Escape(name)));
+        }
 
-                var pointer = node.Pointer + "/config" + call.ConfigKey;
-                if (!_served.Contains(called))
+        foreach (var (plan, at) in plans)
+        {
+            foreach (var node in plan.Nodes)
+            {
+                foreach (var call in node.Calls)
                 {
-                    if (reported.Add((pointer, called)))
+                    var called = call.PipelineId;
+                    if (call.SubPipeline || (only is not null && called != only))
                     {
-                        diagnostics.Add(new ConfigDiagnostic(notServed, "RELEASE_CALLED_NOT_SERVED", PipelineLabel(pipelineId), pointer,
-                            $"Node '{node.NodeId}' of pipeline '{pipelineId}' calls '{called}', which this host does not serve: every such call fails.",
-                            $"add '{called}' to StrataRecOptions.Pipelines and publish its manifest for environment '{_environment}'"));
+                        continue;
                     }
-                }
-                else if (_engine.TryGetPipeline(called, out var served) && call.MismatchOf(served.Plan) is { } mismatch && reported.Add((pointer, mismatch)))
-                {
-                    diagnostics.Warning("RELEASE_CALL_MISMATCH", PipelineLabel(pipelineId), pointer,
-                        $"Node '{node.NodeId}' of pipeline '{pipelineId}' calls '{called}', which it does not fit as served: {mismatch}. Every such call fails.",
-                        $"release '{pipelineId}' and '{called}' so that they agree");
+
+                    var pointer = at + node.Pointer + "/config" + call.ConfigKey;
+                    if (!_served.Contains(called))
+                    {
+                        if (reported.Add((pointer, called)))
+                        {
+                            diagnostics.Add(new ConfigDiagnostic(notServed, "RELEASE_CALLED_NOT_SERVED", PipelineLabel(pipelineId), pointer,
+                                $"Node '{node.NodeId}' of pipeline '{pipelineId}' calls '{called}', which this host does not serve: every such call fails.",
+                                $"add '{called}' to StrataRecOptions.Pipelines and publish its manifest for environment '{_environment}'"));
+                        }
+                    }
+                    else if (_engine.TryGetPipeline(called, out var served) && call.MismatchOf(served.Plan) is { } mismatch && reported.Add((pointer, mismatch)))
+                    {
+                        diagnostics.Warning("RELEASE_CALL_MISMATCH", PipelineLabel(pipelineId), pointer,
+                            $"Node '{node.NodeId}' of pipeline '{pipelineId}' calls '{called}', which it does not fit as served: {mismatch}. Every such call fails.",
+                            $"release '{pipelineId}' and '{called}' so that they agree");
+                    }
                 }
             }
         }

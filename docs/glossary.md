@@ -23,6 +23,7 @@
 | 术语（文档 / 代码） | 在这里指什么 | 不要写成 / 区别于 |
 | --- | --- | --- |
 | 流水线 / pipeline | 一份配置（`pipelines/*.jsonc`）描述的一次推荐流程：节点、列、参数、输出 | 禁：workflow。不叫 flow、DAG：它是按 `order` 排的一条线，不是图 |
+| 子流水线 / sub-pipeline（`pipelines`） | 写在一条流水线里、和它一起发布和做实验的流水线：它的节点按名字调用它，它用这条流水线的参数、请求输入和臂，日志记在这条流水线名下 | 不叫 flow、subflow、inner pipeline |
 | 计划 / plan（`ExecutionPlan`） | 一条流水线连同它在这次发布里的所有实验，编译一次得到的不可变结果，所有请求共用。强调它包含所有臂组合时说“统一计划” | 区别于流水线（配置）；不叫 graph、program |
 | 加载 / load | 把一次发布（工作区或 manifest）编译成计划并换上。加载期做完所有解析和校验；请求期不解析配置、不按名字查找 | 不叫 deploy、init、warm-up |
 | 节点 / node | 流水线里的一步：一个算子、它的配置、`when`、`where`、`timeout_ms`、`on_failure` | 禁：stage。不叫 step、task（解释里的一步 `ExplainStep` 是另一回事） |

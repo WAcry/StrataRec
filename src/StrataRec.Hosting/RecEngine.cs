@@ -226,7 +226,7 @@ public sealed class DebugOptions
 /// <param name="Caller">The pipeline whose node called.</param>
 /// <param name="Node">The node that called.</param>
 /// <param name="Sequence">The call's place among the calls the node made in its run, from 0.</param>
-/// <param name="PipelineId">The pipeline called.</param>
+/// <param name="PipelineId">The pipeline called; a sub-pipeline of the caller's pipeline as <c>home[organic]</c>.</param>
 /// <param name="Error">Why the call failed: the pipeline is not served, does not fit the call, rejected its inputs, failed, or had no time.</param>
 /// <param name="Arms">The arms the called run ran; empty when it did not run.</param>
 /// <param name="Trace">The called run's node outcomes; empty when it did not run.</param>
@@ -1063,7 +1063,7 @@ public sealed partial class RecEngine : IRecEngine, IAsyncDisposable, IDisposabl
             WriteLogs = WritesLogs(request),
             ExplainIds = request.Debug?.ExplainIds,
             OnRecording = runs is null ? null : runs.Add,
-            Calls = pipeline.Plan.Calls.IsEmpty ? null : new RunCalls(calls ??= new RequestCalls(this, request, reads), pipeline.Plan.PipelineId, 0),
+            Calls = !MakesCalls(pipeline.Plan) ? null : new RunCalls(calls ??= new RequestCalls(this, request, reads), pipeline.Plan.PipelineId, 0),
             Reads = reads,
             OnEnd = pipeline.Bindings.Join(), // last: the executor, called next, ends it on every outcome
         }, cancellationToken);

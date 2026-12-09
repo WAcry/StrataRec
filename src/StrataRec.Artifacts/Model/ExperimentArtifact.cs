@@ -16,6 +16,12 @@ public sealed class ExperimentArtifact
     /// <summary>The sections of the patchable view that come from the feature catalog, after the pipeline's.</summary>
     public static IReadOnlyList<string> CatalogSections { get; } = new[] { "features", "derived_features" };
 
+    /// <summary>
+    /// The sections of a sub-pipeline an arm patches, under <c>pipelines.&lt;name&gt;</c>: its own. What it shares with
+    /// its pipeline (parameters, funnel groups, features) the pipeline's sections patch.
+    /// </summary>
+    public static IReadOnlyList<string> SubPipelineSections { get; } = new[] { "columns", "request_columns", "nodes", "log_taps" };
+
     public required string ExperimentId { get; init; }
 
     public required string PipelineId { get; init; }
