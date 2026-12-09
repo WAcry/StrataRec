@@ -2512,6 +2512,40 @@ public sealed partial class PlanBuilder
 
     private RequestSchema? _requestSchema;
 
+    /// <summary>
+    /// The sub-pipelines a node calls, in any variant, of the pipeline or of a sub-pipeline it calls: the others run in no
+    /// request, so what they read or call is not the plan's.
+    /// </summary>
+    private FrozenDictionary<string, ExecutionPlan> CalledSubPipelines()
+    {
+        if (_sources?.SubPipelines is not { Count: > 0 } declared)
+        {
+            return FrozenDictionary<string, ExecutionPlan>.Empty;
+        }
+
+        var reached = new Dictionary<string, ExecutionPlan>(StringComparer.Ordinal);
+        foreach (var node in _nodes)
+        {
+            Reach(node);
+        }
+
+        return reached.ToFrozenDictionary(StringComparer.Ordinal);
+
+        void Reach(CompiledNode node)
+        {
+            foreach (var call in node.Calls)
+            {
+                if (call.SubPipeline && declared.TryGetValue(call.PipelineId, out var plan) && reached.TryAdd(call.PipelineId, plan))
+                {
+                    foreach (var under in plan.Nodes)
+                    {
+                        Reach(under);
+                    }
+                }
+            }
+        }
+    }
+
     private ImmutableArray<string> CalledPipelines(FrozenDictionary<string, ExecutionPlan> subPipelines, out bool callsSubPipelines)
     {
         callsSubPipelines = false;
@@ -2522,7 +2556,7 @@ public sealed partial class PlanBuilder
             {
                 if (call.SubPipeline)
                 {
-                    callsSubPipelines = true;
+                    callsSubPipelines = true; // also in a sub-pipeline's plan, whose calls of the others its pipeline's plan runs
                 }
                 else
                 {
@@ -2553,7 +2587,7 @@ public sealed partial class PlanBuilder
         LogPlan? log = null)
     {
         var schema = Schema;
-        var subPipelines = _sources?.SubPipelines ?? FrozenDictionary<string, ExecutionPlan>.Empty;
+        var subPipelines = CalledSubPipelines();
 
         log ??= LogPlan.Empty;
 
@@ -2597,7 +2631,6 @@ public sealed partial class PlanBuilder
             Experiments = experiments,
             Arms = arms,
             Yields = ArmYields.Create(experiments, arms),
-            Warnings = _diagnostics.Items,
             CompileTime = _clock.Elapsed,
             RequestSchema = RequestInputSchema,
             Calls = CalledPipelines(subPipelines, out var callsSubPipelines),

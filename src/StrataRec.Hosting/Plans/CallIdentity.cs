@@ -35,17 +35,12 @@ internal sealed class CallIdentity
     public static CallIdentity Of(PlanCompileRequest source, ExecutionPlan plan)
     {
         var features = new JsonObject();
-        foreach (var feature in plan.Features.Features)
+        AddFeatures(plan);
+        JsonObject? subPipelines = null; // what they read is the pipeline's: a binding only one of them uses changes its results
+        foreach (var (name, sub) in plan.SubPipelines)
         {
-            var name = feature.Definition.Name;
-            if (source.Catalog.Features.TryGetValue(name, out var fetched))
-            {
-                features[name] = ArtifactSerializer.ToNode(fetched);
-            }
-            else if (source.Catalog.DerivedFeatures.TryGetValue(name, out var derived))
-            {
-                features[name] = ArtifactSerializer.ToNode(derived);
-            }
+            AddFeatures(sub);
+            (subPipelines ??= new JsonObject())[name] = sub.ValuesIdentity;
         }
 
         var tables = new JsonArray();
@@ -54,14 +49,20 @@ internal sealed class CallIdentity
             tables.Add(ArtifactSerializer.ToNode(table));
         }
 
-        var baseline = JsonDigest.Of(new JsonObject
+        var identity = new JsonObject
         {
             ["pipeline"] = ArtifactSerializer.ToNode(source.Pipeline),
             ["entities"] = ArtifactSerializer.ToNode(source.Catalog.Entities),
             ["features"] = features,
             ["tables"] = tables,
             ["values"] = plan.ValuesIdentity,
-        });
+        };
+        if (subPipelines is not null)
+        {
+            identity["sub_pipeline_values"] = subPipelines;
+        }
+
+        var baseline = JsonDigest.Of(identity);
 
         var experiments = new string[plan.Experiments.Length];
         foreach (var experiment in plan.Experiments)
@@ -78,6 +79,32 @@ internal sealed class CallIdentity
         }
 
         var shape = PipelineInterface.Of(plan);
+        return new CallIdentity(baseline, experiments, shape, ShapeHashOf(shape));
+
+        void AddFeatures(ExecutionPlan read)
+        {
+            foreach (var feature in read.Features.Features)
+            {
+                var name = feature.Definition.Name;
+                if (features.ContainsKey(name))
+                {
+                    continue;
+                }
+
+                if (source.Catalog.Features.TryGetValue(name, out var fetched))
+                {
+                    features[name] = ArtifactSerializer.ToNode(fetched);
+                }
+                else if (source.Catalog.DerivedFeatures.TryGetValue(name, out var derived))
+                {
+                    features[name] = ArtifactSerializer.ToNode(derived);
+                }
+            }
+        }
+    }
+
+    private static long ShapeHashOf(PipelineInterface shape)
+    {
         var hash = default(StableHash.Builder);
         try
         {
@@ -96,7 +123,7 @@ internal sealed class CallIdentity
                 hash.Add(value.Type.ToString());
             }
 
-            return new CallIdentity(baseline, experiments, shape, unchecked((long)hash.Finish()));
+            return unchecked((long)hash.Finish());
         }
         finally
         {

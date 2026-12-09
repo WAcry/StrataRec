@@ -277,8 +277,6 @@ public sealed class ExecutionPlan
     /// </summary>
     public ArmYields Yields { get; init; } = ArmYields.None;
 
-    public IReadOnlyList<ConfigDiagnostic> Warnings { get; init; } = Array.Empty<ConfigDiagnostic>();
-
     public TimeSpan CompileTime { get; init; }
 
     /// <summary>
@@ -296,7 +294,10 @@ public sealed class ExecutionPlan
     /// </summary>
     public string? SubPipeline { get; init; }
 
-    /// <summary>The plans of the pipeline's sub-pipelines by name, compiled with its own; empty in a sub-pipeline's plan.</summary>
+    /// <summary>
+    /// The plans of the pipeline's sub-pipelines that its nodes call, directly or through one another, by name; empty in a
+    /// sub-pipeline's plan.
+    /// </summary>
     public FrozenDictionary<string, ExecutionPlan> SubPipelines { get; init; } = FrozenDictionary<string, ExecutionPlan>.Empty;
 
     /// <summary>

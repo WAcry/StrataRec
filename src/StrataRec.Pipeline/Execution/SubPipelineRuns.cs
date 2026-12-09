@@ -31,7 +31,10 @@ internal sealed class SubPipelineRuns(ExecutionPlan plan, RequestArms arms, bool
 
             for (var i = 0; i < ranTriggered.Length; i++)
             {
-                triggered[i] |= ranTriggered[i];
+                if (ranTriggered[i])
+                {
+                    triggered[i] = true; // only set: the pipeline's run sets bits of the same array without the lock
+                }
             }
 
             if (batches is not null)
@@ -41,15 +44,13 @@ internal sealed class SubPipelineRuns(ExecutionPlan plan, RequestArms arms, bool
         }
     }
 
-    /// <summary>The batches given so far; nothing is taken from here on.</summary>
+    /// <summary>The batches given before the first call; nothing is taken from then on.</summary>
     public List<Logging.LogBatch>? Close()
     {
         lock (_gate)
         {
             _closed = true;
-            var batches = _batches;
-            _batches = null;
-            return batches;
+            return _batches;
         }
     }
 }

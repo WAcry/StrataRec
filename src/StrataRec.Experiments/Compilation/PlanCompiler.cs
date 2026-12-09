@@ -82,15 +82,30 @@ public static class PlanCompiler
         PlanCompileRequest request, IReadOnlyList<string> armIds, PlanEnvironment? environment = null, IPlanBindings? bindings = null,
         JsonObject? configOverride = null)
     {
-        var diagnostics = new DiagnosticBag();
-        if (SubPipelines.Apply(request))
+        environment ??= new PlanEnvironment();
+        bindings ??= new UnloadedBindings();
+        if (!SubPipelines.Apply(request))
         {
-            diagnostics.Error("CONFIG_OVERRIDE_SUB_PIPELINES", OverrideArtifact, OverridePointer,
-                $"Pipeline '{request.Pipeline.PipelineId}' has sub-pipelines, and a configuration override of such a pipeline is not supported.",
-                "force the arms of an experiment that makes the change (debug.force_arms), or run a workspace changed as the override would");
-            return new PlanCompilation { Diagnostics = diagnostics.Items, Report = UnifiedCompilation.EmptyReport };
+            return Merged(request, armIds, environment, bindings, configOverride);
         }
 
+        if (configOverride is null)
+        {
+            return SubPipelines.Compile(request, environment, bindings, armIds);
+        }
+
+        var refused = new DiagnosticBag();
+        refused.Error("CONFIG_OVERRIDE_SUB_PIPELINES", OverrideArtifact, OverridePointer,
+            $"Pipeline '{request.Pipeline.PipelineId}' has sub-pipelines, and a configuration override of such a pipeline is not supported.",
+            "force the arms of an experiment that makes the change (debug.force_arms), or run a workspace changed as the override would");
+        return new PlanCompilation { Diagnostics = refused.Items, Report = UnifiedCompilation.EmptyReport };
+    }
+
+    /// <summary><see cref="CompileMerged"/> of one pipeline: with sub-pipelines, of each of them and then of the pipeline.</summary>
+    internal static PlanCompilation Merged(
+        PlanCompileRequest request, IReadOnlyList<string> armIds, PlanEnvironment environment, IPlanBindings bindings, JsonObject? configOverride)
+    {
+        var diagnostics = new DiagnosticBag();
         var view = PatchableView.Create(request.Pipeline, request.Catalog);
         var selected = new List<(string Layer, string Id, JsonObject Patch)>();
         foreach (var id in armIds)
@@ -192,7 +207,7 @@ public static class PlanCompiler
 
         var plain = UnifiedCompilation.WithoutExperiments(request);
         var start = diagnostics.Count;
-        var compilation = new UnifiedCompilation(plain, environment ?? new PlanEnvironment(), view, diagnostics, buildPlan: true, bindings ?? new UnloadedBindings()).Run();
+        var compilation = new UnifiedCompilation(plain, environment, view, diagnostics, buildPlan: true, bindings).Run();
         if (checkedOverride is not null && diagnostics.Count > start)
         {
             // The compilation's diagnostics are the bag's: moved in place, they are what it reports.

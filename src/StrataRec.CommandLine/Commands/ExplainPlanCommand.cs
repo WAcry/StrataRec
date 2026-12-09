@@ -104,11 +104,11 @@ internal static class ExplainPlanCommand
 
         if (format == "json")
         {
-            output.WriteLine(Output.ToJson(json => WriteJson(json, plan, compilation.Report, selected)));
+            output.WriteLine(Output.ToJson(json => WriteJson(json, plan, compilation.Report, compilation.Diagnostics, selected)));
         }
         else
         {
-            WriteText(output, plan, compilation.Report, selected, reference.Locator());
+            WriteText(output, plan, compilation.Report, compilation.Diagnostics, selected, reference.Locator());
         }
 
         return 0;
@@ -128,7 +128,8 @@ internal static class ExplainPlanCommand
         return ids;
     }
 
-    private static void WriteText(TextWriter o, ExecutionPlan plan, PlanReport report, EffectivePlan? selected, DiagnosticLocator? locator)
+    private static void WriteText(
+        TextWriter o, ExecutionPlan plan, PlanReport report, IReadOnlyList<ConfigDiagnostic> warnings, EffectivePlan? selected, DiagnosticLocator? locator)
     {
         o.WriteLine($"pipeline {plan.PipelineId}  ({plan.ManifestId}, compiled in {plan.CompileTime.TotalMilliseconds:0.0} ms)");
         if (plan.Experiments.Length > 0)
@@ -163,7 +164,7 @@ internal static class ExplainPlanCommand
 
         if (selected is not null)
         {
-            WriteSelectedText(o, plan, selected, locator);
+            WriteSelectedText(o, plan, warnings, selected, locator);
             return;
         }
 
@@ -199,7 +200,7 @@ internal static class ExplainPlanCommand
         }
 
         o.WriteLine($"{Output.Count(report.Nodes.Count, "node")}, {Output.Count(total, "compiled variant")}, {Output.Count(report.CombinationsChecked, "arm combination")} validated");
-        foreach (var warning in plan.Warnings)
+        foreach (var warning in warnings)
         {
             o.WriteLine(Output.Text(warning, locator?.Locate(warning)));
         }
@@ -237,7 +238,7 @@ internal static class ExplainPlanCommand
         return subs;
     }
 
-    private static void WriteSelectedText(TextWriter o, ExecutionPlan plan, EffectivePlan selected, DiagnosticLocator? locator)
+    private static void WriteSelectedText(TextWriter o, ExecutionPlan plan, IReadOnlyList<ConfigDiagnostic> warnings, EffectivePlan selected, DiagnosticLocator? locator)
     {
         WriteSelectedNodes(o, plan, selected, $"timeline for {PlanDiff.Label(selected.ArmIds)}:");
         o.WriteLine("parameters:");
@@ -265,7 +266,7 @@ internal static class ExplainPlanCommand
             WriteSelectedOutput(o, its);
         }
 
-        foreach (var warning in plan.Warnings)
+        foreach (var warning in warnings)
         {
             o.WriteLine(Output.Text(warning, locator?.Locate(warning)));
         }
@@ -508,7 +509,7 @@ internal static class ExplainPlanCommand
 
     private static string Format(in ScalarValue value) => value.IsMissing ? "(none)" : value.ToString();
 
-    private static void WriteJson(Utf8JsonWriter json, ExecutionPlan plan, PlanReport report, EffectivePlan? selected)
+    private static void WriteJson(Utf8JsonWriter json, ExecutionPlan plan, PlanReport report, IReadOnlyList<ConfigDiagnostic> warnings, EffectivePlan? selected)
     {
         json.WriteStartObject();
         json.WriteString("pipeline_id", plan.PipelineId);
@@ -571,7 +572,7 @@ internal static class ExplainPlanCommand
         json.WriteEndArray();
         json.WriteNumber("combinations_checked", report.CombinationsChecked);
         json.WriteStartArray("warnings");
-        foreach (var warning in plan.Warnings)
+        foreach (var warning in warnings)
         {
             Output.WriteDiagnostic(json, warning);
         }

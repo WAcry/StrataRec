@@ -758,16 +758,18 @@ internal sealed partial class UnifiedCompilation
         }
     }
 
+    /// <summary>The column as interactions and their reviews name it: a sub-pipeline's as <c>&lt;sub-pipeline&gt;/&lt;column&gt;</c>.</summary>
     private (string Name, bool Flow) Footprinted(int key)
     {
+        var scope = _request.SubPipeline is { } sub ? sub + "/" : string.Empty;
         if (key >= 0)
         {
             var column = _builder.Schema.Columns[key];
-            return (column.Name, column.Flow);
+            return (scope + column.Name, column.Flow);
         }
 
         var field = _builder.Schema.ContextFields[~key];
-        return ("req." + field.Name, field.Flow);
+        return (scope + "req." + field.Name, field.Flow);
     }
 
     private string ReviewHint(ArmPatch a, ArmPatch b, string column) =>

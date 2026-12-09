@@ -508,8 +508,8 @@ internal sealed partial class PipelineExecutor
                 await TapCapture.SelectAsync(state, cancellationToken).ConfigureAwait(false);
             }
 
-            PipelineResult? result = null;
-            for (; position < plan.Timeline.Length && result is null; position++)
+            string? failure = null;
+            for (; position < plan.Timeline.Length && failure is null; position++)
             {
                 // Before every node: nodes without I/O never look at the token, and a cancelled request must not log
                 // rows as served.
@@ -520,21 +520,20 @@ internal sealed partial class PipelineExecutor
                 }
 
                 var appended = table.AppendedRows;
-                var error = await RunPositionAsync(state, position, cancellationToken).ConfigureAwait(false);
+                failure = await RunPositionAsync(state, position, cancellationToken).ConfigureAwait(false);
                 if (rowLimits[position] > 0)
                 {
                     table.ReleaseRowBudget(rowLimits[position] - (table.AppendedRows - appended));
                 }
 
                 EndNodeSpan(state, position, null);
-                if (error is not null)
-                {
-                    result = Failed(plan, request, error, start, state.Outcomes, state.Triggered, state.NonFinite, state.Counters.OutOfRange);
-                }
             }
 
+            CloseSubPipelines(state, request);
             cancellationToken.ThrowIfCancellationRequested();
-            result ??= await BuildResultAsync(state, request, start, cancellationToken).ConfigureAwait(false);
+            var result = failure is not null
+                ? Failed(plan, request, failure, start, state.Outcomes, state.Triggered, state.NonFinite, state.Counters.OutOfRange)
+                : await BuildResultAsync(state, request, start, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested(); // a result built while the caller cancelled (a fetch it cut short reads as failed) is nobody's
             if (state.Explainer is { } explainer)
             {
@@ -554,6 +553,7 @@ internal sealed partial class PipelineExecutor
         {
             // Cancelled by the caller (or a defect): nobody receives a result, but the request was assigned, may have
             // been exposed, and may have captured taps. Request memory is still held here.
+            CloseSubPipelines(state, request);
             var reason = AbortReason(ex);
             if (state.PositionOpen && position < state.Variants.Length && state.Variants[position] is { } open)
             {
@@ -1864,7 +1864,19 @@ internal sealed partial class PipelineExecutor
         return (ResultValues.OfOutput(values), null);
     }
 
-    private void PublishLogs(RequestState state, PipelineRequest request, PipelineResult result, bool returned)
+    /// <summary>
+    /// Called by a pipeline's run before it builds its result, on every outcome: what its sub-pipelines' runs give from
+    /// here on is dropped, so its result and its logs count the same runs.
+    /// </summary>
+    private static void CloseSubPipelines(RequestState state, PipelineRequest request)
+    {
+        if (request.SubPipelineOf is null)
+        {
+            state.SubPipelines?.Close();
+        }
+    }
+
+    private static Dictionary<string, string> NodeOutcomes(PipelineResult result)
     {
         var outcomes = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var outcome in result.Outcomes)
@@ -1872,12 +1884,21 @@ internal sealed partial class PipelineExecutor
             outcomes[outcome.NodeId] = NodeOutcomeNames.Name(outcome.Kind);
         }
 
+        return outcomes;
+    }
+
+    private void PublishLogs(RequestState state, PipelineRequest request, PipelineResult result, bool returned)
+    {
         if (request.SubPipelineOf is { } of)
         {
             // Its pipeline's run publishes these with its own, in its arms and with what all its sub-pipelines triggered.
-            foreach (var batch in state.Batches ?? [])
+            if (state.Batches is { Count: > 0 } own)
             {
-                batch.NodeOutcomes = outcomes;
+                var named = NodeOutcomes(result);
+                foreach (var batch in own)
+                {
+                    batch.NodeOutcomes = named;
+                }
             }
 
             of.Add(state.Triggered, state.Batches);
@@ -1896,6 +1917,7 @@ internal sealed partial class PipelineExecutor
             return;
         }
 
+        var outcomes = NodeOutcomes(result);
         var batches = state.Batches ?? new List<Logging.LogBatch>();
         foreach (var batch in batches)
         {

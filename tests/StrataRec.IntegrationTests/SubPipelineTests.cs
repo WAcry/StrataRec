@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using StrataRec.Artifacts.Model;
 using StrataRec.Core.Values;
 using StrataRec.Experiments.Compilation;
@@ -159,6 +160,8 @@ public sealed class SubPipelineTests
     [InlineData("\"boost\": 2.0 }", "\"boost\": 2.0 }, \"pipelines\": { \"ads\": null }", "SUB_PIPELINE_PATCH", "experiment:exp_page",
         "/arms/boosted/pipelines/ads")]
     [InlineData("* 10.0\"", "* col.nope\"", "EXPR_UNKNOWN_NAME", "experiment:exp_page", "/arms/rich/pipelines/ads/nodes/bid/config/expr")]
+    [InlineData("\"boost\": 2.0 }", "\"boost\": 2.0 }, \"log_taps\": { \"organic/scored\": { \"group\": \"all\", \"attach\": { \"output\": true }, \"columns\": { \"o\": \"col.organic.score\" } } }",
+        "SUB_PIPELINE_TAP", "experiment:exp_page", "/arms/boosted/log_taps/organic~1scored")]
     public void AnArmThatDoesNotFitASubPipeline_IsRefusedWhereItIsWritten(string from, string to, string code, string artifact, string pointer)
     {
         Assert.Contains(from, Experiment, StringComparison.Ordinal);
@@ -177,6 +180,7 @@ public sealed class SubPipelineTests
     [InlineData("\"limit_param\": \"top_k\", \"columns\": { \"organic.score\": \"score\" }", "\"limit_param\": \"top_k\", \"columns\": { \"organic.score\": \"score\" }, \"cache\": {}",
         "SUB_PIPELINE_CACHE", "/nodes/organic/config/cache")]
     [InlineData("\"pipelines\": {", "\"pipelines\": { \"bad name\": { \"output\": { \"limit_param\": \"top_k\", \"columns\": {} } },", "BAD_ID", "/pipelines/bad name")]
+    [InlineData("\"log_taps\": { \"served\":", "\"log_taps\": { \"organic/scored\":", "SUB_PIPELINE_TAP", "/log_taps/organic~1scored")]
     public void ASubPipelineThatDoesNotCompile_IsRefusedWhereItIsWritten(string from, string to, string code, string pointer)
     {
         Assert.Contains(from, Page, StringComparison.Ordinal);
@@ -349,6 +353,398 @@ public sealed class SubPipelineTests
             Assert.True(compilation.Succeeded, string.Join("\n", compilation.Diagnostics));
             return compilation.Plan!;
         }
+    }
+
+    private const string OrganicGiven = "\"given\": { \"order\": 100, \"op\": \"ListSource@1\", \"config\": { \"ids\": \"[1, 2, 3]\", \"max_items\": 10 } },";
+
+    private const string Outer = """
+        { "pipeline_id": "outer", "request_schema": { "user_id": { "type": "int64?" }, "country": { "type": "string?" } },
+          "param_schema": { "k": { "type": "int64", "min": 1, "max": 10 } }, "params": { "k": 10 },
+          "nodes": { "take": { "order": 10, "op": "PipelineSource@1", "config": { "pipeline": "page", "limit_param": "k", "cache": { "ttl_ms": 3600000 } } } },
+          "output": { "limit_param": "k", "columns": {} } }
+        """;
+
+    /// <summary>Pipeline <c>outer</c> calls <c>page</c> through a cache.</summary>
+    private static void CallsPageCached(string root)
+    {
+        File.WriteAllText(Path.Combine(root, "pipelines", "outer.jsonc"), Outer);
+        File.WriteAllText(Path.Combine(root, "releases", "outer.local.jsonc"), """{ "pipeline_id": "outer", "environment": "local", "catalog": "home_feed", "bindings": "local" }""");
+        SampleBindings.BindPipeline(root, "page", """{ "cache": { "memory": { "max_bytes": "1MiB" } } }""");
+    }
+
+    [Fact]
+    public async Task ACachedCallOfThePipeline_Misses_WhenWhatOnlyASubPipelineReadsIsBoundAnew()
+    {
+        var host = Host(page: p => p.Replace(OrganicGiven,
+            "\"given\": { \"order\": 100, \"op\": \"ServiceSource@1\", \"config\": { \"service\": \"popular\", \"limit_param\": \"top_k\" } },", StringComparison.Ordinal),
+            more: CallsPageCached);
+        await using var rig = new PipelineCallCacheEndToEndTests.Rig(host, pipelines: ["page", "outer"]);
+        var warm = await rig.Run("one", pipeline: "outer");
+        Assert.True(warm.Succeeded, warm.Error);
+        await rig.Cached(1, "page", "outer");
+        File.WriteAllText(Path.Combine(host.Root, "fixtures", "changed-rows.json"), """{ "items": [{ "id": 998, "score": 2.0 }, { "id": 999, "score": 1.0 }] }""");
+        SampleBindings.RebindService(host.Root, "popular", """{ "client": "memory_list@1", "data_file": "fixtures/changed-rows.json" }""");
+        rig.Load("page");
+
+        var direct = await rig.Run("direct", pipeline: "page");
+        var called = await rig.Run("called", pipeline: "outer");
+
+        Assert.True(direct.Succeeded && called.Succeeded, direct.Error ?? called.Error);
+        Assert.Null(Assert.Single(called.Calls!, c => c.PipelineId == "page").Cached);
+        Assert.Equal(direct.Items.Select(i => i.Id), called.Items.Select(i => i.Id));
+    }
+
+    [Fact]
+    public async Task ACachedCallOfThePipeline_ServesAnExposureUnderASubPipeline_Once()
+    {
+        var host = Host(page: p => p.Replace(OrganicGiven, OrganicGiven
+            + "\"other\": { \"order\": 150, \"op\": \"PipelineSource@1\", \"config\": { \"pipeline\": \"promoted\", \"limit_param\": \"top_k\", \"inputs\": { \"slots\": \"3\" } } },",
+            StringComparison.Ordinal), more: root =>
+        {
+            CallsPageCached(root);
+            File.WriteAllText(Path.Combine(root, "pipelines", "promoted.jsonc"), PipelineCallEndToEndTests.Promoted);
+            File.WriteAllText(Path.Combine(root, "releases", "promoted.local.jsonc"), PipelineCallEndToEndTests.Releases.Replace("PIPELINE", "promoted", StringComparison.Ordinal));
+            File.WriteAllText(Path.Combine(root, "experiments", "exp_promoted.jsonc"), PipelineCallEndToEndTests.Experiments.Replace("PIPELINE", "promoted", StringComparison.Ordinal));
+        });
+        await using var rig = new PipelineCallCacheEndToEndTests.Rig(host, pipelines: ["promoted", "page", "outer"]);
+        string[] arms = ["exp_page/boosted", "exp_promoted/few"];
+        var warm = await rig.Run("one", pipeline: "outer", assignment: arms);
+        Assert.True(warm.Succeeded, warm.Error);
+        await rig.Cached(1, "page", "outer");
+
+        var hit = await rig.Run("two", pipeline: "outer", assignment: arms, debug: new DebugOptions { CaptureLogs = true, Trace = true });
+
+        Assert.True(hit.Succeeded, hit.Error);
+        Assert.NotNull(Assert.Single(hit.Calls!).Cached);
+        Assert.Equal(["outer/take#0 > page/organic#0 > page[organic]/other#0"],
+            hit.LogBatches!.Where(b => b is { PipelineId: "promoted", TapId: "$experiments" }).Select(b => b.CalledBy));
+    }
+
+    /// <summary>A service that answers when the test lets it, whatever cancels the call.</summary>
+    private sealed class HeldService : StrataRec.Core.Bindings.IBindingFactory<StrataRec.Core.Services.IServiceClient>
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Disposed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public string Type => "held@1";
+
+        public Type SettingsType => typeof(StrataRec.Pipeline.Sources.MemoryListSettings);
+
+        public StrataRec.Core.Services.IServiceClient Create(StrataRec.Core.Bindings.BindingContext context) => new Client(this);
+
+        private sealed class Client(HeldService service) : StrataRec.Core.Services.IServiceClient, IDisposable
+        {
+            public async ValueTask<StrataRec.Core.Services.ServiceStatus> CallAsync(
+                StrataRec.Core.Services.ServiceCall call, StrataRec.Core.Services.IServiceResponse response, CancellationToken cancellationToken)
+            {
+                service.Entered.TrySetResult();
+                await service.Answer.Task.ConfigureAwait(false);
+                return StrataRec.Core.Services.ServiceStatus.Ok;
+            }
+
+            public void Dispose() => service.Disposed.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task AServiceCallASubPipelineLeftRunning_KeepsItsClient_UntilTheCallEnds()
+    {
+        var host = Host(page: p => p.Replace(OrganicGiven,
+            "\"given\": { \"order\": 100, \"op\": \"ServiceSource@1\", \"on_failure\": \"skip\", \"timeout_ms\": 300, \"config\": { \"service\": \"popular\", \"limit_param\": \"top_k\" } },",
+            StringComparison.Ordinal), more: root => SampleBindings.RebindService(root, "popular", """{ "client": "held@1" }"""));
+        var service = new HeldService();
+        await using var rig = new PipelineCallCacheEndToEndTests.Rig(host, bind: bindings => bindings.Add(service), pipelines: ["page"]);
+        var instances = rig.Engine.Bindings.InstanceCount;
+        try
+        {
+            var result = await rig.Run("held", pipeline: "page");
+            Assert.True(result.Succeeded, result.Error);
+            Assert.True(service.Entered.Task.IsCompleted);
+            SampleBindings.RebindService(host.Root, "popular", """{ "client": "memory_list@1", "data_file": "fixtures/recall_popular.json" }""");
+
+            rig.Load("page");
+
+            Assert.Equal(instances + 1, rig.Engine.Bindings.InstanceCount); // the new client, and the one still called
+        }
+        finally
+        {
+            service.Answer.TrySetResult();
+        }
+
+        await service.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        Assert.Equal(instances, rig.Engine.Bindings.InstanceCount);
+    }
+
+    /// <summary>Runs sub-pipeline <c>other</c> when <see cref="RunNow"/> lets it, as the engine does.</summary>
+    private sealed class LateSubPipeline(PipelineExecutor executor, ExecutionPlan plan) : StrataRec.Pipeline.Operators.IPipelineCalls
+    {
+        private readonly TaskCompletionSource _go = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<PipelineResult> _ran = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void RunNow()
+        {
+            _go.TrySetResult();
+            _ran.Task.Wait(TimeSpan.FromSeconds(10));
+        }
+
+        public async ValueTask<StrataRec.Pipeline.Operators.PipelineCallResult> CallAsync(
+            StrataRec.Pipeline.Operators.PipelineCallRequest call, CancellationToken cancellationToken)
+        {
+            await _go.Task.ConfigureAwait(false);
+            var result = await executor.ExecuteAsync(plan, new PipelineRequest
+            {
+                SubPipelineOf = call.SubPipelines, Arms = call.SubPipelines!.Arms, Inputs = call.CallerInputs, RequestId = "late",
+                Deadline = HomeFeedTestHost.Deadline, CaptureLogs = true,
+            }, cancellationToken).ConfigureAwait(false);
+            _ran.TrySetResult(result);
+            return new StrataRec.Pipeline.Operators.PipelineCallResult(call.Call.PipelineId, result.Succeeded, result.Error, result.Columns, result.Values);
+        }
+    }
+
+    [Fact]
+    public async Task ASubPipelineRunThatEndsAfterItsPipelinesResult_IsNotLogged_AsItsTriggersAreNotCounted()
+    {
+        var host = Host(page: p => Edit(p, page =>
+        {
+            page["pipelines"]!["other"] = page["pipelines"]!["organic"]!.DeepClone();
+            page["nodes"] = JsonNode.Parse("""{ "start": { "order": 10, "op": "LeftCall@1" } }""");
+            page["log_taps"] = new JsonObject();
+            page["output"]!["columns"] = new JsonObject();
+        }));
+        var left = new PipelineCallCacheEndToEndTests.LeftCall();
+        var compilation = PlanCompiler.Compile(host.Workspace.CreateCompileRequest("page", "local", new DiagnosticBag())!,
+            new PlanEnvironment { BaseDirectory = host.Root, Operators = StrataRec.Pipeline.Operators.OperatorRegistry.CreateDefault().Add(left) });
+        Assert.True(compilation.Succeeded, string.Join("\n", compilation.Diagnostics));
+        var plan = compilation.Plan!;
+        var executor = new PipelineExecutor();
+        var late = new LateSubPipeline(executor, plan.SubPipelines["other"]);
+
+        var result = await executor.ExecuteAsync(plan, new PipelineRequest
+        {
+            Calls = late, Inputs = new RequestInputs().Set("user_id", 1001), RequestId = "page", Deadline = HomeFeedTestHost.Deadline,
+            Arms = plan.ArmsFromIds(["exp_page/boosted"]), CaptureLogs = true,
+            OnRecording = _ => late.RunNow(), // the result is built, its logs not yet published
+        }, TestContext.Current.CancellationToken);
+
+        Assert.True(result.Succeeded, result.Error);
+        var ran = await left.Call!;
+        Assert.True(ran.Succeeded, ran.Error);
+        Assert.Empty(result.TriggeredExperiments);
+        Assert.DoesNotContain(result.LogBatches, b => b.TapId == "other/scored");
+    }
+
+    [Fact]
+    public void WhatASubPipelineNoNodeCallsCalls_IsNotWhatThePipelineCalls()
+    {
+        var host = Host(page: p => p.Replace("\"pipelines\": {", "\"pipelines\": { \"spare\": { \"nodes\": { \"more\": { \"order\": 5, \"op\": \"PipelineSource@1\", "
+            + "\"config\": { \"pipeline\": \"promoted\", \"limit_param\": \"top_k\", \"inputs\": { \"slots\": \"1\" } } } }, \"output\": { \"limit_param\": \"top_k\", \"columns\": {} } },",
+            StringComparison.Ordinal), more: root =>
+        {
+            File.WriteAllText(Path.Combine(root, "pipelines", "promoted.jsonc"), PipelineCallEndToEndTests.Promoted);
+            File.WriteAllText(Path.Combine(root, "releases", "promoted.local.jsonc"), """{ "pipeline_id": "promoted", "environment": "local", "catalog": "home_feed", "bindings": "local" }""");
+        });
+
+        var compilation = PlanCompiler.Compile(host.Workspace.CreateCompileRequest("page", "local", new DiagnosticBag())!, host.Environment);
+
+        Assert.True(compilation.Succeeded, string.Join("\n", compilation.Diagnostics));
+        Assert.Empty(compilation.Plan!.Calls);
+        Assert.Contains(compilation.Diagnostics, d => d.Code == "SUB_PIPELINE_UNUSED" && d.Pointer == "/pipelines/spare");
+    }
+
+    /// <summary>Runs the sub-pipelines a plan calls as the engine does, for a plan no engine serves.</summary>
+    private sealed class SubPipelineCalls(PipelineExecutor executor) : StrataRec.Pipeline.Operators.IPipelineCalls
+    {
+        public async ValueTask<StrataRec.Pipeline.Operators.PipelineCallResult> CallAsync(
+            StrataRec.Pipeline.Operators.PipelineCallRequest call, CancellationToken cancellationToken)
+        {
+            var plan = call.SubPipelines!.Plan.SubPipelines[call.Call.PipelineId];
+            var inputs = new RequestInputs();
+            foreach (var (name, value) in call.Given ?? new RequestInputs())
+            {
+                inputs.Set(name, value);
+            }
+
+            foreach (var (name, value) in call.CallerInputs)
+            {
+                if (plan.RequestSchema.Contains(name) && !inputs.ContainsKey(name))
+                {
+                    inputs.Set(name, value);
+                }
+            }
+
+            var result = await executor.ExecuteAsync(plan, new PipelineRequest
+            {
+                SubPipelineOf = call.SubPipelines, Arms = call.SubPipelines.Arms, Inputs = inputs, RequestId = "sub", Deadline = HomeFeedTestHost.Deadline, Calls = this,
+            }, cancellationToken).ConfigureAwait(false);
+            return new StrataRec.Pipeline.Operators.PipelineCallResult(call.Call.PipelineId, result.Succeeded, result.Error, result.Columns, result.Values);
+        }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("exp_page/control")]
+    [InlineData("exp_page/boosted")]
+    [InlineData("exp_page/rich")]
+    public async Task EachArm_RunsAsTheCompileOfItsPatches(string arm)
+    {
+        var host = Host();
+        var request = host.Workspace.CreateCompileRequest("page", "local", new DiagnosticBag())!;
+        string[] arms = arm.Length == 0 ? [] : [arm];
+        var unified = PlanCompiler.Compile(request, host.Environment);
+        var merged = PlanCompiler.CompileMerged(request, arms, host.Environment);
+        Assert.True(unified.Succeeded && merged.Succeeded, string.Join("\n", unified.Diagnostics.Concat(merged.Diagnostics)));
+        Assert.Empty(merged.Plan!.Experiments);
+        var executor = new PipelineExecutor();
+        var inputs = new RequestInputs().Set("user_id", 1001);
+
+        var actual = await executor.ExecuteAsync(unified.Plan!, new PipelineRequest
+        {
+            RequestId = "r", Inputs = inputs, Arms = unified.Plan!.ArmsFromIds(arms), Deadline = HomeFeedTestHost.Deadline, Calls = new SubPipelineCalls(executor),
+        }, TestContext.Current.CancellationToken);
+        var expected = await executor.ExecuteAsync(merged.Plan, new PipelineRequest
+        {
+            RequestId = "r", Inputs = inputs, Deadline = HomeFeedTestHost.Deadline, Calls = new SubPipelineCalls(executor),
+        }, TestContext.Current.CancellationToken);
+
+        Assert.True(actual.Succeeded && expected.Succeeded, actual.Error ?? expected.Error);
+        Assert.Equal(Describe(expected), Describe(actual));
+
+        static string Describe(PipelineResult result) =>
+            string.Join(";", result.Items.Select(i => $"{i.Id}:{string.Join(",", i.Columns.OrderBy(c => c.Key, StringComparer.Ordinal).Select(c => $"{c.Key}={c.Value}"))}"));
+    }
+
+    [Fact]
+    public async Task ExplainPlan_ShowsTheWarningsOfThePipelineAndItsSubPipelines_AsTheCompileGivesThem()
+    {
+        var host = Host(page: p => p.Replace("\"pipelines\": {", "\"pipelines\": { \"spare\": { \"output\": { \"limit_param\": \"top_k\", \"columns\": {} } },",
+            StringComparison.Ordinal), more: YieldsOverABid);
+        using var output = new StringWriter();
+        using var errors = new StringWriter();
+
+        var exit = await StrataRec.CommandLine.Commands.ExplainPlanCommand.RunAsync(Tool.Environment, host.Root, "local", "page", "json", [], output,
+            TestContext.Current.CancellationToken, errors: errors);
+
+        Assert.True(exit == 0, errors.ToString());
+        var warnings = JsonNode.Parse(output.ToString())!["warnings"]!.AsArray().Select(w => (string)w!["code"]!).ToList();
+        Assert.Contains("SUB_PIPELINE_UNUSED", warnings);
+        Assert.DoesNotContain("YIELD_UNUSED", warnings); // ads is where exp_page yields to two
+    }
+
+    /// <summary>Experiment <c>two</c> sets the bid of <c>ads</c> as arm <c>rich</c> of <c>exp_page</c> does, which yields to it.</summary>
+    private static void YieldsOverABid(string root)
+    {
+        File.WriteAllText(Path.Combine(root, "experiments", "two.jsonc"), """
+            { "experiment_id": "two", "pipeline_id": "page", "owner": "team", "description": "Bids.", "expires_at": "2099-12-31",
+              "arms": { "big": { "pipelines": { "ads": { "nodes": { "bid": { "config": { "expr": "99.0" } } } } } } } }
+            """);
+        File.WriteAllText(Path.Combine(root, "releases", "page.local.jsonc"), """
+            { "pipeline_id": "page", "environment": "local", "catalog": "home_feed", "bindings": "local",
+              "experiments": { "exp_page": { "layer": "A", "yields_to": ["two"] }, "two": { "layer": "B" } } }
+            """);
+    }
+
+    [Fact]
+    public void WhatTheCompileOfASubPipelineFinds_IsWhereTheDocumentHasIt()
+    {
+        var inherited = Errors(Host(page: p => p.Replace("\"entity_key_type\": \"int64\"", "\"entity_key_type\": \"float32\"", StringComparison.Ordinal)));
+        var deleted = Errors(Host(experiment: e => Edit(e, x => x["arms"]!["rich"] = JsonNode.Parse("""{ "pipelines": { "organic": { "nodes": { "score": null } } } }"""))));
+        var conflict = Compiled(Host(experiment: e => Edit(e, x => x["arms"]!["rich"] = JsonNode.Parse("""{ "pipelines": { "ads": { "nodes": { "given": null } } } }""")),
+            more: root =>
+            {
+                YieldsOverABid(root);
+                File.WriteAllText(Path.Combine(root, "experiments", "two.jsonc"), """
+                    { "experiment_id": "two", "pipeline_id": "page", "owner": "team", "description": "Ids.", "expires_at": "2099-12-31",
+                      "arms": { "big": { "pipelines": { "ads": { "nodes": { "given": { "config": { "ids": "[33]" } } } } } } } }
+                    """);
+            }));
+
+        Assert.Equal(["/entity_key_type"], inherited.Select(e => e.Pointer));
+        Assert.Contains(deleted, e => e is { Code: "COLUMN_NO_PRODUCER", Pointer: "/pipelines/organic/output/columns/score" });
+        Assert.All(deleted, e => Assert.StartsWith("/pipelines/organic/", e.Pointer, StringComparison.Ordinal));
+        Assert.Equal(["PATCH_CONFLICT /pipelines/ads/nodes/given / /pipelines/ads/nodes/given/config/ids"], Assert.Single(conflict.Report.Yields).Resolves);
+    }
+
+    [Theory]
+    [InlineData("boosted", "release")] // the shared parameter: only the document's owner
+    [InlineData("rich", "ads,all,release")]
+    public void AnArmsOwners_AreThoseOfWhatItPatches(string arm, string owners)
+    {
+        var compilation = Compiled(Host(more: root => File.WriteAllText(Path.Combine(root, "policy.jsonc"),
+            """{ "owners": { "": ["release"], "/pipelines": ["all"], "/pipelines/ads": ["ads"], "/pipelines/organic/nodes": ["organic"] } }""")));
+
+        Assert.Equal(owners, string.Join(",", Assert.Single(compilation.Report.Arms, a => a.Id == "exp_page/" + arm).Owners));
+    }
+
+    [Fact]
+    public void AReviewedInteraction_NamesTheColumnOfOneSubPipeline()
+    {
+        var before = Compiled(Interacting(reviewed: null));
+        var after = Compiled(Interacting(reviewed: "ads/local"));
+
+        var warned = before.Diagnostics.Where(d => d.Code == "INTERACTION_FLOW_COLUMN").OrderBy(d => d.Pointer, StringComparer.Ordinal).ToList();
+        Assert.Equal(["/arms/write/pipelines/ads/nodes/first", "/arms/write/pipelines/organic/nodes/first"], warned.Select(d => d.Pointer));
+        Assert.Contains("[\"ads/local\"]", warned[0].Hint, StringComparison.Ordinal);
+        Assert.Equal(["/arms/write/pipelines/organic/nodes/first"], after.Diagnostics.Where(d => d.Code == "INTERACTION_FLOW_COLUMN").Select(d => d.Pointer));
+        Assert.DoesNotContain(after.Diagnostics, d => d.Code == "INTERACTION_REVIEW_UNUSED");
+
+        // Experiments exp_page and two, in layers of their own, each add a node writing flow column local in both sub-pipelines.
+        static HomeFeedTestHost Interacting(string? reviewed) => Host(page: p => Edit(p, page =>
+        {
+            foreach (var sub in new[] { "ads", "organic" })
+            {
+                page["pipelines"]![sub]!["columns"]!["local"] = JsonNode.Parse("""{ "type": "float64?", "flow": true }""");
+            }
+        }), experiment: e => Edit(e, x =>
+        {
+            x["arms"] = new JsonObject { ["write"] = Writes("first", 300) };
+            if (reviewed is not null)
+            {
+                x["reviewed_interactions"] = new JsonObject { ["two"] = new JsonArray(reviewed) };
+            }
+        }), more: root =>
+        {
+            var two = JsonNode.Parse("""{ "experiment_id": "two", "pipeline_id": "page", "owner": "team", "description": "Writes.", "expires_at": "2099-12-31" }""")!;
+            two["arms"] = new JsonObject { ["write"] = Writes("second", 400) };
+            File.WriteAllText(Path.Combine(root, "experiments", "two.jsonc"), two.ToJsonString());
+            File.WriteAllText(Path.Combine(root, "releases", "page.local.jsonc"), """
+                { "pipeline_id": "page", "environment": "local", "catalog": "home_feed", "bindings": "local",
+                  "experiments": { "exp_page": { "layer": "A" }, "two": { "layer": "B" } } }
+                """);
+        });
+
+        static JsonObject Writes(string node, int order)
+        {
+            var subs = new JsonObject();
+            foreach (var sub in new[] { "ads", "organic" })
+            {
+                subs[sub] = new JsonObject
+                {
+                    ["nodes"] = new JsonObject
+                    {
+                        [node] = JsonNode.Parse($$"""{ "order": {{order}}, "op": "ExpressionScorer@1", "config": { "output_col": "local", "expr": "1.0" } }"""),
+                    },
+                };
+            }
+
+            return new JsonObject { ["pipelines"] = subs };
+        }
+    }
+
+    private static PlanCompilation Compiled(HomeFeedTestHost host)
+    {
+        var compilation = PlanCompiler.Compile(host.Workspace.CreateCompileRequest("page", "local", new DiagnosticBag())!, host.Environment);
+        Assert.True(compilation.Succeeded, string.Join("\n", compilation.Diagnostics));
+        return compilation;
+    }
+
+    private static string Edit(string json, Action<JsonNode> edit)
+    {
+        var node = JsonNode.Parse(json)!;
+        edit(node);
+        return node.ToJsonString();
     }
 
     private static List<ConfigDiagnostic> Errors(HomeFeedTestHost host)

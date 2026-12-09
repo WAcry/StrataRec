@@ -39,7 +39,7 @@ public sealed class ExperimentArtifact
     /// <summary>
     /// Interactions with experiments of other layers that were reviewed and may happen together: experiment id → the
     /// columns, e.g. <c>{ "exp_freshness_calibration": ["score.final"] }</c>, a request column written as
-    /// <c>req.&lt;name&gt;</c>. The two experiments' interaction warnings on those columns are not repeated, so a
+    /// <c>req.&lt;name&gt;</c> and a sub-pipeline's column as <c>&lt;sub-pipeline&gt;/&lt;column&gt;</c>. The two experiments' interaction warnings on those columns are not repeated, so a
     /// reviewed pair stops warning on every validate, build and load; a new column still warns. An entry no interaction
     /// of this release needs is a warning.
     /// </summary>

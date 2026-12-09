@@ -26,16 +26,18 @@ internal sealed class SubPipelines : IPipelineDirectory
     private readonly PlanCompileRequest _document;
     private readonly PlanEnvironment _environment;
     private readonly IPlanBindings _bindings;
+    private readonly IReadOnlyList<string>? _merged;
     private readonly string _artifact;
     private readonly Dictionary<string, SubPipelineArtifact> _declared;
     private readonly SortedDictionary<string, PlanCompilation> _compiled = new(StringComparer.Ordinal);
     private readonly List<string> _compiling = [];
 
-    private SubPipelines(PlanCompileRequest document, PlanEnvironment environment, IPlanBindings bindings)
+    private SubPipelines(PlanCompileRequest document, PlanEnvironment environment, IPlanBindings bindings, IReadOnlyList<string>? merged)
     {
         _document = document;
         _environment = environment;
         _bindings = bindings;
+        _merged = merged;
         _artifact = "pipeline:" + document.Pipeline.PipelineId;
         _declared = document.Pipeline.Pipelines ?? [];
     }
@@ -62,9 +64,11 @@ internal sealed class SubPipelines : IPipelineDirectory
         return false;
     }
 
-    public static PlanCompilation Compile(PlanCompileRequest request, PlanEnvironment environment, IPlanBindings bindings)
+    /// <param name="merged">For <see cref="PlanCompiler.CompileMerged"/>: the arms whose patches each compile applies, with no
+    /// experiments; null compiles the experiments.</param>
+    public static PlanCompilation Compile(PlanCompileRequest request, PlanEnvironment environment, IPlanBindings bindings, IReadOnlyList<string>? merged = null)
     {
-        var subs = new SubPipelines(request, environment, bindings);
+        var subs = new SubPipelines(request, environment, bindings, merged);
         var checks = new DiagnosticBag();
         subs.Check(checks);
         foreach (var name in subs.SortedNames())
@@ -87,8 +91,7 @@ internal sealed class SubPipelines : IPipelineDirectory
 
         var owner = Request(request, Project(request.Experiments, null), request.Pipeline, request.Policy, null, subs,
             plans?.ToFrozenDictionary(StringComparer.Ordinal));
-        var compiled = new UnifiedCompilation(owner, environment, PatchableView.Create(owner.Pipeline, owner.Catalog), new DiagnosticBag(), buildPlan: true,
-            bindings).Run();
+        var compiled = subs.Run(owner);
         if (compiled.Plan is { } built && plans is not null)
         {
             subs.CheckCalled(built, checks);
@@ -97,31 +100,18 @@ internal sealed class SubPipelines : IPipelineDirectory
         return subs.Merge(checks, compiled);
     }
 
-    /// <summary>A sub-pipeline no node calls, in any variant, of the pipeline or of a sub-pipeline it calls, is a warning.</summary>
+    /// <summary>
+    /// A sub-pipeline no node calls, in any variant, of the pipeline or of a sub-pipeline it calls, is a warning: the
+    /// plan has only those it calls (<see cref="ExecutionPlan.SubPipelines"/>).
+    /// </summary>
     private void CheckCalled(ExecutionPlan plan, DiagnosticBag diagnostics)
     {
-        var called = new HashSet<string>(StringComparer.Ordinal);
-        Calls(plan);
         foreach (var name in SortedNames())
         {
-            if (!called.Contains(name))
+            if (!plan.SubPipelines.ContainsKey(name))
             {
                 diagnostics.Warning("SUB_PIPELINE_UNUSED", _artifact, "/pipelines/" + JsonPointer.Escape(name),
                     $"No node of pipeline '{_document.Pipeline.PipelineId}' calls sub-pipeline '{name}'.", $"call it from a node (\"pipeline\": \"{name}\"), or remove it");
-            }
-        }
-
-        void Calls(ExecutionPlan caller)
-        {
-            foreach (var node in caller.Nodes)
-            {
-                foreach (var call in node.Calls)
-                {
-                    if (call.SubPipeline && called.Add(call.PipelineId))
-                    {
-                        Calls(plan.SubPipelines[call.PipelineId]);
-                    }
-                }
             }
         }
     }
@@ -166,7 +156,10 @@ internal sealed class SubPipelines : IPipelineDirectory
         return names;
     }
 
-    /// <summary>What the document says of its sub-pipelines that no compile of one of them sees: their names, and what the arms patch.</summary>
+    /// <summary>
+    /// What the document says of its sub-pipelines that no compile of one of them sees: their names, the names of the
+    /// pipeline's taps (a sub-pipeline's log as <c>&lt;name&gt;/&lt;tap&gt;</c>), and what the arms patch.
+    /// </summary>
     private void Check(DiagnosticBag diagnostics)
     {
         foreach (var name in SortedNames())
@@ -178,11 +171,27 @@ internal sealed class SubPipelines : IPipelineDirectory
             }
         }
 
+        foreach (var (tap, _) in _document.Pipeline.LogTaps)
+        {
+            TapName(tap, _artifact, "/log_taps/" + JsonPointer.Escape(tap));
+        }
+
         foreach (var placement in _document.Experiments)
         {
             var e = placement.Experiment;
             foreach (var (arm, patch) in e.Arms)
             {
+                if (patch["log_taps"] is JsonObject taps)
+                {
+                    foreach (var (tap, value) in taps)
+                    {
+                        if (value is not null && !_document.Pipeline.LogTaps.ContainsKey(tap))
+                        {
+                            TapName(tap, "experiment:" + e.ExperimentId, "/arms/" + JsonPointer.Escape(arm) + "/log_taps/" + JsonPointer.Escape(tap));
+                        }
+                    }
+                }
+
                 if (!patch.TryGetPropertyValue("pipelines", out var node))
                 {
                     continue;
@@ -225,6 +234,15 @@ internal sealed class SubPipelines : IPipelineDirectory
                 }
             }
         }
+
+        void TapName(string tap, string artifact, string at)
+        {
+            if (tap.Contains('/', StringComparison.Ordinal))
+            {
+                diagnostics.Error("SUB_PIPELINE_TAP", artifact, at, $"Tap '{tap}' has a '/', which the logs of pipeline '{_document.Pipeline.PipelineId}' use for the taps of its sub-pipelines ('<sub-pipeline>/<tap>').",
+                    "name it without '/'");
+            }
+        }
     }
 
     private PlanCompilation CompileBody(string name, SubPipelineArtifact body)
@@ -257,8 +275,7 @@ internal sealed class SubPipelines : IPipelineDirectory
             Output = body.Output,
         };
         var request = Request(_document, Project(_document.Experiments, name), pipeline, Policy(name), name, this);
-        var compilation = new UnifiedCompilation(request, _environment, PatchableView.Create(pipeline, request.Catalog), new DiagnosticBag(), buildPlan: true,
-            _bindings).Run();
+        var compilation = Run(request);
         var moved = new List<ConfigDiagnostic>(checks.Items);
         foreach (var d in compilation.Diagnostics)
         {
@@ -273,6 +290,10 @@ internal sealed class SubPipelines : IPipelineDirectory
             Report = Move(compilation.Report, name, body),
         };
     }
+
+    private PlanCompilation Run(PlanCompileRequest request) => _merged is null
+        ? new UnifiedCompilation(request, _environment, PatchableView.Create(request.Pipeline, request.Catalog), new DiagnosticBag(), buildPlan: true, _bindings).Run()
+        : PlanCompiler.Merged(request, _merged, _environment, _bindings, configOverride: null);
 
     private static PlanCompileRequest Request(
         PlanCompileRequest document, IReadOnlyList<ExperimentPlacement> experiments, PipelineArtifact pipeline, PolicyArtifact policy, string? subPipeline,
@@ -348,7 +369,10 @@ internal sealed class SubPipelines : IPipelineDirectory
         return projected;
     }
 
-    /// <summary>The owners of what reaches sub-pipeline <paramref name="name"/>, at its paths.</summary>
+    /// <summary>
+    /// The owners of what reaches sub-pipeline <paramref name="name"/>, at its paths: an owner of the sub-pipeline (or of
+    /// all of them) owns its own sections, not the shared ones its compile also sees at its root.
+    /// </summary>
     private PolicyArtifact Policy(string name)
     {
         var owners = new Dictionary<JsonPointer, List<string>>();
@@ -357,21 +381,38 @@ internal sealed class SubPipelines : IPipelineDirectory
             var tokens = prefix.Tokens;
             if (tokens.IsEmpty || Array.IndexOf(SharedSections, tokens[0]) >= 0)
             {
-                owners[prefix] = teams;
+                Add(prefix, teams);
+            }
+            else if (tokens[0] == "pipelines" && tokens.Length > 2 && tokens[1] == name)
+            {
+                Add(JsonPointer.Create(tokens[2..]), teams);
             }
             else if (tokens[0] == "pipelines" && (tokens.Length == 1 || tokens[1] == name))
             {
-                owners[JsonPointer.Create(tokens.Length <= 2 ? [] : tokens[2..])] = teams;
+                foreach (var section in OwnSections)
+                {
+                    Add(JsonPointer.Create(section), teams);
+                }
             }
         }
 
         return new PolicyArtifact { Owners = owners };
+
+        void Add(JsonPointer at, List<string> teams)
+        {
+            if (!owners.TryGetValue(at, out var all))
+            {
+                owners[at] = all = new List<string>();
+            }
+
+            all.AddRange(teams);
+        }
     }
 
     /// <summary>Where a sub-pipeline's compile found <paramref name="d"/> in its document: its own sections are under <c>pipelines.&lt;name&gt;</c>.</summary>
     private ConfigDiagnostic Move(ConfigDiagnostic d, string name, SubPipelineArtifact body)
     {
-        if (d.Artifact == _artifact)
+        if (d.Artifact == _artifact || d.Artifact.StartsWith(_artifact + " with ", StringComparison.Ordinal)) // one in some arms' combination
         {
             return d with { Pointer = Within(d.Pointer, name, body) };
         }
@@ -394,9 +435,10 @@ internal sealed class SubPipelines : IPipelineDirectory
 
         var tokens = parsed.Tokens;
         if (!tokens.IsEmpty && (Array.IndexOf(SharedSections, tokens[0]) >= 0
-            || (tokens[0] == "request_schema" && tokens.Length > 1 && !body.RequestSchema.ContainsKey(tokens[1]))))
+            || (tokens[0] == "request_schema" && tokens.Length > 1 && !body.RequestSchema.ContainsKey(tokens[1]))
+            || (tokens[0] == "entity_key_type" && body.EntityKeyType is null)))
         {
-            return pointer;
+            return pointer; // the pipeline's, which the sub-pipeline has as its own
         }
 
         return "/pipelines/" + JsonPointer.Escape(name) + pointer;
@@ -450,18 +492,22 @@ internal sealed class SubPipelines : IPipelineDirectory
         };
     }
 
-    /// <summary>A report's text with a pointer in it (<c>add /nodes/x</c>, <c>VARIANT /nodes/x</c>), the pointer moved.</summary>
+    /// <summary>
+    /// A report's text with pointers in it (<c>add /nodes/x</c>, <c>PATCH_CONFLICT /nodes/x / /nodes/x/config/ids</c>), each
+    /// moved: a word that starts with '/' and is more than the '/'.
+    /// </summary>
     private static string MoveText(string text, string name, SubPipelineArtifact body)
     {
-        var at = text.StartsWith('/') ? 0 : text.IndexOf(" /", StringComparison.Ordinal) + 1;
-        if (at < 0 || (at == 0 && !text.StartsWith('/')))
+        var words = text.Split(' ');
+        for (var i = 0; i < words.Length; i++)
         {
-            return text;
+            if (words[i].Length > 1 && words[i][0] == '/')
+            {
+                words[i] = Within(words[i], name, body);
+            }
         }
 
-        var end = text.IndexOf(' ', at);
-        var pointer = end < 0 ? text[at..] : text[at..end];
-        return text[..at] + Within(pointer, name, body) + (end < 0 ? string.Empty : text[end..]);
+        return string.Join(' ', words);
     }
 
     private PlanCompilation Merge(DiagnosticBag checks, PlanCompilation owner)

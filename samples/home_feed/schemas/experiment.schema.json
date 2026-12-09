@@ -4538,7 +4538,7 @@
       }
     },
     "reviewed_interactions": {
-      "description": "Interactions with experiments of other layers that were reviewed and may happen together: experiment id → the columns, e.g. { \"exp_freshness_calibration\": [\"score.final\"] }, a request column written as req.<name>. The two experiments' interaction warnings on those columns are not repeated, so a reviewed pair stops warning on every validate, build and load; a new column still warns. An entry no interaction of this release needs is a warning.",
+      "description": "Interactions with experiments of other layers that were reviewed and may happen together: experiment id → the columns, e.g. { \"exp_freshness_calibration\": [\"score.final\"] }, a request column written as req.<name> and a sub-pipeline's column as <sub-pipeline>/<column>. The two experiments' interaction warnings on those columns are not repeated, so a reviewed pair stops warning on every validate, build and load; a new column still warns. An entry no interaction of this release needs is a warning.",
       "type": [
         "object",
         "null"
