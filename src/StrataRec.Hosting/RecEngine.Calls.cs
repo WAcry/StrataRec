@@ -1,6 +1,6 @@
 using System.Diagnostics;
 using StrataRec.Core.Hashing;
-using StrataRec.Core.Memory;
+using StrataRec.Hosting.Bindings;
 using StrataRec.Core.Threading;
 using StrataRec.Core.Values;
 using StrataRec.Experiments.Assignment;
@@ -275,9 +275,11 @@ public sealed partial class RecEngine
     private readonly record struct CacheLookup(
         UInt128? Key, List<(LoadedPipeline Pipeline, RequestArms Arms)>? Keyed, CachedCall? Fresh, CachedCall? Stale, bool StaleShared, Exception? CutOff);
 
+    /// <param name="lease">The lease of that run's plan, entered while it runs: what its sub-pipelines' runs join.</param>
     /// <param name="calledBy">Who called that run, as its logs say it (<see cref="Logging.LogBatch.CalledBy"/>); null at depth 0.</param>
     /// <param name="capture">What the call that started that run keeps of the runs under it, when its result will be cached.</param>
-    private sealed class RunCalls(RequestCalls scope, string pipelineId, int depth, RunCalls? parent = null, string? calledBy = null, CallCapture? capture = null)
+    private sealed class RunCalls(
+        RequestCalls scope, string pipelineId, int depth, BindingLease lease, RunCalls? parent = null, string? calledBy = null, CallCapture? capture = null)
         : IPipelineCalls
     {
         public async ValueTask<PipelineCallResult> CallAsync(PipelineCallRequest call, CancellationToken callerCancellation)
@@ -442,7 +444,7 @@ public sealed partial class RecEngine
                             TimeMs = call.TimeMs,
                             CaptureLogs = request.Debug?.CaptureLogs == true,
                             WriteLogs = WritesLogs(request),
-                            Calls = !MakesCalls(plan) ? null : new RunCalls(scope, id, depth + 1, this, path, runCapture),
+                            Calls = !MakesCalls(plan) ? null : new RunCalls(scope, id, depth + 1, callee.Bindings, this, path, runCapture),
                             Reads = scope.Reads,
                             CalledBy = path,
                             OnEnd = callee.Bindings.Join(), // last: the executor, called next, ends it on every outcome
@@ -546,9 +548,9 @@ public sealed partial class RecEngine
                     }
                 }
 
-                // A run of the pipeline's: in its arms and publishing through it; not a request of a pipeline the engine
-                // serves, so not counted as one. It holds its caller's memory, and so the plan's lease, until what it left
-                // running ends. What runs under it reaches a cache's capture through the caller's run (Expose), not twice.
+                // A run of the pipeline's: in its arms, publishing through it, and in its plan's lease until what it left
+                // running ends (the caller's run is in it while it calls); not a request of a pipeline the engine serves,
+                // so not counted as one. What runs under it reaches a cache's capture through the caller's run, not twice.
                 async ValueTask<PipelineCallResult> SubPipelineAsync()
                 {
                     if (call.SubPipelines is not { } runs || !runs.Plan.SubPipelines.TryGetValue(id, out var plan))
@@ -575,7 +577,6 @@ public sealed partial class RecEngine
                     }
 
                     var request = scope.Request;
-                    call.Memory.Hold();
                     var result = await scope.Engine._executor.ExecuteAsync(plan, new PipelineRequest
                     {
                         RequestId = request.RequestId,
@@ -586,11 +587,11 @@ public sealed partial class RecEngine
                         TimeMs = call.TimeMs,
                         CaptureLogs = request.Debug?.CaptureLogs == true,
                         WriteLogs = WritesLogs(request),
-                        Calls = !MakesCalls(plan) ? null : new RunCalls(scope, label, depth + 1, this, path),
+                        Calls = !MakesCalls(plan) ? null : new RunCalls(scope, label, depth + 1, lease, this, path),
                         Reads = scope.Reads,
                         CalledBy = path,
                         SubPipelineOf = runs,
-                        OnEnd = new Releases(call.Memory), // last: the executor, called next, ends it on every outcome
+                        OnEnd = lease.Join(), // last: the executor, called next, ends it on every outcome
                     }, callerCancellation).ConfigureAwait(false);
                     ran = result;
                     return result.Succeeded
@@ -888,11 +889,6 @@ public sealed partial class RecEngine
                 }
             }
         }
-    }
-
-    private sealed class Releases(RequestMemory memory) : IRequestEndObserver
-    {
-        public void RequestEnded() => memory.Release();
     }
 
     /// <summary>Whether a run of <paramref name="plan"/> may call a pipeline: one the engine serves, or a sub-pipeline.</summary>

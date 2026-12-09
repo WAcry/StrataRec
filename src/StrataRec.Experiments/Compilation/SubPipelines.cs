@@ -42,7 +42,10 @@ internal sealed class SubPipelines : IPipelineDirectory
         _declared = document.Pipeline.Pipelines ?? [];
     }
 
-    /// <summary>Whether <paramref name="request"/> is compiled here: its pipeline has sub-pipelines, or an arm patches some.</summary>
+    /// <summary>
+    /// Whether <paramref name="request"/> is compiled here: its pipeline has sub-pipelines, or an arm patches some (an
+    /// empty patch of none, <c>"pipelines": {}</c>, does not).
+    /// </summary>
     public static bool Apply(PlanCompileRequest request)
     {
         if (request.SubPipeline is null && request.Pipeline.Pipelines is { Count: > 0 })
@@ -54,7 +57,7 @@ internal sealed class SubPipelines : IPipelineDirectory
         {
             foreach (var (_, patch) in placement.Experiment.Arms)
             {
-                if (patch.ContainsKey("pipelines"))
+                if (patch.TryGetPropertyValue("pipelines", out var patched) && patched is not JsonObject { Count: 0 })
                 {
                     return true;
                 }
@@ -92,7 +95,7 @@ internal sealed class SubPipelines : IPipelineDirectory
         var owner = Request(request, Project(request.Experiments, null), request.Pipeline, request.Policy, null, subs,
             plans?.ToFrozenDictionary(StringComparer.Ordinal));
         var compiled = subs.Run(owner);
-        if (compiled.Plan is { } built && plans is not null)
+        if (compiled.Plan is { } built && plans is not null && merged is null) // one combination does not tell what the document calls
         {
             subs.CheckCalled(built, checks);
         }
@@ -171,9 +174,12 @@ internal sealed class SubPipelines : IPipelineDirectory
             }
         }
 
-        foreach (var (tap, _) in _document.Pipeline.LogTaps)
+        if (_declared.Count > 0)
         {
-            TapName(tap, _artifact, "/log_taps/" + JsonPointer.Escape(tap));
+            foreach (var (tap, _) in _document.Pipeline.LogTaps)
+            {
+                TapName(tap, _artifact, "/log_taps/" + JsonPointer.Escape(tap));
+            }
         }
 
         foreach (var placement in _document.Experiments)
@@ -181,7 +187,12 @@ internal sealed class SubPipelines : IPipelineDirectory
             var e = placement.Experiment;
             foreach (var (arm, patch) in e.Arms)
             {
-                if (patch["log_taps"] is JsonObject taps)
+                if (_merged is not null && !Contains(_merged, e.ExperimentId + "/" + arm))
+                {
+                    continue; // a merged compile applies the arms it is given, and checks those
+                }
+
+                if (_declared.Count > 0 && patch["log_taps"] is JsonObject taps)
                 {
                     foreach (var (tap, value) in taps)
                     {
@@ -233,6 +244,19 @@ internal sealed class SubPipelines : IPipelineDirectory
                     }
                 }
             }
+        }
+
+        static bool Contains(IReadOnlyList<string> ids, string id)
+        {
+            foreach (var each in ids)
+            {
+                if (each == id)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         void TapName(string tap, string artifact, string at)

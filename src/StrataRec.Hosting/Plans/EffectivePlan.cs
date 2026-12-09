@@ -39,7 +39,9 @@ public sealed record EffectiveTap(CompiledTap Tap, CompiledFunnelGroup Group);
 /// </remarks>
 public sealed class EffectivePlan
 {
-    private EffectivePlan(ExecutionPlan plan, RequestArms arms, List<string> armIds, List<EffectiveNode> nodes, List<EffectiveParam> parameters, List<EffectiveTap> taps)
+    private EffectivePlan(
+        ExecutionPlan plan, RequestArms arms, IReadOnlyList<string> armIds, IReadOnlyList<EffectiveNode> nodes, IReadOnlyList<EffectiveParam> parameters,
+        IReadOnlyList<EffectiveTap> taps)
     {
         Plan = plan;
         Arms = arms;
@@ -65,6 +67,12 @@ public sealed class EffectivePlan
     /// <summary>Taps that exist for the combination, by id.</summary>
     public IReadOnlyList<EffectiveTap> Taps { get; }
 
+    /// <summary>
+    /// The sub-pipelines the combination's nodes call, directly or through one another, by name in ordinal order: each as
+    /// the combination runs it. Empty for a sub-pipeline's plan.
+    /// </summary>
+    public IReadOnlyDictionary<string, EffectivePlan> SubPipelines { get; private init; } = new SortedDictionary<string, EffectivePlan>(StringComparer.Ordinal);
+
     public OutputPlan Output => Plan.Output;
 
     /// <summary>
@@ -76,6 +84,35 @@ public sealed class EffectivePlan
     {
         ArgumentNullException.ThrowIfNull(plan);
         arms = plan.Yields.Resolve(arms);
+        var effective = Of(plan, arms);
+        if (plan.SubPipelines.Count == 0)
+        {
+            return effective;
+        }
+
+        var reached = new SortedDictionary<string, EffectivePlan>(StringComparer.Ordinal);
+        Reach(effective);
+        return new EffectivePlan(plan, arms, effective.ArmIds, effective.Nodes, effective.Params, effective.Taps) { SubPipelines = reached };
+
+        void Reach(EffectivePlan caller)
+        {
+            foreach (var node in caller.Nodes)
+            {
+                foreach (var call in node.Node.Calls)
+                {
+                    if (call.SubPipeline && !reached.ContainsKey(call.PipelineId) && plan.SubPipelines.TryGetValue(call.PipelineId, out var sub))
+                    {
+                        var its = Of(sub, arms);
+                        reached[call.PipelineId] = its;
+                        Reach(its);
+                    }
+                }
+            }
+        }
+    }
+
+    private static EffectivePlan Of(ExecutionPlan plan, RequestArms arms)
+    {
         var nodes = new List<EffectiveNode>();
         foreach (var slot in plan.Timeline)
         {
@@ -149,12 +186,11 @@ public sealed class EffectivePlan
             ["funnel_groups"] = GroupsDocument(),
             ["output"] = OutputDocument(),
         };
-        if (Plan.SubPipelines.Count > 0)
+        if (SubPipelines.Count > 0)
         {
             var subs = new JsonObject();
-            foreach (var (name, sub) in Plan.SubPipelines)
+            foreach (var (name, its) in SubPipelines)
             {
-                var its = Create(sub, Arms);
                 subs[name] = new JsonObject { ["nodes"] = its.NodesDocument(), ["taps"] = its.TapsDocument(), ["output"] = its.OutputDocument() };
             }
 
@@ -232,6 +268,14 @@ public sealed class EffectivePlan
         foreach (var (_, group) in Taps)
         {
             groups[group.Name] = group;
+        }
+
+        foreach (var (_, sub) in SubPipelines)
+        {
+            foreach (var (_, group) in sub.Taps)
+            {
+                groups.TryAdd(group.Name, group); // the pipeline's: its sub-pipelines share its funnel groups
+            }
         }
 
         var document = new JsonObject();

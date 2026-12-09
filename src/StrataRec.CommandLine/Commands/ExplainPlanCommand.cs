@@ -248,20 +248,20 @@ internal static class ExplainPlanCommand
         }
 
         WriteSelectedTaps(o, selected);
-        if (selected.Taps.Count > 0)
+        var groups = selected.GroupsDocument();
+        if (groups.Count > 0)
         {
             o.WriteLine("funnel groups:");
-            foreach (var (name, group) in selected.GroupsDocument())
+            foreach (var (name, group) in groups)
             {
                 o.WriteLine($"  {name,-28} rate {Output.Compact(group!["rate"])}, key {Output.Compact(group["key"])}");
             }
         }
 
         WriteSelectedOutput(o, selected);
-        foreach (var (name, sub) in SubPipelines(plan))
+        foreach (var (name, its) in selected.SubPipelines)
         {
-            var its = EffectivePlan.Create(sub, selected.Arms);
-            WriteSelectedNodes(o, sub, its, $"sub-pipeline {name}, timeline:");
+            WriteSelectedNodes(o, its.Plan, its, $"sub-pipeline {name}, timeline:");
             WriteSelectedTaps(o, its);
             WriteSelectedOutput(o, its);
         }
@@ -622,14 +622,13 @@ internal static class ExplainPlanCommand
         selected.GroupsDocument().WriteTo(json);
         json.WritePropertyName("output");
         selected.OutputDocument().WriteTo(json);
-        if (plan.SubPipelines.Count > 0)
+        if (selected.SubPipelines.Count > 0)
         {
             json.WriteStartObject("sub_pipelines");
-            foreach (var (name, sub) in SubPipelines(plan))
+            foreach (var (name, its) in selected.SubPipelines)
             {
-                var its = EffectivePlan.Create(sub, selected.Arms);
                 json.WriteStartObject(name);
-                WriteSelectedNodes(json, sub, its);
+                WriteSelectedNodes(json, its.Plan, its);
                 json.WritePropertyName("taps");
                 its.TapsDocument().WriteTo(json);
                 json.WritePropertyName("output");

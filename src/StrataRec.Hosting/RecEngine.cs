@@ -1063,7 +1063,7 @@ public sealed partial class RecEngine : IRecEngine, IAsyncDisposable, IDisposabl
             WriteLogs = WritesLogs(request),
             ExplainIds = request.Debug?.ExplainIds,
             OnRecording = runs is null ? null : runs.Add,
-            Calls = !MakesCalls(pipeline.Plan) ? null : new RunCalls(calls ??= new RequestCalls(this, request, reads), pipeline.Plan.PipelineId, 0),
+            Calls = !MakesCalls(pipeline.Plan) ? null : new RunCalls(calls ??= new RequestCalls(this, request, reads), pipeline.Plan.PipelineId, 0, pipeline.Bindings),
             Reads = reads,
             OnEnd = pipeline.Bindings.Join(), // last: the executor, called next, ends it on every outcome
         }, cancellationToken);

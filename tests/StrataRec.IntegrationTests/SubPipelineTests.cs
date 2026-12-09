@@ -421,7 +421,7 @@ public sealed class SubPipelineTests
     }
 
     /// <summary>A service that answers when the test lets it, whatever cancels the call.</summary>
-    private sealed class HeldService : StrataRec.Core.Bindings.IBindingFactory<StrataRec.Core.Services.IServiceClient>
+    internal sealed class HeldService : StrataRec.Core.Bindings.IBindingFactory<StrataRec.Core.Services.IServiceClient>
     {
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -449,12 +449,15 @@ public sealed class SubPipelineTests
         }
     }
 
+    /// <summary><c>organic</c> recalls from a service <see cref="HeldService"/> answers, and skips it after 300 ms.</summary>
+    internal static HomeFeedTestHost HeldHost() => Host(page: p => p.Replace(OrganicGiven,
+            "\"given\": { \"order\": 100, \"op\": \"ServiceSource@1\", \"on_failure\": \"skip\", \"timeout_ms\": 300, \"config\": { \"service\": \"popular\", \"limit_param\": \"top_k\" } },",
+            StringComparison.Ordinal), more: root => SampleBindings.RebindService(root, "popular", """{ "client": "held@1" }"""));
+
     [Fact]
     public async Task AServiceCallASubPipelineLeftRunning_KeepsItsClient_UntilTheCallEnds()
     {
-        var host = Host(page: p => p.Replace(OrganicGiven,
-            "\"given\": { \"order\": 100, \"op\": \"ServiceSource@1\", \"on_failure\": \"skip\", \"timeout_ms\": 300, \"config\": { \"service\": \"popular\", \"limit_param\": \"top_k\" } },",
-            StringComparison.Ordinal), more: root => SampleBindings.RebindService(root, "popular", """{ "client": "held@1" }"""));
+        var host = HeldHost();
         var service = new HeldService();
         await using var rig = new PipelineCallCacheEndToEndTests.Rig(host, bind: bindings => bindings.Add(service), pipelines: ["page"]);
         var instances = rig.Engine.Bindings.InstanceCount;
@@ -733,6 +736,88 @@ public sealed class SubPipelineTests
         }
     }
 
+    [Fact]
+    public void ADiff_SeesAFunnelGroupOnlyASubPipelineSamplesWith()
+    {
+        var before = Compiled(Host(page: p => Training(p, 1.0))).Plan!;
+        var after = Compiled(Host(page: p => Training(p, 0.0))).Plan!;
+
+        var diff = StrataRec.Hosting.Plans.PlanDiff.Compare(before, after);
+
+        Assert.NotEmpty(diff.Combinations);
+        Assert.All(diff.Combinations, c => Assert.Equal(["/funnel_groups/training/rate"], c.Changes.Select(x => x.Pointer)));
+
+        static string Training(string page, double rate) => Edit(page, p =>
+        {
+            p["funnel_groups"]!["training"] = new JsonObject { ["key"] = new JsonArray("ctx.request.id"), ["rate"] = rate };
+            p["pipelines"]!["organic"]!["log_taps"]!["scored"]!["group"] = "training";
+        });
+    }
+
+    [Fact]
+    public async Task ACombination_HasTheSubPipelinesItsNodesCall()
+    {
+        // Only arm rich has the node that calls ads.
+        var host = Host(page: p => Edit(p, page => page["nodes"]!.AsObject().Remove("ads")), experiment: e => Edit(e, x =>
+            x["arms"]!["rich"] = JsonNode.Parse("""
+                { "nodes": { "ads": { "order": 200, "op": "PipelineSource@1",
+                  "config": { "pipeline": "ads", "limit_param": "top_k", "inputs": { "slots": "2" }, "columns": { "ad.bid": "bid" }, "mark": "is_ad" } } } }
+                """)));
+        var before = Compiled(host).Plan!;
+        var after = Compiled(Host(page: p => Edit(p, page =>
+        {
+            page["nodes"]!.AsObject().Remove("ads");
+            page["pipelines"]!["ads"]!["nodes"]!["given"]!["config"]!["ids"] = "[14]";
+        }), experiment: e => Edit(e, x => x["arms"]!["rich"] = JsonNode.Parse(host.Workspace.Experiments["exp_page"].Value.Arms["rich"].ToJsonString())))).Plan!;
+
+        Assert.Equal(["exp_page/rich"], StrataRec.Hosting.Plans.PlanDiff.Compare(before, after).Combinations.Select(c => c.Label));
+        Assert.DoesNotContain("sub-pipeline ads", await Explained("exp_page/control"), StringComparison.Ordinal);
+        Assert.Contains("sub-pipeline ads", await Explained("exp_page/rich"), StringComparison.Ordinal);
+
+        async Task<string> Explained(string arm)
+        {
+            using var output = new StringWriter();
+            using var errors = new StringWriter();
+            var exit = await StrataRec.CommandLine.Commands.ExplainPlanCommand.RunAsync(Tool.Environment, host.Root, "local", "page", "text", [arm], output,
+                TestContext.Current.CancellationToken, errors: errors);
+            Assert.True(exit == 0, errors.ToString());
+            return output.ToString();
+        }
+    }
+
+    [Fact]
+    public void AMergedCompile_ChecksAndAppliesOnlyTheArmsItIsGiven()
+    {
+        var host = Host(experiment: e => e.Replace("\"rich\": { \"pipelines\": { \"ads\":", "\"rich\": { \"pipelines\": { \"adss\":", StringComparison.Ordinal));
+        var request = host.Workspace.CreateCompileRequest("page", "local", new DiagnosticBag())!;
+
+        var control = PlanCompiler.CompileMerged(request, ["exp_page/control"], host.Environment);
+
+        Assert.True(control.Succeeded, string.Join("\n", control.Diagnostics));
+        Assert.DoesNotContain(control.Diagnostics, d => d.Code == "SUB_PIPELINE_UNUSED");
+        Assert.Contains(PlanCompiler.CompileMerged(request, ["exp_page/rich"], host.Environment).Diagnostics, d => d.Code == "SUB_PIPELINE_UNKNOWN");
+    }
+
+    [Fact]
+    public void APatchOfSubPipelines_OfAPipelineWithoutThem_IsRefusedAlone()
+    {
+        const string Plain = """
+            { "pipeline_id": "page", "entity_key_type": "int64", "request_schema": { "user_id": { "type": "int64?" }, "country": { "type": "string?" } },
+              "param_schema": { "top_k": { "type": "int64", "min": 1, "max": 100 }, "boost": { "type": "float64", "min": 0.0, "max": 100.0 } },
+              "params": { "top_k": 50, "boost": 1.0 }, "funnel_groups": { "all": { "key": ["ctx.request.id"], "rate": 1.0 } },
+              "nodes": { "given": { "order": 100, "op": "ListSource@1", "config": { "ids": "[1, 2, 3]", "max_items": 10 } } },
+              "log_taps": { "page/served": { "group": "all", "attach": { "output": true }, "columns": { "id": "col.entity_id" } } },
+              "output": { "limit_param": "top_k", "columns": {} } }
+            """;
+        var host = Host(page: _ => Plain, experiment: e => e.Replace("\"control\": {}", "\"control\": { \"pipelines\": {} }", StringComparison.Ordinal)
+            .Replace("\"rich\": { \"pipelines\": { \"ads\": { \"nodes\": { \"bid\": { \"config\": { \"expr\": \"double(col.entity_id + ctx.request.slots) * 10.0\" } } } } } }",
+                "\"rich\": {}", StringComparison.Ordinal));
+
+        var error = Assert.Single(Errors(host)); // not SUB_PIPELINE_TAP: its taps are not those of a pipeline with sub-pipelines
+
+        Assert.Equal(("PATCH_NOT_ALLOWED", "/arms/control/pipelines"), (error.Code, error.Pointer));
+    }
+
     private static PlanCompilation Compiled(HomeFeedTestHost host)
     {
         var compilation = PlanCompiler.Compile(host.Workspace.CreateCompileRequest("page", "local", new DiagnosticBag())!, host.Environment);
@@ -776,5 +861,24 @@ public sealed class SubPipelineMetricTests
             capture.Of(StrataRec.Core.Diagnostics.StrataRecMetrics.Names.NodeDuration)
                 .Select(m => $"{m.Tags[pipeline]} {m.Tags[StrataRec.Core.Diagnostics.StrataRecTags.Node]}").Distinct().Order(StringComparer.Ordinal));
         Assert.Equal(["page"], capture.Of(StrataRec.Core.Diagnostics.StrataRecMetrics.Names.RequestDuration).Select(m => (string?)m.Tags[pipeline]));
+    }
+
+    [Fact]
+    public async Task AServiceCallASubPipelineLeftRunning_IsOneAbandonedOperation_ThatHoldsOnlyTheSubPipelinesRun()
+    {
+        var service = new SubPipelineTests.HeldService();
+        await using var rig = new PipelineCallCacheEndToEndTests.Rig(SubPipelineTests.HeldHost(), bind: bindings => bindings.Add(service), pipelines: ["page"]);
+        using var capture = new MetricCapture();
+        try
+        {
+            var result = await rig.Run("held", pipeline: "page");
+
+            Assert.True(result.Succeeded, result.Error);
+            Assert.Equal([1L], capture.Of(StrataRec.Core.Diagnostics.StrataRecMetrics.Names.AbandonedIo).Select(m => Convert.ToInt64(m.Value)));
+        }
+        finally
+        {
+            service.Answer.TrySetResult();
+        }
     }
 }
