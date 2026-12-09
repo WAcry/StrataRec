@@ -72,7 +72,7 @@ public sealed class PipelineJoinFactory : IOperatorFactory
         var ok = context.CallReadsKeys(call, by is null ? "/pipeline" : "/key", by?.Type ?? context.Schema.KeyType);
         if (ok && by is not null)
         {
-            ok = context.TryCallInput(call, by.Input, "/key_input", ColumnType.List(by.Type == EntityKeyType.String ? StorageKind.String : StorageKind.Int64));
+            ok = context.TryCallInput(call, by.Input, "/key_input", ColumnType.List(by.Type == EntityKeyType.String ? StorageKind.String : StorageKind.Int64), exact: true);
         }
 
         var inputs = new List<Input>();
@@ -234,29 +234,32 @@ public sealed class PipelineJoinFactory : IOperatorFactory
             context.LiveRows.CopyTo(rows);
             List<ColumnBuffer>? evaluated = null;
             int[]? entries = null; // with a key: the entry of each row's value, -1 for none
-            var firsts = rows;
             var passed = count;
             var keys = default(ScalarValue);
-            if (key is not null)
+            RequestInputs? given;
+            if (key is null)
+            {
+                given = Given(context, rows.AsSpan(0, count), ref evaluated);
+            }
+            else
             {
                 entries = memory.Rent<int>(count);
-                firsts = memory.Rent<int>(count);
-                passed = Group(context, key, rows.AsSpan(0, count), entries, firsts, ref evaluated, out keys);
-                if (passed == 0)
+                var firsts = memory.RentScratch<int>(count);
+                try
                 {
-                    return;
+                    passed = Group(context, key, rows.AsSpan(0, count), entries, firsts, ref evaluated, out keys);
+                    given = passed == 0 ? null : Given(context, firsts.AsSpan(0, passed), ref evaluated);
+                    given?.Set(key.Input, keys);
+                }
+                finally
+                {
+                    memory.ReturnScratch(firsts);
                 }
             }
 
-            var given = Given(context, firsts.AsSpan(0, passed), ref evaluated);
             if (given is null)
             {
                 return;
-            }
-
-            if (key is not null)
-            {
-                given.Set(key.Input, keys);
             }
 
             var result = await context.CallPipelineAsync(call, given).ConfigureAwait(false);
@@ -285,6 +288,7 @@ public sealed class PipelineJoinFactory : IOperatorFactory
             var keyType = key?.Type ?? table.KeyType;
             var index = new EntityKeyIndex(keyType, passed, memory, scratch: true);
             var matched = memory.RentScratch<int>(passed);
+            var next = entries is null ? null : memory.RentScratch<int>(count + passed); // the rows of an entry, chained from count + entry
             try
             {
                 for (var e = 0; e < passed; e++)
@@ -303,19 +307,33 @@ public sealed class PipelineJoinFactory : IOperatorFactory
                     }
                 }
 
-                for (var i = 0; i < count; i++)
+                if (next is not null)
                 {
-                    var e = entries is null ? i : entries[i];
-                    var r = e < 0 ? -1 : matched[e];
-                    if (r < 0)
+                    next.AsSpan(count, passed).Fill(-1);
+                    for (var i = count - 1; i >= 0; i--)
                     {
-                        continue;
+                        if (entries![i] >= 0)
+                        {
+                            next[i] = next[count + entries[i]];
+                            next[count + entries[i]] = i;
+                        }
                     }
+                }
 
-                    for (var c = 0; c < columns.Length; c++)
+                for (var e = 0; e < passed; e++)
+                {
+                    var r = matched[e];
+                    for (var c = 0; r >= 0 && c < columns.Length; c++)
                     {
+                        // Converted once for all the rows of the entry: a list converts into a new array.
                         var value = returned.Column(from[c])[r];
-                        if (!value.TryConvert(into[c].Type, out var converted) || !ColumnValues.TrySet(into[c], rows[i], converted))
+                        var fits = value.TryConvert(into[c].Type, out var converted);
+                        for (var i = next is null ? e : next[count + e]; fits && i >= 0; i = next is null ? -1 : next[i])
+                        {
+                            fits = ColumnValues.TrySet(into[c], rows[i], converted);
+                        }
+
+                        if (!fits)
                         {
                             context.Fail($"column '{columns[c].From}' of pipeline '{call.PipelineId}' returned {value}, which '{columns[c].Into.Name}' ({columns[c].Into.Type}) cannot hold");
                             return;
@@ -327,6 +345,10 @@ public sealed class PipelineJoinFactory : IOperatorFactory
             {
                 index.ReturnArrays();
                 memory.ReturnScratch(matched);
+                if (next is not null)
+                {
+                    memory.ReturnScratch(next);
+                }
             }
         }
 

@@ -285,13 +285,15 @@ public sealed class PipelineJoinByKeyTests
         "columns": { "author_quality": "quality", "author_sent": "sent" }
         """;
 
-    private static HomeFeedTestHost Host(string keyType, string config = Config, string where = "col.entity_id > 0", string? calleeKeyType = null) =>
+    internal static HomeFeedTestHost Host(
+        string keyType, string config = Config, string where = "col.entity_id > 0", string? calleeKeyType = null,
+        Func<string, string>? authors = null, Func<string, string>? items = null) =>
         HomeFeedTestHost.LoadModified(root =>
         {
             var callee = calleeKeyType ?? keyType;
-            File.WriteAllText(Path.Combine(root, "pipelines", "authors.jsonc"), Authors
+            File.WriteAllText(Path.Combine(root, "pipelines", "authors.jsonc"), (authors?.Invoke(Authors) ?? Authors)
                 .Replace("KEY_TYPE", callee, StringComparison.Ordinal).Replace("DROPPED", callee == "string" ? "'a3'" : "3", StringComparison.Ordinal));
-            File.WriteAllText(Path.Combine(root, "pipelines", "items.jsonc"), Items
+            File.WriteAllText(Path.Combine(root, "pipelines", "items.jsonc"), (items?.Invoke(Items) ?? Items)
                 .Replace("CONFIG", config, StringComparison.Ordinal).Replace("WHERE", where, StringComparison.Ordinal)
                 .Replace("KEY_TYPE", callee, StringComparison.Ordinal)
                 .Replace("KEY", keyType == "string" ? "col.author_name" : "col.author", StringComparison.Ordinal));
@@ -304,6 +306,13 @@ public sealed class PipelineJoinByKeyTests
 
     private static async Task<RecResult> Run(HomeFeedTestHost host)
     {
+        var result = await Engine(host).ExecuteAsync(Request(trace: true), TestContext.Current.CancellationToken);
+        Assert.True(result.Succeeded, result.Error);
+        return result;
+    }
+
+    internal static RecEngine Engine(HomeFeedTestHost host)
+    {
         var engine = new RecEngine(new PlanEnvironment { BaseDirectory = host.Root });
         foreach (var id in new[] { "authors", "items" })
         {
@@ -314,15 +323,14 @@ public sealed class PipelineJoinByKeyTests
             Assert.True(load.Applied, string.Join("\n", load.Diagnostics));
         }
 
-        var run = new RecRequest
-        {
-            PipelineId = "items", RequestId = "req-authors", Inputs = new RequestInputs(), Assignment = [], Deadline = HomeFeedTestHost.Deadline,
-            TimeMs = 1_767_225_600_000, Debug = new DebugOptions { Trace = true },
-        };
-        var result = await engine.ExecuteAsync(run, TestContext.Current.CancellationToken);
-        Assert.True(result.Succeeded, result.Error);
-        return result;
+        return engine;
     }
+
+    internal static RecRequest Request(bool trace) => new()
+    {
+        PipelineId = "items", RequestId = "req-authors", Inputs = new RequestInputs(), Assignment = [], Deadline = HomeFeedTestHost.Deadline,
+        TimeMs = 1_767_225_600_000, Debug = trace ? new DebugOptions { Trace = true } : null,
+    };
 
     [Theory]
     [InlineData("int64", "7,9,3")]
@@ -371,7 +379,48 @@ public sealed class PipelineJoinByKeyTests
         Assert.Equal("/nodes/authors/config/key", error.Pointer);
     }
 
-    private static List<ConfigDiagnostic> Errors(HomeFeedTestHost host)
+    /// <summary>A key input of a type the keys convert to: floats would merge keys, which a pipeline matches rows by exactly.</summary>
+    [Theory]
+    [InlineData("list<float32>")]
+    [InlineData("list<float64>")]
+    [InlineData("list<int32>")]
+    public void AKeyInputOfAnotherType_IsRefusedAtKeyInput(string declared)
+    {
+        var host = Host("int64", authors: FloatAuthorIds(declared));
+
+        var error = Assert.Single(Errors(host), e => e.Pointer == "/nodes/authors/config/key_input");
+
+        Assert.Equal("PIPELINE_CALL_INPUT", error.Code);
+        Assert.Contains("list<int64>", error.Hint, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AKeyInputOfAnotherType_FailsTheCall_WhenItIsCheckedThen()
+    {
+        var host = Host("int64", authors: FloatAuthorIds("list<float32>"));
+        var engine = new RecEngine(new PlanEnvironment { BaseDirectory = host.Root });
+        var diagnostics = new DiagnosticBag();
+        Assert.True(engine.Load(host.Workspace.CreateCompileRequest("authors", "local", diagnostics)!).Applied, string.Join("\n", diagnostics.Items));
+        var items = host.Workspace.CreateCompileRequest("items", "local", diagnostics)!;
+        var load = engine.Load(new PlanCompileRequest
+        {
+            Pipeline = items.Pipeline, Catalog = items.Catalog, Bindings = items.Bindings, Tables = items.Tables, Policy = items.Policy, Experiments = items.Experiments,
+        }); // without the workspace's pipelines: the call is checked when it is made
+        Assert.True(load.Applied, string.Join("\n", load.Diagnostics));
+
+        var result = await engine.ExecuteAsync(Request(trace: false), TestContext.Current.CancellationToken);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("input 'author_ids'", result.Error, StringComparison.Ordinal);
+    }
+
+    /// <summary>The pipeline declares its key input <paramref name="declared"/>, and appends fixed rows instead of it.</summary>
+    private static Func<string, string> FloatAuthorIds(string declared) => authors => authors
+        .Replace("\"author_ids\": { \"type\": \"list<KEY_TYPE>\" }", $"\"author_ids\": {{ \"type\": \"{declared}\" }}", StringComparison.Ordinal)
+        .Replace("\"ids\": \"ctx.request.author_ids\"", "\"ids\": \"[7, 9, 3]\"", StringComparison.Ordinal)
+        .Replace("\"sent\": \"ctx.request.author_ids\"", "\"sent\": \"[7, 9, 3]\"", StringComparison.Ordinal);
+
+    internal static List<ConfigDiagnostic> Errors(HomeFeedTestHost host)
     {
         var diagnostics = new DiagnosticBag();
         var compilation = PlanCompiler.Compile(host.Workspace.CreateCompileRequest("items", "local", diagnostics)!, host.Environment);
@@ -391,6 +440,49 @@ public sealed class PipelineJoinMemoryTests
     public async Task AnotherInputOfTheRows_RentsNoBufferOfItsOwn(string inputs, string moreInputs)
     {
         Assert.Equal(await Rented(inputs), await Rented(moreInputs));
+    }
+
+    /// <summary>One returned list, written into every row of its key, in a column of another element type.</summary>
+    [Fact]
+    public void OneReturnedRowWrittenIntoManyRows_IsConvertedOnce()
+    {
+        var small = Allocated(250);
+        var large = Allocated(4_000);
+
+        Assert.True(large - small < 4 * 1024, $"250 rows: {small} B per request, 4,000 rows: {large} B per request");
+    }
+
+    /// <summary>Every row is author 7's. The pipeline completes synchronously: its nodes have no external calls.</summary>
+    private static long Allocated(int rows)
+    {
+        var ids = string.Join(", ", Enumerable.Range(1, rows));
+        var engine = PipelineJoinByKeyTests.Engine(PipelineJoinByKeyTests.Host("int64", items: items => items
+            .Replace("\"[101, 102, 103, 7, 9]\", \"max_items\": 10", $"\"[{ids}]\", \"max_items\": {rows}", StringComparison.Ordinal)
+            .Replace("\"[7, 7, 9, 3, 7]\"", $"\"[{string.Join(", ", Enumerable.Repeat(7, rows))}]\"", StringComparison.Ordinal)
+            .Replace("\"['a7', 'a7', 'a9', 'a3', 'a7']\"", $"\"[{string.Join(", ", Enumerable.Repeat("'a7'", rows))}]\"", StringComparison.Ordinal)
+            .Replace("list<KEY_TYPE>?", "list<float64>?", StringComparison.Ordinal)));
+        var request = PipelineJoinByKeyTests.Request(trace: false);
+        for (var i = 0; i < 3; i++)
+        {
+            var warm = engine.ExecuteAsync(request).AsTask().GetAwaiter().GetResult();
+            Assert.True(warm.Succeeded, warm.Error);
+            Assert.Equal([7.0], warm.Items[0].Columns["sent"].AsFloat64List().ToArray());
+        }
+
+        var best = long.MaxValue;
+        for (var round = 0; round < 3; round++)
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var pending = engine.ExecuteAsync(request);
+            var completed = pending.IsCompletedSuccessfully;
+            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            Assert.True(completed, "the request did not complete synchronously; its allocations would be missed");
+            Assert.True(pending.Result.Succeeded, pending.Result.Error);
+            best = Math.Min(best, allocated);
+        }
+
+        return best;
     }
 
     private static async Task<double> Rented(string inputs)

@@ -125,6 +125,7 @@ public interface IPipelineDirectory
 public sealed class PipelineCall
 {
     private readonly List<PipelineOutput> _inputs = new();
+    private readonly List<string> _exactInputs = new();
     private readonly List<PipelineOutput> _columns = new();
     private readonly List<PipelineOutput> _values = new();
 
@@ -176,7 +177,14 @@ public sealed class PipelineCall
 
     internal bool PassesInput(string name) => IndexOf(_inputs, name) >= 0;
 
-    internal void AddInput(string name, ColumnType type) => _inputs.Add(new PipelineOutput(name, type));
+    internal void AddInput(string name, ColumnType type, bool exact)
+    {
+        _inputs.Add(new PipelineOutput(name, type));
+        if (exact)
+        {
+            _exactInputs.Add(name);
+        }
+    }
 
     internal void AddColumn(string name, ColumnType into) => _columns.Add(new PipelineOutput(name, into));
 
@@ -196,7 +204,7 @@ public sealed class PipelineCall
 
         foreach (var input in _inputs)
         {
-            if (InputMismatch(callee, input.Name, input.Type) is { } error)
+            if (InputMismatch(callee, input.Name, input.Type, _exactInputs.Contains(input.Name)) is { } error)
             {
                 return error;
             }
@@ -247,11 +255,16 @@ public sealed class PipelineCall
         ? null
         : $"pipeline '{callee.PipelineId}' has {Name(callee.KeyType)} keys, and its ids are read as {Name(read)}";
 
-    internal static string? InputMismatch(PipelineInterface callee, string name, ColumnType given)
+    internal static string? InputMismatch(PipelineInterface callee, string name, ColumnType given, bool exact)
     {
         if (!callee.Inputs.TryGetType(name, out var required))
         {
             return $"pipeline '{callee.PipelineId}' declares no input '{name}'";
+        }
+
+        if (exact && (given.IsList != required.IsList || (given.IsList ? given.Element != required.Element : given.Kind != required.Kind)))
+        {
+            return $"input '{name}' is passed as {given}, as it is, and pipeline '{callee.PipelineId}' declares it {required}";
         }
 
         if (RequestSchema.ConversionFailure(given, required) is { } failure)

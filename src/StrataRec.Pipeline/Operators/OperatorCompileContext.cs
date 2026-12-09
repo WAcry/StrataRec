@@ -704,7 +704,9 @@ public sealed class OperatorCompileContext
     /// Declares an input the operator passes with the call, of <paramref name="type"/>: the pipeline must declare it, of a
     /// type every such value converts to. Inputs the operator does not pass are passed on from the request by name.
     /// </summary>
-    public bool TryCallInput(PipelineCall call, string name, string configKey, ColumnType type)
+    /// <param name="exact">Whether the pipeline must declare it of <paramref name="type"/>'s kind (its elements', for a
+    /// list), so that the values arrive as they are: keys, which a conversion to floats could merge.</param>
+    public bool TryCallInput(PipelineCall call, string name, string configKey, ColumnType type, bool exact = false)
     {
         ArgumentNullException.ThrowIfNull(call);
         if (call.PassesInput(name))
@@ -713,12 +715,14 @@ public sealed class OperatorCompileContext
             return false;
         }
 
-        call.AddInput(name, type);
-        if (call.Interface is { } callee && PipelineCall.InputMismatch(callee, name, type) is { } mismatch)
+        call.AddInput(name, type, exact);
+        if (call.Interface is { } callee && PipelineCall.InputMismatch(callee, name, type, exact) is { } mismatch)
         {
             Error(configKey, "PIPELINE_CALL_INPUT", Sentence(mismatch), !callee.Inputs.Contains(name)
                 ? Spelling.DidYouMean(name, callee.Inputs.Names) ?? $"pass an input '{callee.PipelineId}' declares in its request_schema"
-                : type.Nullable ? "pass a value that is never missing, e.g. with '?? <default>'" : null);
+                : type.Nullable ? "pass a value that is never missing, e.g. with '?? <default>'"
+                : exact ? $"declare '{name}' as {type} in the request_schema of '{callee.PipelineId}'"
+                : $"pass a value of its type, or declare '{name}' as {type} in the request_schema of '{callee.PipelineId}'");
             return false;
         }
 
