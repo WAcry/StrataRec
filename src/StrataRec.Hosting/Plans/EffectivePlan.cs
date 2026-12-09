@@ -131,21 +131,38 @@ public sealed class EffectivePlan
     ///                                "rows": {"scope", "rate", "max_rows"?, "filter"?}, "context": {...}, "columns": {...},
     ///                                "features": [...] } },
     ///   "funnel_groups": { "&lt;group&gt;": { "key": [...], "rate": r } },
-    ///   "output":        { "limit_param": "&lt;leaf&gt;", "columns": { "&lt;name&gt;": "&lt;expr&gt;" }, "values"?: { "&lt;name&gt;": "&lt;expr&gt;" } }
+    ///   "output":        { "limit_param": "&lt;leaf&gt;", "columns": { "&lt;name&gt;": "&lt;expr&gt;" }, "values"?: { "&lt;name&gt;": "&lt;expr&gt;" } },
+    ///   "pipelines"?:    { "&lt;sub-pipeline&gt;": { "nodes", "taps", "output" } }
     /// }
     /// </code>
     /// A tap's columns are the compiled ones (<c>columns_from</c> expanded) and its features those its expressions read.
     /// Below the top level, members are in ordinal order and numbers canonical (RFC 8785), whatever order the artifacts
     /// list them in. A new tree on every call.
     /// </summary>
-    public JsonObject ToDocument() => new()
+    public JsonObject ToDocument()
     {
-        ["nodes"] = NodesDocument(),
-        ["params"] = ParamsDocument(),
-        ["taps"] = TapsDocument(),
-        ["funnel_groups"] = GroupsDocument(),
-        ["output"] = OutputDocument(),
-    };
+        var document = new JsonObject
+        {
+            ["nodes"] = NodesDocument(),
+            ["params"] = ParamsDocument(),
+            ["taps"] = TapsDocument(),
+            ["funnel_groups"] = GroupsDocument(),
+            ["output"] = OutputDocument(),
+        };
+        if (Plan.SubPipelines.Count > 0)
+        {
+            var subs = new JsonObject();
+            foreach (var (name, sub) in Plan.SubPipelines)
+            {
+                var its = Create(sub, Arms);
+                subs[name] = new JsonObject { ["nodes"] = its.NodesDocument(), ["taps"] = its.TapsDocument(), ["output"] = its.OutputDocument() };
+            }
+
+            document["pipelines"] = Sorted(subs, "pipelines");
+        }
+
+        return document;
+    }
 
     public JsonObject NodesDocument()
     {

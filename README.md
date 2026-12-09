@@ -122,7 +122,7 @@ samples/home_feed/
   "config": { "output_col": "score.final", "expr": "col.score.final + 0.05 * hash01(ctx.request.seed, col.entity_id)" } },
 ```
 
-一个页面由几条流水线组成时，页面本身也是一条流水线：它的算子调用别的流水线（`OperatorContext.CallPipelineAsync`），怎么把结果拼起来由算子决定，所以页面结构的变化是配置里的补丁，受实验控制。宿主示例的首页（`samples/StrataRec.Samples.Host/config/pipelines/home.jsonc` 和 `Components/SlotBlend.cs`）并发调用两条流水线，把赞助内容按间隔放进主列表。
+一个页面由几条流水线组成时，页面本身也是一条流水线：它的算子调用别的流水线（`OperatorContext.CallPipelineAsync`），怎么把结果拼起来由算子决定，所以页面结构的变化是配置里的补丁，受实验控制。宿主示例的首页（`samples/StrataRec.Samples.Host/config/pipelines/home.jsonc` 和 `Components/SlotBlend.cs`）并发调用两条流水线，把赞助内容按间隔放进主列表。只为这个页面服务的流水线可以写成它的子流水线（`pipelines`）：和页面一起发布，页面的实验也改它们，它们的日志和页面的记在一起。
 
 一部分行要由另一条流水线算分时（广告交给广告流水线），`PipelineJoin@1` 把节点的 `where` 选出的行一次传过去（读行的输入按行组成列表，被调用方用 `ListSource@1` 把它们追加成行），按键把返回的列写回这些行。
 

@@ -309,6 +309,48 @@ public sealed class SubPipelineTests
         Assert.Equal(["ExpressionScorer@1", "ListSource@1", "PipelineSource@1"], requirements!.Baseline.Where(r => r.Contains('@')).Order(StringComparer.Ordinal));
     }
 
+    [Theory]
+    [InlineData("text", "", "sub-pipeline ads, timeline:", "ExpressionScorer@1")]
+    [InlineData("text", "exp_page/rich", "sub-pipeline ads, timeline:", "* 10.0")]
+    [InlineData("json", "", "\"sub_pipelines\"", "\"organic\"")]
+    [InlineData("json", "exp_page/rich", "\"sub_pipelines\"", "* 10.0")]
+    public async Task ExplainPlan_ShowsTheSubPipelines_InTheArmsAsked(string format, string arms, string section, string shown)
+    {
+        var host = Host();
+        using var output = new StringWriter();
+        using var errors = new StringWriter();
+
+        var exit = await StrataRec.CommandLine.Commands.ExplainPlanCommand.RunAsync(Tool.Environment, host.Root, "local", "page", format,
+            arms.Length == 0 ? [] : [arms], output, TestContext.Current.CancellationToken, errors: errors);
+
+        Assert.True(exit == 0, errors.ToString());
+        var text = output.ToString();
+        Assert.Contains(section, text, StringComparison.Ordinal);
+        Assert.Contains(shown, text[text.IndexOf(section, StringComparison.Ordinal)..], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ADiff_ShowsAChangeInsideASubPipeline_WhereItIs()
+    {
+        var before = Compiled(Host());
+        var after = Compiled(Host(page: p => p.Replace("double(col.entity_id + ctx.request.slots)\"", "double(col.entity_id + ctx.request.slots + 1)\"",
+            StringComparison.Ordinal)));
+
+        var diff = StrataRec.Hosting.Plans.PlanDiff.Compare(before, after);
+
+        Assert.Equal(["baseline", "exp_page/boosted", "exp_page/control"], // rich replaces the expression
+            diff.Combinations.Where(c => c.Changes.Any(x => x.Pointer == "/pipelines/ads/nodes/bid/config/expr")).Select(c => c.Label));
+        Assert.All(diff.Combinations, c => Assert.All(c.Changes, x => Assert.StartsWith("/pipelines/ads/", x.Pointer, StringComparison.Ordinal)));
+
+        static ExecutionPlan Compiled(HomeFeedTestHost host)
+        {
+            var diagnostics = new DiagnosticBag();
+            var compilation = PlanCompiler.Compile(host.Workspace.CreateCompileRequest("page", "local", diagnostics)!, host.Environment);
+            Assert.True(compilation.Succeeded, string.Join("\n", compilation.Diagnostics));
+            return compilation.Plan!;
+        }
+    }
+
     private static List<ConfigDiagnostic> Errors(HomeFeedTestHost host)
     {
         var diagnostics = new DiagnosticBag();

@@ -167,20 +167,10 @@ internal static class ExplainPlanCommand
             return;
         }
 
-        o.WriteLine("timeline:");
-        foreach (var slot in plan.Timeline)
+        WriteTimeline(o, plan, string.Empty);
+        foreach (var (name, sub) in SubPipelines(plan))
         {
-            var branch = slot.BranchOf is { } parent ? $"  branch of {parent}" : string.Empty;
-            o.WriteLine($"  {slot.Order,5}  {slot.NodeId,-24} {Operators(slot.Variants),-28} {Variants(plan, slot)}{branch}{Sites(plan, slot, fallback: false)}");
-        }
-
-        if (plan.Fallbacks.Count > 0)
-        {
-            o.WriteLine("fallbacks:");
-            foreach (var (id, slot) in plan.Fallbacks)
-            {
-                o.WriteLine($"         {id,-24} {Operators(slot.Variants),-28} {Variants(plan, slot)}{Sites(plan, slot, fallback: true)}");
-            }
+            WriteTimeline(o, sub, $"sub-pipeline {name}, ");
         }
 
         o.WriteLine("parameters:");
@@ -215,9 +205,75 @@ internal static class ExplainPlanCommand
         }
     }
 
+    private static void WriteTimeline(TextWriter o, ExecutionPlan plan, string of)
+    {
+        o.WriteLine(of + "timeline:");
+        foreach (var slot in plan.Timeline)
+        {
+            var branch = slot.BranchOf is { } parent ? $"  branch of {parent}" : string.Empty;
+            o.WriteLine($"  {slot.Order,5}  {slot.NodeId,-24} {Operators(slot.Variants),-28} {Variants(plan, slot)}{branch}{Sites(plan, slot, fallback: false)}");
+        }
+
+        if (plan.Fallbacks.Count > 0)
+        {
+            o.WriteLine(of + "fallbacks:");
+            foreach (var (id, slot) in plan.Fallbacks)
+            {
+                o.WriteLine($"         {id,-24} {Operators(slot.Variants),-28} {Variants(plan, slot)}{Sites(plan, slot, fallback: true)}");
+            }
+        }
+    }
+
+    /// <summary>The plan's sub-pipelines, by name.</summary>
+    private static List<(string Name, ExecutionPlan Plan)> SubPipelines(ExecutionPlan plan)
+    {
+        var subs = new List<(string Name, ExecutionPlan Plan)>(plan.SubPipelines.Count);
+        foreach (var (name, sub) in plan.SubPipelines)
+        {
+            subs.Add((name, sub));
+        }
+
+        subs.Sort(static (a, b) => string.CompareOrdinal(a.Name, b.Name));
+        return subs;
+    }
+
     private static void WriteSelectedText(TextWriter o, ExecutionPlan plan, EffectivePlan selected, DiagnosticLocator? locator)
     {
-        o.WriteLine($"timeline for {PlanDiff.Label(selected.ArmIds)}:");
+        WriteSelectedNodes(o, plan, selected, $"timeline for {PlanDiff.Label(selected.ArmIds)}:");
+        o.WriteLine("parameters:");
+        foreach (var param in selected.Params)
+        {
+            o.WriteLine($"  {param.Leaf.Name,-28} {Format(param.Value)}{(param.Overridden ? "   (overridden)" : string.Empty)}");
+        }
+
+        WriteSelectedTaps(o, selected);
+        if (selected.Taps.Count > 0)
+        {
+            o.WriteLine("funnel groups:");
+            foreach (var (name, group) in selected.GroupsDocument())
+            {
+                o.WriteLine($"  {name,-28} rate {Output.Compact(group!["rate"])}, key {Output.Compact(group["key"])}");
+            }
+        }
+
+        WriteSelectedOutput(o, selected);
+        foreach (var (name, sub) in SubPipelines(plan))
+        {
+            var its = EffectivePlan.Create(sub, selected.Arms);
+            WriteSelectedNodes(o, sub, its, $"sub-pipeline {name}, timeline:");
+            WriteSelectedTaps(o, its);
+            WriteSelectedOutput(o, its);
+        }
+
+        foreach (var warning in plan.Warnings)
+        {
+            o.WriteLine(Output.Text(warning, locator?.Locate(warning)));
+        }
+    }
+
+    private static void WriteSelectedNodes(TextWriter o, ExecutionPlan plan, EffectivePlan selected, string title)
+    {
+        o.WriteLine(title);
         var definitions = selected.NodesDocument();
         var fallbacks = false;
         foreach (var node in selected.Nodes)
@@ -242,13 +298,10 @@ internal static class ExplainPlanCommand
             o.WriteLine($"         {"<- reads",-24} {(reads.Count == 0 ? "(no columns)" : string.Join(", ", reads))}");
             o.WriteLine($"         {"-> writes",-24} {(writes.Count == 0 ? "(no columns)" : string.Join(", ", writes))}");
         }
+    }
 
-        o.WriteLine("parameters:");
-        foreach (var param in selected.Params)
-        {
-            o.WriteLine($"  {param.Leaf.Name,-28} {Format(param.Value)}{(param.Overridden ? "   (overridden)" : string.Empty)}");
-        }
-
+    private static void WriteSelectedTaps(TextWriter o, EffectivePlan selected)
+    {
         if (selected.Taps.Count > 0)
         {
             o.WriteLine("taps:");
@@ -280,14 +333,11 @@ internal static class ExplainPlanCommand
 
                 o.WriteLine($"  {"",-28} columns  {Expressions(tap.Columns)}");
             }
-
-            o.WriteLine("funnel groups:");
-            foreach (var (name, group) in selected.GroupsDocument())
-            {
-                o.WriteLine($"  {name,-28} rate {Output.Compact(group!["rate"])}, key {Output.Compact(group["key"])}");
-            }
         }
+    }
 
+    private static void WriteSelectedOutput(TextWriter o, EffectivePlan selected)
+    {
         o.WriteLine("output:");
         o.WriteLine($"  {"limit_param",-28} {selected.Output.Limit.Name}");
         o.WriteLine($"  {"columns",-28} {Expressions(selected.Output.Columns)}");
@@ -295,22 +345,17 @@ internal static class ExplainPlanCommand
         {
             o.WriteLine($"  {"values",-28} {Expressions(selected.Output.Values)}");
         }
+    }
 
-        foreach (var warning in plan.Warnings)
+    private static string Expressions(ImmutableArray<(string Name, Expressions.CompiledExpression Expression)> expressions)
+    {
+        var parts = new List<string>(expressions.Length);
+        foreach (var (name, expression) in expressions)
         {
-            o.WriteLine(Output.Text(warning, locator?.Locate(warning)));
+            parts.Add($"{name} = {expression.Source}");
         }
 
-        static string Expressions(ImmutableArray<(string Name, Expressions.CompiledExpression Expression)> expressions)
-        {
-            var parts = new List<string>(expressions.Length);
-            foreach (var (name, expression) in expressions)
-            {
-                parts.Add($"{name} = {expression.Source}");
-            }
-
-            return parts.Count == 0 ? "(none)" : string.Join("; ", parts);
-        }
+        return parts.Count == 0 ? "(none)" : string.Join("; ", parts);
     }
 
     /// <summary>
@@ -475,31 +520,20 @@ internal static class ExplainPlanCommand
         }
         else
         {
-            json.WriteStartArray("timeline");
-            foreach (var slot in plan.Timeline)
+            WriteTimeline(json, plan);
+            if (plan.SubPipelines.Count > 0)
             {
-                json.WriteStartObject();
-                json.WriteNumber("order", slot.Order);
-                json.WriteString("node", slot.NodeId);
-                if (slot.BranchOf is { } parent)
+                json.WriteStartObject("sub_pipelines");
+                foreach (var (name, sub) in SubPipelines(plan))
                 {
-                    json.WriteString("branch_of", parent);
+                    json.WriteStartObject(name);
+                    WriteTimeline(json, sub);
+                    json.WriteEndObject();
                 }
 
-                json.WriteString("op", Operators(slot.Variants));
-                json.WriteNumber("combinations", slot.Variants.Length);
-                json.WriteStartArray("layers");
-                foreach (var l in slot.TouchingLayers)
-                {
-                    json.WriteStringValue(plan.Layers[l].Name);
-                }
-
-                json.WriteEndArray();
-                WriteSites(json, plan, slot);
                 json.WriteEndObject();
             }
 
-            json.WriteEndArray();
             json.WriteStartObject("params");
             for (var i = 0; i < plan.Schema.Params.Count; i++)
             {
@@ -546,9 +580,68 @@ internal static class ExplainPlanCommand
         json.WriteEndObject();
     }
 
+    private static void WriteTimeline(Utf8JsonWriter json, ExecutionPlan plan)
+    {
+        json.WriteStartArray("timeline");
+        foreach (var slot in plan.Timeline)
+        {
+            json.WriteStartObject();
+            json.WriteNumber("order", slot.Order);
+            json.WriteString("node", slot.NodeId);
+            if (slot.BranchOf is { } parent)
+            {
+                json.WriteString("branch_of", parent);
+            }
+
+            json.WriteString("op", Operators(slot.Variants));
+            json.WriteNumber("combinations", slot.Variants.Length);
+            json.WriteStartArray("layers");
+            foreach (var l in slot.TouchingLayers)
+            {
+                json.WriteStringValue(plan.Layers[l].Name);
+            }
+
+            json.WriteEndArray();
+            WriteSites(json, plan, slot);
+            json.WriteEndObject();
+        }
+
+        json.WriteEndArray();
+    }
+
     private static void WriteSelectedJson(Utf8JsonWriter json, ExecutionPlan plan, EffectivePlan selected)
     {
         WriteStrings(json, "combination", selected.ArmIds);
+        WriteSelectedNodes(json, plan, selected);
+        json.WritePropertyName("params");
+        selected.ParamsDocument().WriteTo(json);
+        json.WritePropertyName("taps");
+        selected.TapsDocument().WriteTo(json);
+        json.WritePropertyName("funnel_groups");
+        selected.GroupsDocument().WriteTo(json);
+        json.WritePropertyName("output");
+        selected.OutputDocument().WriteTo(json);
+        if (plan.SubPipelines.Count > 0)
+        {
+            json.WriteStartObject("sub_pipelines");
+            foreach (var (name, sub) in SubPipelines(plan))
+            {
+                var its = EffectivePlan.Create(sub, selected.Arms);
+                json.WriteStartObject(name);
+                WriteSelectedNodes(json, sub, its);
+                json.WritePropertyName("taps");
+                its.TapsDocument().WriteTo(json);
+                json.WritePropertyName("output");
+                its.OutputDocument().WriteTo(json);
+                json.WriteEndObject();
+            }
+
+            json.WriteEndObject();
+        }
+    }
+
+    private static void WriteSelectedNodes(Utf8JsonWriter json, ExecutionPlan plan, EffectivePlan selected)
+    {
         var definitions = selected.NodesDocument();
         foreach (var fallbacks in new[] { false, true })
         {
@@ -579,15 +672,6 @@ internal static class ExplainPlanCommand
 
             json.WriteEndArray();
         }
-
-        json.WritePropertyName("params");
-        selected.ParamsDocument().WriteTo(json);
-        json.WritePropertyName("taps");
-        selected.TapsDocument().WriteTo(json);
-        json.WritePropertyName("funnel_groups");
-        selected.GroupsDocument().WriteTo(json);
-        json.WritePropertyName("output");
-        selected.OutputDocument().WriteTo(json);
     }
 
     private static void WriteSites(Utf8JsonWriter json, ExecutionPlan plan, TimelineSlot slot)
